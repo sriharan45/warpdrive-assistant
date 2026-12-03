@@ -1,0 +1,87 @@
+TinyLM Phase 6 - Training Pipeline & Smoke Test Verification Report
+Generated: 2026-12-02T10:53:06
+Python Executable: C:\TinyLM\.venv\Scripts\python.exe
+PyTorch Version: 2.15.0+cpu
+
+1. Files Created:
+   - configs/training.json
+   - training/__init__.py
+   - training/config.py
+   - training/dataset.py
+   - training/checkpoint.py
+   - training/trainer.py
+   - training/train.py
+   - tests/test_training.py
+   - experiments/phase_6_training_report.txt
+
+2. Training Configuration (configs/training.json):
+   {
+     "batch_size": 8,
+     "max_steps": 1000,
+     "learning_rate": 0.0003,
+     "weight_decay": 0.01,
+     "eval_interval": 100,
+     "eval_batches": 10,
+     "log_interval": 10,
+     "gradient_clip": 1.0,
+     "seed": 42,
+     "device": "cpu",
+     "checkpoint_dir": "checkpoints",
+     "early_stopping_patience": 5,
+     "train_path": "data/processed/train.jsonl",
+     "val_path": "data/processed/validation.jsonl",
+     "model_config_path": "configs/baseline.json",
+     "vocab_path": "tokenizer/char_vocab.json",
+     "log_dir": "experiments"
+   }
+
+3. Dataset & Next-Token Batching Strategy:
+   - Training dataset: C:/TinyLM/data/processed/train.jsonl (4,500 stories, 3,764,852 tokens incl. <EOS>, 3,764,724 windows)
+   - Validation dataset: C:/TinyLM/data/processed/validation.jsonl (500 stories, 416,888 tokens incl. <EOS>, 416,760 windows)
+   - Storage efficiency: compact int16 array buffer (7,529,704 bytes train + 833,776 bytes val)
+   - Next-token shift: input x = tokens[i : i + 128], target y = tokens[i + 1 : i + 128 + 1], shape [B, 128] on CPU (torch.long)
+
+4. Optimizer & Loss Details:
+   - Optimizer: AdamW (lr=0.0003, weight_decay=0.01)
+   - Loss: CrossEntropyLoss over 94 vocabulary classes
+   - Gradient clipping: max_norm=1.0
+
+5. CPU & Memory Observations:
+   - Device: CPU only, FP32 (CUDA available: False)
+   - Total physical RAM: 15.71 GB
+   - Available RAM before dataset load: 2.59 GB
+   - Available RAM after dataset load: 2.54 GB
+   - Available RAM after 5-step smoke test: 2.4 GB
+
+6. Smoke Test Results (5 Steps, Temporary Artifacts Only):
+   - Initial validation loss (step 0, 4 batches): 4.565347
+   - Step 1: train_loss=4.572179, grad_norm=6.183903, val_loss=None, elapsed=0.244s
+   - Step 2: train_loss=4.201211, grad_norm=4.420033, val_loss=None, elapsed=0.449s
+   - Step 3: train_loss=3.986654, grad_norm=2.756864, val_loss=None, elapsed=0.695s
+   - Step 4: train_loss=3.944980, grad_norm=2.318909, val_loss=None, elapsed=0.943s
+   - Step 5: train_loss=3.862010, grad_norm=2.359595, val_loss=3.809068, elapsed=1.254s
+   - Final smoke-test summary: step=5, last_train_loss=3.862010, last_val_loss=3.809068, best_val_loss=3.809068, elapsed=1.508s
+
+7. Before/After Weight Comparison (Smoke Test):
+   - Parameter tensors updated: 69/69
+   - Max absolute weight delta: 1.506558e-03
+   - Total L2 weight delta: 8.510058e-01
+
+8. Checkpoint Save & Reload Verification:
+   - Temporary best.pt size: 10,072,137 bytes
+   - Temporary latest.pt size: 10,080,189 bytes
+   - Reloaded step: 5, weights exact match: True
+   - Production checkpoints directory contents: [] (untouched)
+
+9. Unit Test Suite Results:
+   - Command: C:\TinyLM\.venv\Scripts\python.exe -m unittest discover -s tests -v
+   - Result: Ran 45 tests in 10.451s - OK (15 model + 12 tokenizer + 18 training)
+
+10. Warnings & Limitations:
+   - Smoke test ran for only 5 steps on temporary artifacts to verify mechanics; loss has not yet converged.
+   - Full training on 4 CPU cores will take noticeable wall-clock time (~1-2s per batch-8 step depending on load) and was NOT started.
+
+11. Full Training Status:
+   - Full training was NOT started.
+
+Overall Phase 6 Verification Status: PASS

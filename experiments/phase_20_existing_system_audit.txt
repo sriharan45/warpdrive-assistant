@@ -1,0 +1,52 @@
+# Phase 20 — Existing System Audit (Baseline Record)
+
+Project: `C:\TinyLM` -> evolving into **WarpDrive Assistant**
+Audit Date: 2026-12-02
+Mode: Read-only audit & benchmark gate (zero modifications to model, tokenizer, backend, or dependencies)
+
+---
+
+## 1. Existing Repository Structure Verified
+
+Inspected directly in `C:\TinyLM`:
+- **`model/`**: Custom GPT-style decoder-only Transformer (`TinyLMConfig`, `TinyLM`), `4` layers, `hidden_dim=128`, `num_heads=4`, `head_dim=32`, `ffn_dim=512`, `dropout=0.1`, `context_length=128`, FP32, CPU-only.
+- **`tokenizer/`**:
+  - Production/inference default: `BPETokenizer` (`tokenizer/bpe_vocab.json` `18,083` bytes; `tokenizer/bpe_merges.txt` `4,152` bytes; `vocab_size=512`; special tokens `<PAD>=0, <UNK>=1, <BOS>=2, <EOS>=3`).
+  - Preserved legacy baseline: `CharacterTokenizer` (`tokenizer/char_vocab.json`, `vocab_size=94`).
+- **`generation/`**:
+  - `generation/loader.py`: Decoupled CPU checkpoint reader (`weights_only=True`), BPE/character auto-detection, special-token & vocab consistency validation, zero imports from `training`.
+  - `generation/engine.py`: Lifecycle-managed `TinyLMInference` (`load`, `generate`, `unload`, `is_loaded`, `status`, `__enter__`, `__exit__`), `GenerationConfig`, `GenerationResult`, `DEFAULT_MAX_ALLOWED_TOKENS=512`, `RLock`-serialized CPU forward passes.
+  - `generation/sampler.py`, `generation/generator.py`, `generation/generate.py`: Sampling strategies, Phase 8 wrapper, and CLI.
+- **`backend/` (Phase 18 FastAPI service)**:
+  - `backend/config.py` + `configs/backend.json` (`656` bytes): validated defaults (`127.0.0.1:8000`, `max_allowed_tokens=512`, `max_prompt_chars=4000`, `max_request_bytes=16384`, `max_concurrent_requests=4`).
+  - `backend/schemas.py`, `backend/lifespan.py`, `backend/routes.py`, `backend/app.py`, `backend/main.py`.
+  - Active routes: `GET /health`, `GET /api/model/status`, `POST /api/generate`.
+- **`experiments/phase_19_*.txt`**: All 8 Phase 19 planning reports present.
+- **`tests/`**: `141 / 141` automated tests passing (`test_backend.py`, `test_inference_engine.py`, `test_generation.py`, `test_bpe_*`, `test_model.py`, `test_tokenizer.py`, `test_training.py`, `test_dataset_expanded.py`).
+
+---
+
+## 2. Recorded Baseline Checkpoint Checksums (Pre-Benchmark)
+
+Verified untouched before benchmark execution:
+- `checkpoints/best.pt`: `10,072,073` bytes — `074ab51bd0d237ea3cfdb59680c16ff603a96eaf172c1bb78d4e337bb9261c79`
+- `checkpoints/latest.pt`: `10,080,125` bytes — `913e6ad9626dfedc45cd8b8bff5e6c9daa0f3a9751fb9ab772ab8ede457a028d`
+- `checkpoints/expanded/best.pt`: `10,072,073` bytes — `068c9ffc9c03f2da83b22ae94a3bda71420501878d917190fcfed21b5423807f`
+- `checkpoints/expanded/latest.pt`: `10,080,125` bytes — `648f87290670da9c7fe6fa8d92bfc2eff6b369dec3ae89ac1b43e8323bfc09d9`
+- `checkpoints/bpe_512/best.pt`: `11,356,169` bytes — `a77d03c19f858e161b6d6cc1f5b61be375f4ac682662f7b6e3f6ae15bcd91eda`
+- `checkpoints/bpe_512/latest.pt`: `11,364,221` bytes — `12e5ecd9f28fcf81755d6966573fd1177ab88077a81b9bcacba481cddfa99932`
+
+---
+
+## 3. Baseline Model & External API Environment Check
+
+- **BPE-512 Model Baseline (`checkpoints/bpe_512/best.pt`)**:
+  - Trainable parameters: `940,800`
+  - Vocabulary size: `512` (`tokenizer/bpe_vocab.json`, `429` merges)
+  - Context length: `128` BPE tokens (~`320–400` English characters total)
+  - Training domain: TinyStories synthetic children's narratives (`step=3000`, `best_val_loss=2.859923`, audited BPC `1.555636`)
+  - Hardware runtime: CPU FP32 (`torch==2.15.0+cpu`), process RSS after loading model `213–215 MB` (`~17–19 MB` delta over baseline Python+Torch RSS `196 MB`).
+- **External API Configuration Check**:
+  - `GEMINI_API_KEY` present in environment: `False`
+  - `GOOGLE_API_KEY` present in environment: `False`
+  - Per Phase 20 safety rules, no API keys were requested or hardcoded, and no external Gemini calls were executed without an owner-supplied key.

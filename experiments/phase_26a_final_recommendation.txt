@@ -1,0 +1,47 @@
+# Phase 26A — Final Recommendation & Readiness Decision
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+Evaluation Date: 2026-12-03
+
+---
+
+## Direct Answers to Phase 26A Evaluation Questions
+
+### 1. Can Neon PostgreSQL safely replace Cloudflare R2 for our current learning project?
+**YES — CONDITIONALLY, for learning, demo, and small synthetic staging workloads cleanly within Neon's `1 GB` project cap.**
+Because R2 typically requires a billing card during onboarding and Render's Free filesystem wipes files on every restart, storing small synthetic document binaries inside Neon PostgreSQL `BYTEA` eliminates R2 setup completely at **₹0/month** while remaining **100% persistent** across Render spin-downs and redeploys. However, it is **NOT** suitable as a long-term scalable archive beyond `~100–250` typical `2 MB` documents on the Neon Free plan.
+
+### 2. Which database design is recommended?
+Implement a **separate `document_blobs` table** (`id`, `storage_key UNIQUE`, optional `document_id`, `content_bytes BYTEA`, `content_type`, `file_size`, `checksum_sha256`, `created_at`) exposed through a new **`NeonDocumentStorage`** class implementing the existing `DocumentStorageProvider` protocol (`backend/storage.py`).
+- **Why**: Keeps `documents` and `document_chunks` HNSW vector searches fast and isolated from binary TOAST storage, allows `DELETE /api/admin/documents/{id}` to hard-delete large blobs immediately while keeping `documents` soft-deleted for `message_citations` traceability, and preserves `CloudflareR2Storage` + `LocalDocumentStorage` cleanly for future zero-downtime migration back to object storage.
+
+### 3. What are the free-tier risks?
+1. **`1 GB` Project Storage Ceiling**: Storing `100` docs × `2 MB` (`~208 MB` blobs + `~180 MB` vectors/indexes + `~20 MB` auth/chat ≈ `~408 MB`) uses **~41%** of Neon's `1 GB` cap (`2026-12-03` plans doc). Reaching `~1 GB` blocks all DB writes (including logins, chat, and uploads!).
+2. **`5 GB/month` Neon Public Egress Cap**: Repeated large downloads or re-indexing can consume Neon's `5 GB/mo` public transfer limit (`~25` full downloads of a `200 MB` library), pausing compute until the next cycle.
+3. **5-Minute Autosuspend Cold Starts**: Neon Free suspends compute after 5 min idle (cannot be disabled), adding cold-start latency on first upload/chat query.
+4. **Render `512 MB` RAM Spike**: Concurrent `15 MB` `BYTEA` reads/writes temporarily double Python/driver byte buffers (`~30 MB` per concurrent transfer).
+
+### 4. What changes would be needed if approved in Phase 26B?
+1. Add cross-dialect `LargeBinary` (`BYTEA` on PostgreSQL / `BLOB` on SQLite) `DocumentBlob` model in `backend/models.py` + Alembic migration `2026xxxx_0005`.
+2. Add `NeonDocumentStorage` in `backend/storage.py` (with optional SHA-256 verification on read) and support `DOCUMENT_STORAGE_PROVIDER="neon_db"` in `backend/config.py` and `backend/lifespan.py`.
+3. Optionally tighten per-doc cap cleanly for Free-tier conservation (e.g., warn/monitor total DB storage usage on Admin Overview or keep strict `5–15 MB` cap + bounded upload concurrency `<= 2`).
+4. Optionally add `GET /api/admin/documents/{id}/download` (`require_admin`, `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`) if Admin UI download is desired.
+
+### 5. What are the operational limitations?
+- Not suited for large multi-hundred-megabyte libraries, heavy binary streaming downloads, or `> 1,000` documents on Free tier.
+- Larger/slower `pg_dump` backups and `1 GB` 6-hour restore-history consumption on large uploads.
+- Cloudflare R2 (`10 GB` free, `$0` egress) should be re-enabled immediately if corpus size approaches `~500 MB` of raw documents.
+
+### 6. Is this suitable for a small staging deployment?
+**YES.** For a learning project / small staging environment holding `10–100` synthetic policy documents (`~20–200 MB` total), Neon `BYTEA` inside `document_blobs` works cleanly at `₹0/month` with zero R2 credential friction and full Render Free persistence.
+
+### 7. What should be tested before shipping Phase 26B implementation?
+1. Alembic `0005` upgrade/downgrade cycle cleanly on SQLite & PostgreSQL `DDL` (`BYTEA`).
+2. `NeonDocumentStorage` CRUD + checksum validation + `15 MB` boundary + duplicate replacement + soft-delete blob reclamation (`DocumentBlob` count returns to `0` after `DELETE` while `MessageCitation` snapshots remain intact!).
+3. Re-indexing (`POST /reindex`) retrieving bytes transparently from `document_blobs`.
+4. Concurrency / memory check on `2` simultaneous uploads + `DELETE` rollback cleanup if extraction fails.
+5. Live Neon PostgreSQL smoke test once `DATABASE_URL` is configured (measuring actual `pg_total_relation_size('document_blobs')` and `pg_database_size`).
+
+---
+
+**Decision**: Recommend proceeding to **Phase 26B (`NeonDocumentStorage` + `document_blobs` migration)** for `₹0` staging simplicity upon explicit owner approval, while retaining `CloudflareR2Storage` ready via configuration for future scale.

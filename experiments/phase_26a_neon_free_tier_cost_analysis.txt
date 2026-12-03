@@ -1,0 +1,54 @@
+# Phase 26A — Neon Free Tier & Multi-Option Cost/Quota Analysis
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+Verification Date: 2026-12-03
+
+---
+
+## 1. Verified Provider Free-Tier Specifications (Official Docs as of 2026-12-03)
+
+### A. Neon Free Plan (`neon.com/docs/introduction/plans` — $0/month, no credit card)
+- **Storage**: **`1 GB`** per project (`20 GB` account-wide across up to `100` projects). *Overage behavior*: writes blocked once storage cap is hit until space is freed.
+- **Compute**: **`100 CU-hours`** per project/month; autoscales `0.25–2 CU` (`~8 GB RAM` max at `2 CU`); **autosuspends after 5 minutes** of inactivity (cannot be disabled on Free tier; incurs cold-start wake latency on first query after idle).
+- **Public Network Data Transfer (Egress)**: **`5 GB`** per project/month (compute pauses until next cycle or upgrade if exhausted).
+- **Branches & Instant Restore History**: Up to `10` branches per project; **`6 hours`** history window capped at **`1 GB` of data changes**.
+
+### B. Cloudflare R2 Standard Storage (`developers.cloudflare.com/r2/pricing/` — $0 Free Tier)
+*(Note: Cloudflare R2 onboarding normally requires adding a billing payment method on file even while remaining at `$0` within free quotas.)*
+- **Storage**: **`10 GB-month`** per month free (`$0.015 / GB-month` thereafter).
+- **Class A Operations (Writes/Lists)**: **`1,000,000`** requests/month free (`$4.50 / 1M` thereafter).
+- **Class B Operations (Reads/Heads)**: **`10,000,000`** requests/month free (`$0.36 / 1M` thereafter).
+- **Egress Bandwidth**: **`$0.00` (Free)** at any scale.
+
+### C. Render Free Web Service Local Filesystem (`render.com/docs/disks` — $0/month)
+- **Allowance**: `750` free instance hours/month; spins down after `15` min idle.
+- **Persistence**: **Ephemeral filesystem ONLY**. Persistent disks are **prohibited** on Free tier (`$0.25/GB-month` requires Paid Starter instance >= `$7/mo`). All local files are wiped on every restart, redeploy, or spin-down.
+
+---
+
+## 2. Hypothetical Workload Sizing Estimate (100 Synthetic Documents × 2 MB Avg)
+
+*Clearly marked estimates based on Phase 22 chunking (`500` chars, `100` overlap, `768`-dim float32 `pgvector` HNSW):*
+- **Raw Original Binaries**: `100 × 2.0 MB = 200 MB` (+ `~4%` PostgreSQL TOAST header overhead ≈ **`~208 MB`**).
+- **Extracted Chunks + `VECTOR(768)` + HNSW Index** *(estimating ~150 chunks per 2 MB policy PDF ≈ `15,000` chunks total × ~`4 KB` row + `1.8x` HNSW overhead)*: **`~140–220 MB`**.
+- **Auth, Chat History, Citations, Audit Logs (`10,000` turns est.)**: **`~15–25 MB`**.
+
+### Total Database Consumption Under Each Option
+- **Option A (`Neon BYTEA` for everything)**: `~208 + 180 + 20` ≈ **`~408 MB` (`~40%` of Neon's `1 GB` project limit)**.
+  - Maximum realistic ceiling before blocking writes: `~250–350` average `2 MB` documents (assuming chunks/indexes share the `1 GB` cap), or only **`~60` worst-case `15 MB` files**.
+  - Egress risk: `200 MB` downloaded `25` times across a month (or `25` bulk backups) reaches Neon's `5 GB/mo` public egress limit.
+- **Option B (`Neon` DB + `Cloudflare R2` blobs)**: Neon holds ONLY `~200 MB` (`20%` of `1 GB`), supporting `> 1,000+` docs in metadata/vectors while R2 holds `200 MB` (`2%` of its `10 GB` free tier) with `$0` egress.
+- **Option C (`Render` local filesystem)**: Fits `200 MB` temporarily at `₹0`, but **permanently loses all documents on every redeploy/idle spin-down** -> unviable for staging/production persistence.
+
+---
+
+## 3. Side-by-Side Comparison
+
+| Criterion | A. Neon PostgreSQL `BYTEA` | B. Cloudflare R2 Standard | C. Render Local Filesystem |
+|---|---|---|---|
+| **Monthly Cost (`100 × 2 MB`)** | **₹0** (`~41%` of `1 GB` free cap) | **₹0** (`2%` of `10 GB` free cap; card may be required at signup) | **₹0** (Free Hobby plan) |
+| **Persistence** | High (durable transactional Postgres) | Very High (durable object storage) | **None** (ephemeral; wiped on restart) |
+| **Egress Quota Risk** | Medium (`5 GB/mo` Neon free limit) | **None** (`$0` unlimited egress) | Web bandwidth limits apply |
+| **Operational Complexity** | **Lowest** (single `DATABASE_URL` env var; no boto3/R2 secrets) | Medium (bucket + IAM + CORS/S3 config) | Lowest (dev-only) |
+| **Backup & Restore** | Unified `pg_dump` (slower/larger files) | Separate from DB backup (`10 GB` independent) | **Unrecoverable** on container replacement |
+| **Scalability Ceiling** | **Low** (`1 GB` total DB ceiling on Free plan) | **Very High** (`10 GB` free -> `$0.015/GB` paid) | Unsuitable |

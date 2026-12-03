@@ -1,0 +1,146 @@
+TinyLM Phase 13 - BPE-512 Full Model Training & Evaluation Report
+Generated: 2026-12-02T12:15:10
+Python Executable: C:\TinyLM\.venv\Scripts\python.exe
+PyTorch Version: 2.15.0+cpu
+
+1. Pre-Training Audit Summary:
+   - BPE vocabulary size: 512 (tokenizer/bpe_vocab.json + tokenizer/bpe_merges.txt).
+   - Model parameter count: 940,800 (all parameters finite, random init from seed=42).
+   - Datasets: 15,000 training stories (3,078,458 windows, 43 padded short) & 1,500 independent validation stories (350,974 windows, 7 padded short).
+   - Padding-aware batching, story-boundary safety, PAD target exclusion (ignore_index=0), and EOS handling verified.
+   - Pre-training unit tests: 108/108 PASS (32.272s).
+
+2. Training Configuration (configs/training_bpe_512.json):
+   {
+     "batch_size": 8,
+     "max_steps": 3000,
+     "learning_rate": 0.0003,
+     "weight_decay": 0.01,
+     "eval_interval": 100,
+     "eval_batches": 10,
+     "log_interval": 10,
+     "gradient_clip": 1.0,
+     "seed": 42,
+     "device": "cpu",
+     "checkpoint_dir": "checkpoints/bpe_512",
+     "early_stopping_patience": 5,
+     "train_path": "data/expanded/processed/train.jsonl",
+     "val_path": "data/expanded/processed/validation.jsonl",
+     "model_config_path": "configs/bpe_512.json",
+     "vocab_path": "tokenizer/bpe_vocab.json",
+     "log_dir": "experiments"
+   }
+
+3. Training Duration:
+   - Total training duration (3,000 steps + 30 eval passes): 590.921s (9.85 min)
+   - Average wall-clock time per step: 0.1970s/step
+
+4. Training Loss Progression:
+   - Initial training loss (step 1): 6.272950 (grad_norm=2.431723)
+   - Final training loss (step 3000):   2.988391 (grad_norm=2.022700)
+   - Gradient norm range across 301 logged points: [0.8634, 2.4317]
+
+5. Validation Loss Progression (Masked Cross-Entropy, 10 eval batches/interval):
+   - Step  100: val_loss=4.715201 | best_val_loss=4.715201 | train_loss=4.807199 | grad_norm=1.0244 | avail_ram=1.023GB | elapsed=22.311s
+   - Step  200: val_loss=4.224396 | best_val_loss=4.224396 | train_loss=4.315164 | grad_norm=1.0777 | avail_ram=0.955GB | elapsed=41.750s
+   - Step  300: val_loss=3.989394 | best_val_loss=3.989394 | train_loss=4.081642 | grad_norm=1.2494 | avail_ram=0.946GB | elapsed=60.545s
+   - Step  400: val_loss=3.827817 | best_val_loss=3.827817 | train_loss=3.820688 | grad_norm=1.4828 | avail_ram=1.051GB | elapsed=80.562s
+   - Step  500: val_loss=3.723322 | best_val_loss=3.723322 | train_loss=3.823023 | grad_norm=1.4258 | avail_ram=1.091GB | elapsed=99.672s
+   - Step  600: val_loss=3.653262 | best_val_loss=3.653262 | train_loss=3.837529 | grad_norm=1.4340 | avail_ram=1.37GB | elapsed=122.335s
+   - Step  700: val_loss=3.591845 | best_val_loss=3.591845 | train_loss=3.529390 | grad_norm=1.3462 | avail_ram=1.841GB | elapsed=144.055s
+   - Step  800: val_loss=3.522135 | best_val_loss=3.522135 | train_loss=3.731307 | grad_norm=1.4571 | avail_ram=2.026GB | elapsed=164.617s
+   - Step  900: val_loss=3.478205 | best_val_loss=3.478205 | train_loss=3.609725 | grad_norm=1.5146 | avail_ram=2.428GB | elapsed=185.140s
+   - Step 1000: val_loss=3.440054 | best_val_loss=3.440054 | train_loss=3.411967 | grad_norm=1.6932 | avail_ram=2.714GB | elapsed=206.003s
+   - Step 1100: val_loss=3.410885 | best_val_loss=3.410885 | train_loss=3.464378 | grad_norm=1.4678 | avail_ram=2.58GB | elapsed=230.663s
+   - Step 1200: val_loss=3.358762 | best_val_loss=3.358762 | train_loss=3.492276 | grad_norm=1.5172 | avail_ram=2.812GB | elapsed=249.232s
+   - Step 1300: val_loss=3.323791 | best_val_loss=3.323791 | train_loss=3.349367 | grad_norm=1.7076 | avail_ram=2.77GB | elapsed=267.655s
+   - Step 1400: val_loss=3.290507 | best_val_loss=3.290507 | train_loss=3.397270 | grad_norm=1.6558 | avail_ram=2.801GB | elapsed=286.747s
+   - Step 1500: val_loss=3.246340 | best_val_loss=3.246340 | train_loss=3.282511 | grad_norm=1.5848 | avail_ram=2.805GB | elapsed=306.133s
+   - Step 1600: val_loss=3.199396 | best_val_loss=3.199396 | train_loss=3.363234 | grad_norm=1.7297 | avail_ram=2.791GB | elapsed=325.127s
+   - Step 1700: val_loss=3.157543 | best_val_loss=3.157543 | train_loss=3.355697 | grad_norm=1.9221 | avail_ram=2.783GB | elapsed=344.451s
+   - Step 1800: val_loss=3.138659 | best_val_loss=3.138659 | train_loss=3.358260 | grad_norm=1.9061 | avail_ram=2.788GB | elapsed=363.016s
+   - Step 1900: val_loss=3.092139 | best_val_loss=3.092139 | train_loss=3.239881 | grad_norm=1.9603 | avail_ram=2.549GB | elapsed=382.058s
+   - Step 2000: val_loss=3.075909 | best_val_loss=3.075909 | train_loss=3.190229 | grad_norm=2.0198 | avail_ram=2.498GB | elapsed=400.924s
+   - Step 2100: val_loss=3.038407 | best_val_loss=3.038407 | train_loss=3.198334 | grad_norm=1.8836 | avail_ram=2.608GB | elapsed=425.122s
+   - Step 2200: val_loss=3.015891 | best_val_loss=3.015891 | train_loss=3.367589 | grad_norm=2.0081 | avail_ram=2.669GB | elapsed=443.304s
+   - Step 2300: val_loss=2.988508 | best_val_loss=2.988508 | train_loss=3.275668 | grad_norm=2.0440 | avail_ram=2.66GB | elapsed=461.790s
+   - Step 2400: val_loss=2.963608 | best_val_loss=2.963608 | train_loss=3.242537 | grad_norm=2.1116 | avail_ram=2.645GB | elapsed=480.302s
+   - Step 2500: val_loss=2.954337 | best_val_loss=2.954337 | train_loss=3.138881 | grad_norm=1.9025 | avail_ram=2.665GB | elapsed=498.664s
+   - Step 2600: val_loss=2.935930 | best_val_loss=2.935930 | train_loss=3.017544 | grad_norm=2.1496 | avail_ram=2.623GB | elapsed=516.583s
+   - Step 2700: val_loss=2.916011 | best_val_loss=2.916011 | train_loss=3.090068 | grad_norm=2.2645 | avail_ram=2.753GB | elapsed=535.497s
+   - Step 2800: val_loss=2.886555 | best_val_loss=2.886555 | train_loss=3.032103 | grad_norm=2.1396 | avail_ram=2.742GB | elapsed=553.701s
+   - Step 2900: val_loss=2.870749 | best_val_loss=2.870749 | train_loss=3.016274 | grad_norm=2.1013 | avail_ram=2.632GB | elapsed=572.224s
+   - Step 3000: val_loss=2.859923 | best_val_loss=2.859923 | train_loss=2.988391 | grad_norm=2.0227 | avail_ram=2.636GB | elapsed=590.549s
+
+6. Best Checkpoint & Step:
+   - Best validation loss: 2.859923 (at step 3000)
+
+7. CPU & RAM Observations:
+   - CPU only, FP32, 4 intra-op threads (CUDA available: False).
+   - Available RAM across training log: min=0.730 GB, max=2.849 GB, final=2.636 GB (of 15.71 GB total).
+   - Zero NaNs, zero gradient explosions, zero memory safety stops.
+
+8. Checkpoint Verification & Existing Model Preservation:
+   - checkpoints/bpe_512/best.pt:   11,356,169 bytes | step=3000 | vocab_size=512 | best_val_loss=2.859923 | recomputed_val_10=2.859923 | finite=True
+   - checkpoints/bpe_512/latest.pt: 11,364,221 bytes | step=3000 | vocab_size=512 | best_val_loss=2.859923 | finite=True
+   - Training log: experiments/bpe_512_training_log.jsonl (55,150 bytes, 301 entries)
+   - Existing character checkpoints SHA256 verified unchanged:
+     * checkpoints/best.pt: 074ab51bd0d237ea3cfdb59680c16ff603a96eaf172c1bb78d4e337bb9261c79
+     * checkpoints/latest.pt: 913e6ad9626dfedc45cd8b8bff5e6c9daa0f3a9751fb9ab772ab8ede457a028d
+     * checkpoints/expanded/best.pt: 068c9ffc9c03f2da83b22ae94a3bda71420501878d917190fcfed21b5423807f
+     * checkpoints/expanded/latest.pt: 648f87290670da9c7fe6fa8d92bfc2eff6b369dec3ae89ac1b43e8323bfc09d9
+
+9. Character vs BPE-512 Comparison (Same 1,500 Independent Validation Stories, 1,457,725 Chars):
+   - Expanded Char-94 (checkpoints/expanded/best.pt, 833,792 params, 3,000 steps):
+     * Total scored tokens: 1,457,725 | Token val loss: 1.517463 nats/tok | Token PPL: 4.5606
+   - BPE-512 (checkpoints/bpe_512/best.pt, 940,800 params, 3,000 steps):
+     * Total scored tokens: 541,364 | Token val loss: 2.903485 nats/tok | Token PPL: 18.2376
+   - Note: Raw token-level cross-entropy (1.50 vs 2.86) is NOT directly comparable because BPE-512 predicts ~2.69 characters per token over a 512-way vocabulary.
+
+10. Bits-Per-Character (BPC) Comparison (Normalized NLL / (Total Chars * ln 2)):
+   - Expanded Char-94: 2.189237 BPC (total NLL=2,212,044.18 nats, eval time=60.227s)
+   - BPE-512:          1.555636 BPC (total NLL=1,571,842.36 nats, eval time=23.488s)
+   - BPC Difference (BPE-512 - Char-94): -0.633601 BPC (-28.94%)
+
+11. Side-by-Side Generated Samples (temp=0.8, top_k=40, top_p=0.9, max_new_tokens=200, seed=42):
+
+   === Prompt: 'Once upon a time' ===
+   [Char-94 Expanded] (200 tok / 216 chars, eos=False, 129.75 tok/s):
+   Once upon a time with the clay was wonde to stop when to lower and and her could the cart. They said, "You said, Mom you momy and the had pick was hoome sungs they playing. It he foreends some of a beat and a sud the
+   [BPE-512] (200 tok / 502 chars, eos=False, 184.55 tok/s):
+   Once upon a time, a big girl named Lily's mom came a cookies. She was scared and said, "Let's play with you, I love my hurt."\n\nLily was sad. She was scared and said, "I'm surpriss not like to family. I was sad. What are you have to forester. We can have anyturry and just be impreals."\n\nThe maks he compened his mar and said, "Hello, Mom. I armmanced to come on the followers."\n\nJack said, "That is not good for bear, our trucket, why. It is very bed," she said. "I'm disgange the right, and the trucks
+
+   === Prompt: 'A little girl' ===
+   [Char-94 Expanded] (200 tok / 213 chars, eos=False, 180.5 tok/s):
+   A little girl not cook and say. But what shat out he was to played in the too the could her and says saw and surp and dot and to gand the bught was home foreand the had. The she start cloter to play was his mom mo
+   [BPE-512] (200 tok / 490 chars, eos=False, 173.89 tok/s):
+   A little girl named the family.\n\nOne day, he didn't know the polt want to find its. She said, "Oh, mom. It is not like to give my trand!"\n\nMom sticked the girl's dad told Lily. "Wow, I'm not you have a big stop, Let. What is that?"\n\nTim said, "In's not know the tircond." She said, "I'm surprise, we can use the suchacle and it is not mouse. It is a big, bunny. When you can's amore." \n\nSara said, "Okay, Come home. We's am mumber, but you have to have a garden. She thiss it is very bother
+
+   === Prompt: 'One day, a small rabbit' ===
+   [Char-94 Expanded] (200 tok / 223 chars, eos=False, 165.44 tok/s):
+   One day, a small rabbit it his could and cale and sore spart to emcan the but. They have the buggether and somes the rear. She heard and the friend and case home and they smill and he so saw she for the get the was her beat
+   [BPE-512] (200 tok / 548 chars, eos=False, 172.34 tok/s):
+   One day, a small rabbit. They got home and laughed.\n\nAs the follows were very sad. He looked around and saw a big, and saw a vanaic! It was a big bird and picture of many bragananaking and put them on it.\n\nThen, the praces and fireces. It was very cry. They were happy that they were a trying.\n\nAs he was not like the surprise. The buppoccy and he couldn't try it. She said they decided to watch the by. Then they was very happy and said, "It's a might loud that you want to fixt us."\n\nThe monkey said, "We can drive the standptants. It was a big s
+
+   === Prompt: 'There was a little boy' ===
+   [Char-94 Expanded] (200 tok / 222 chars, eos=False, 174.05 tok/s):
+   There was a little boy started to the pratting and and bout to live to are. He felt of the pared to look and and find the bird. She said, Tim loved and fun the call tom the see spen and the wantere to too the boing.\n\nBut a
+   [BPE-512] (200 tok / 641 chars, eos=False, 185.68 tok/s):
+   There was a little boy named Tim and wanted to play in the sure. He loved her. She said he started to find her. He asked his mom for her mommy, "Hi, we need it?"\n\nThe two mummy was so excited to play. He was so proud of his friends and he would runch forgry. The boy saw that he went to his friend, he he couldn't find a sneat. He asked him if he was sad and said, "I'm very sky to tried to be more fun. The little girl looked at his mom.\n\nAs heard a little girl named Jane. He did not know what to do. He couldn't do him forgot, but he was very hill angry. He was so biggry, but he could not un't go home. He felt sad and his mom said, "You
+
+   === Prompt: 'In a beautiful forest' ===
+   [Char-94 Expanded] (200 tok / 221 chars, eos=False, 171.75 tok/s):
+   In a beautiful forest of were hoper to live and and so put to good the punnise to comething. He smiled was with poll and the treet the bad her could on it her mom and starter to the so saw she can the he said.\n\nBut so she
+   [BPE-512] (200 tok / 540 chars, eos=False, 161.76 tok/s):
+   In a beautiful forest. I want to play with the take it, she got out. The boy decided to play with her and twos.\n\nBut then, she was very happy and said, "I'm sully, Ben. I'm surply." \n\nTim said, "It's mone, Lily, that are so Inside. What's arm rainber."\n\nSo, Max took the pushed and said, "Here we need someone to take the sound and clean up the picture offy. Then, they all wish tweets were so happy and he had to sound, and they had a new fished.\n\nThe little girl and the sished heazzed. She ran to the little boy and give himself. She saw
+
+12. Test Suite Results:
+   - Pre-training:  108/108 PASS (32.272s)
+   - Post-training: 108/108 PASS (27.962s, OK)
+
+13. Errors & Limitations:
+   - None during training or evaluation.
+   - At 3,000 steps on 940,800 parameters, BPE-512 produces markedly cleaner English words and multi-sentence story structure than Char-94, though semantic coherence and grammar remain imperfect.
+   - No additional training runs were started automatically.
+
+Overall Phase 13 Verification Status: PASS

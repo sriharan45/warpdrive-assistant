@@ -1,0 +1,30 @@
+# Phase 23 — Citation Architecture & Traceability Report
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+Modules: `C:\TinyLM\backend\models.py::MessageCitation`, `C:\TinyLM\backend\chat_routes.py`, `C:\TinyLM\backend\chat_schemas.py`
+
+---
+
+## 1. Citation Schema & Returned Fields (`CitationOut`)
+
+Every grounded assistant response separates citation evidence cleanly from generated answer prose inside `citations: list[CitationOut]`:
+- `id`: Citation UUID
+- `document_id`: Source `Document.id` UUID
+- `document_title`: Snapshot of `Document.title` at answer time
+- `chunk_id`: Snapshot string of source `DocumentChunk.id` (`source_chunk_id`) for stable frontend deep links
+- `original_filename`: Snapshot of `Document.original_filename`
+- `page_number`: Optional integer PDF page number from chunk metadata
+- `supporting_excerpt`: Contextual snippet generated deterministically by `build_rag_context`
+- `source_relevance_score`: Cosine similarity score recorded during retrieval
+
+---
+
+## 2. Citation Integrity & Post-Deletion Historical Traceability
+
+1. **Zero Fabricated Citations**:
+   - Citations are constructed **exclusively** from database-verified `BuiltRAGContext.citations` returned by Phase 22 `VectorRetriever` + `DocumentChunk` rows — never parsed from unverified free-text model claims.
+   - When `has_evidence` is `False`, `citations` is strictly `[]` and zero `MessageCitation` rows are persisted.
+2. **Traceability After Document Deletion / Reindexing**:
+   - In Phase 22, `DELETE /api/admin/documents/{id}` sets `Document.status = 'deleted'` and removes rows from `document_chunks`. Reindexing similarly replaces `document_chunks`.
+   - `MessageCitation.chunk_id` uses `ForeignKey("document_chunks.id", ondelete="SET NULL")` while `document_id` uses `ForeignKey("documents.id", ondelete="RESTRICT")`, paired with immutable snapshot columns (`source_chunk_id`, `document_title_snapshot`, `original_filename_snapshot`, `page_number`, `supporting_excerpt`, `relevance_score`).
+   - Verified automatically in `TestPhase23EmployeeAndAdminChatAPI.test_01`: even after an Admin deleted the cited document (`DELETE /api/admin/documents/{doc_id}`), calling `GET /api/chat/messages/{msg_id}/citations` still returned the complete `Leave Policy 2025` title and original `chunk_id` snapshot cleanly without orphan/constraint failure.

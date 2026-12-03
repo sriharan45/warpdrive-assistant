@@ -1,0 +1,34 @@
+# Phase 23 — RAG Benchmark & Model Comparison Report
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+Benchmark Script: `<appDataDir>\brain\b446542f-595c-46ed-bbd2-3cf747268987\scratch\phase_23_benchmark.py`
+
+---
+
+## 1. Benchmark Execution Status
+
+- Corpus & Question Set: Identical Phase 20 **6 synthetic policy documents** and **32 benchmark questions** (`24` answerable across direct/multi-fact/cross-doc/misleading; `8` unanswerable across missing-info/refusal).
+- Environment Status: **`GEMINI_API_KEY` is NOT configured (`GEMINI_API_KEY=False`)**.
+- Strict Reporting Rule: Live Gemini answer accuracy, groundedness, citation utilization, and token billing **were NOT executed** and are explicitly reported as **`[PENDING - GEMINI_API_KEY NOT CONFIGURED]`**. Mocked HTTP transport tests (`TestPhase23SchemaAndProviders` / `TestPhase23EmployeeAndAdminChatAPI`) verified client request structure, telemetry parsing, timeout/rate-limit handling, and DB persistence cleanly, without claiming live model accuracy.
+
+---
+
+## 2. Empirical Results: Phase 23 RAG Pipeline + `TinyLMProvider` vs Phase 20 Baseline
+
+| Metric | Phase 20 Baseline (`TinyLM` + TF-IDF) | Phase 23 Pipeline + `TinyLMProvider` (`checkpoints/bpe_512/best.pt`) | Phase 23 RAG Guard (`min_similarity=0.20`) | `GeminiProvider` (`gemini-3.5-flash-lite`) |
+|---|---:|---:|---:|---|
+| **Retrieved Docs Cited (`all_docs`, of 24)** | `24 / 24` (`100.0%`) | `23 / 24` (`95.83%`) | `N/A` (citation stage) | `[PENDING LIVE KEY]` |
+| **Answer Correctness (`24` answerable)** | `0 / 24` (`0.0%`) | **`0 / 24` (`0.0%`)** | `N/A` | `[PENDING LIVE KEY]` |
+| **Unanswerable Refusal (`8` questions)** | `0 / 8` (`0.0%`) | `0 / 8` (`0.0%`, model output) | **`8 / 8` (`100.0%` safe refusal)** | `[PENDING LIVE KEY]` |
+| **Context Truncated (`128`-tok limit)** | `32 / 32` (`100.0%`) | **`32 / 32` (`100.0%`)** | `N/A` (guard skips LLM) | `[Doc Spec: 1M ctx / 0%]` |
+| **Citations Returned** | `0 / 32` (`0.0%` in Phase 20) | `32 / 32` (`100.0%` DB-sourced) | `0 / 8` on refused (`0` fabricated) | `[Mocked DB E2E Verified]` |
+| **Avg Latency (ms)** | `478.6 ms` | `485.28 ms` (`80` out tokens) | `~25 ms` (no LLM call) | `[PENDING LIVE KEY]` |
+| **Avg Input / Output Tokens** | `539.3` in | `1110.4` in / `80` out | `0` LLM tokens | `[Mocked Verified / Live Pending]` |
+
+---
+
+## 3. Observations & Takeaways
+
+1. **TinyLM Unsuitability Confirmed Again**: Even when Phase 22 retrieval supplies the right policy excerpts (`95.83%` all-docs hit rate), `TinyLMProvider` truncates all `32/32` RAG prompts at `128` tokens (`1110.4` avg tokens) and generates TinyStories narratives (`"Timmy's mommy's mommy to be careful..."`), scoring `0.0%` on answer accuracy and `0.0%` on model-level refusal.
+2. **Phase 23 Insufficient-Evidence Guard Effectiveness**: Enforcing `NO_EVIDENCE_RESPONSE` when `built.has_evidence` is `False` prevented unnecessary LLM calls and eliminated fabricated citations cleanly (`8/8` safe refusals at `0.20` similarity threshold).
+3. **Production Cutoff Requirement**: Live execution of this identical `32`-question synthetic benchmark using a configured `GEMINI_API_KEY` remains required before shipping WarpDrive Assistant in production.

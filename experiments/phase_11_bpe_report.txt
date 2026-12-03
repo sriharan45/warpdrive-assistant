@@ -1,0 +1,80 @@
+TinyLM Phase 11 - BPE Tokenizer Feasibility & Comparison Report
+Generated: 2026-12-02T11:52:24
+Python Executable: C:\TinyLM\.venv\Scripts\python.exe
+
+1. Experimental Setup & Isolation:
+   - Production CharacterTokenizer (vocab=94), model architecture, datasets, and checkpoints remain completely unmodified.
+   - Experimental BPETokenizer implemented in tokenizer/bpe_tokenizer.py (character-base BPE with GPT-style space-prefix pretokenization).
+   - Trained exclusively on data/expanded/processed/train.jsonl (15,000 stories; validation_used_for_vocab=False).
+   - Special tokens: <PAD>=0, <UNK>=1, <BOS>=2, <EOS>=3 (79 base observed training characters).
+   - Saved artifacts (vocab=512): tokenizer/bpe_vocab.json & tokenizer/bpe_merges.txt.
+
+2. Vocabulary Size Benchmarks — Training Split (15,000 stories, 13,416,620 chars):
+   Tokenizer | Vocab | Merges | Total Tokens  | Avg Tok | Median | Min | Max  | Compr. | Reduc% | UNK | Windows(ctx=128) | Below129 | Mean Ctx Cov% | Enc(s) | Dec(s)
+   Char-94   |    94 |      0 |    13,416,620 |  894.44 |  783.0 | 205 | 3926 | 1.000x |  0.00% |  11 |       11,511,620 |        0 |        16.25% |  0.896 |  1.689
+   BPE-128   |   128 |     45 |     8,802,098 |  586.81 |  514.0 | 134 | 2840 | 1.524x | 34.39% |   0 |        6,897,098 |        0 |        24.80% |  2.342 |  1.353
+   BPE-256   |   256 |    173 |     6,336,636 |  422.44 |  367.5 |  93 | 2107 | 2.117x | 52.77% |   0 |        4,431,743 |        9 |        34.70% |  1.614 |  1.152
+   BPE-512   |   512 |    429 |     4,982,744 |  332.18 |  288.0 |  78 | 1652 | 2.693x | 62.86% |   0 |        3,078,415 |       43 |        44.27% |  1.422 |  0.691
+
+3. Vocabulary Size Benchmarks — Independent Validation Split (1,500 stories, 1,457,725 chars):
+   Tokenizer | Vocab | Merges | Total Tokens  | Avg Tok | Median | Min | Max  | Compr. | Reduc% | UNK | Windows(ctx=128) | Below129 | Mean Ctx Cov% | Enc(s) | Dec(s)
+   Char-94   |    94 |      0 |     1,457,725 |  971.82 |  803.0 | 235 | 3977 | 1.000x |  0.00% |   0 |        1,267,225 |        0 |        15.54% |  0.096 |  0.177
+   BPE-128   |   128 |     45 |       954,998 |  636.67 |  527.0 | 160 | 2577 | 1.526x | 34.49% |   0 |          764,498 |        0 |        23.75% |  0.215 |  0.138
+   BPE-256   |   256 |    173 |       687,354 |  458.24 |  378.0 |  96 | 1963 | 2.121x | 52.85% |   0 |          496,885 |        1 |        33.33% |  0.242 |  0.098
+   BPE-512   |   512 |    429 |       541,364 |  360.91 |  295.0 |  77 | 1590 | 2.693x | 62.86% |   0 |          350,967 |        7 |        42.57% |  0.137 |  0.096
+
+4. Representative Validation Story Examples (Char-94 vs BPE-128 / 256 / 512):
+   - Shortest validation story (235 chars):
+     Snippet: 'Once upon a time, there was a little dog named Bow. Bow loved to sing. One day, Bow found a micropho'
+     Token lengths: Char-94=235, BPE-128=160, BPE-256=96, BPE-512=77 (BPE-512 compression=3.05x)
+     First 18 BPE-512 pieces: ['Once', ' upon', ' a', ' time', ',', ' there', ' was', ' a', ' little', ' dog', ' named', ' B', 'ow', '.', ' B', 'ow', ' loved', ' to']
+   - Median validation story (803 chars):
+     Snippet: 'Once upon a time, in a small town, there was a smelly sock. The sock lived in a house with a little '
+     Token lengths: Char-94=803, BPE-128=538, BPE-256=383, BPE-512=301 (BPE-512 compression=2.67x)
+     First 18 BPE-512 pieces: ['Once', ' upon', ' a', ' time', ',', ' in', ' a', ' sm', 'all', ' to', 'w', 'n', ',', ' there', ' was', ' a', ' sm', 'ell']
+   - Dialogue/punctuation story (1933 chars):
+     Snippet: 'Lily was a little girl who loved to play with her dolls. She had many dolls, but her favorite was An'
+     Token lengths: Char-94=1933, BPE-128=1284, BPE-256=921, BPE-512=734 (BPE-512 compression=2.63x)
+     First 18 BPE-512 pieces: ['Lily', ' was', ' a', ' little', ' girl', ' who', ' loved', ' to', ' play', ' with', ' her', ' do', 'll', 's', '.', ' She', ' had', ' man']
+
+5. Model Compatibility & Analytical Parameter Count Estimates (4L / 128d / 4H / 512ffn / untied lm_head):
+   Vocab | Token Emb (Vx128) | Output Proj (128xV) | Fixed Body | Total Params | Delta vs 94 | % Increase
+      94 |            12,032 |              12,032 |    809,728 |      833,792 |          +0 |     +0.00%
+     128 |            16,384 |              16,384 |    809,728 |      842,496 |      +8,704 |     +1.04%
+     256 |            32,768 |              32,768 |    809,728 |      875,264 |     +41,472 |     +4.97%
+     512 |            65,536 |              65,536 |    809,728 |      940,800 |    +107,008 |    +12.83%
+   Required model/pipeline changes if BPE were adopted:
+   - Rebuild vocab config (tokenizer/bpe_vocab.json) -> updates token_embedding and lm_head from 94 to new vocab_size.
+   - Existing checkpoints (checkpoints/best.pt & checkpoints/expanded/best.pt) are INCOMPATIBLE and cannot be resumed across vocab sizes.
+   - Training from scratch required; verify min tokenized story length >= context_length + 1 (or pad short stories in NextTokenDataset with ignore_index if BPE shrinks stories below 128 tokens).
+   - Observed short-story count (< 129 tokens incl. <EOS>): train=43 (BPE-512), 9 (BPE-256); val=7 (BPE-512), 1 (BPE-256).
+
+6. Context-Length & Training Efficiency Trade-offs (context_length=128):
+   - Char-94 averages 894.44 tokens/story (16.25% of a story per 128-token window).
+   - BPE-256 averages 422.44 tokens/story (34.7% coverage, 2.117x compression).
+   - BPE-512 averages 332.18 tokens/story (44.27% coverage, 2.693x compression).
+   - Shorter token sequences do NOT automatically guarantee better language quality: larger vocabularies increase softmax branching (94-way vs 512-way) and reduce frequency per subword token, while cross-entropy loss per subword cannot be directly compared to per-character loss without bits-per-character conversion.
+
+7. Unit Test Suite Results:
+   - Command: C:\TinyLM\.venv\Scripts\python.exe -m unittest discover -s tests -v
+   - Result: Ran 90 tests in 14.961s - OK (12 BPE + 13 expanded dataset + 18 generation + 15 model + 12 char tokenizer + 20 training)
+
+8. Preserved Baseline & Expanded Artifacts (SHA256 Verified Unchanged):
+   - tokenizer/char_tokenizer.py: 23903cec04c4ca997ed7e06d205265890f0fa5c5416aff8029529bbeac4aefcb
+   - tokenizer/char_vocab.json: 0cfa2458b413e89487feccb62862ad17780a75cbed06d319f13b4c99fc77ab5d
+   - configs/baseline.json: 063fa8233515a40ef7970a53c3b75d7fdef6e5d3755b0646d1f8e0f864480414
+   - configs/training.json: fb6756835b4a8994f0e519cc170951ff8f7e122ea9965053a3447b5bd3079aa0
+   - configs/training_expanded.json: 482e95cc711cb919bf269909e1a6eb99bbff9d21348939483572a43ec2c55119
+   - checkpoints/best.pt: 074ab51bd0d237ea3cfdb59680c16ff603a96eaf172c1bb78d4e337bb9261c79
+   - checkpoints/latest.pt: 913e6ad9626dfedc45cd8b8bff5e6c9daa0f3a9751fb9ab772ab8ede457a028d
+   - checkpoints/expanded/best.pt: 068c9ffc9c03f2da83b22ae94a3bda71420501878d917190fcfed21b5423807f
+   - checkpoints/expanded/latest.pt: 648f87290670da9c7fe6fa8d92bfc2eff6b369dec3ae89ac1b43e8323bfc09d9
+   - data/expanded/processed/train.jsonl: dfa9643a4fa4d8370b2a3f7b2c3ead2f1d792112ea7694ffe621cb4248fa30bc
+   - data/expanded/processed/validation.jsonl: 949e3a04449b942b37517ead91ac7d37105e152fca3980427bca84cbd81d87ce
+
+9. Recommendation (For User Review — No Automatic Switch Made):
+   - Recommendation: ADOPT BPE-512 (or BPE-256) in a dedicated future training phase rather than staying character-only, IF you are ready to retrain from scratch.
+   - Evidence: BPE-512 achieves 2.693x compression on training (62.86% fewer tokens, median 288 vs 783), raising mean 128-token context coverage from 16.25% to 44.27% with only +107,008 parameters (+12.83%, 940,800 total) and encoding all 15,000 stories in 1.422s.
+   - Implementation caveat: At BPE-512, 43 train and 7 validation stories have fewer than 129 tokens (min=78 train, 77 val), so NextTokenDataset should support <PAD> padding with CrossEntropyLoss(ignore_index=pad_id) before training on BPE-512 (whereas BPE-256 has 9 train / 1 val short stories).
+
+Overall Phase 11 Status: PASS

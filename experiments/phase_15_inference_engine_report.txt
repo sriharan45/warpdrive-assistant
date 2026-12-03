@@ -1,0 +1,185 @@
+# TinyLM — Phase 15: Reusable BPE-512 Inference Engine Report
+
+Project: `C:\TinyLM`
+Target Model: BPE-512 (`checkpoints/bpe_512/best.pt`)
+Execution Environment: CPU-only, FP32 (`C:\TinyLM\.venv\Scripts\python.exe`)
+
+---
+
+## 1. Files Created and Modified
+
+### Created
+- `C:\TinyLM\generation\loader.py`: Decoupled CPU checkpoint reader (`weights_only=True`), automatic tokenizer detection (`bpe` vs `character`), strict cross-validation of `vocab_size`, `tokenizer_type`, and special-token IDs (`PAD=0, UNK=1, BOS=2, EOS=3`), zero imports from `training`.
+- `C:\TinyLM\generation\engine.py`: Lifecycle-managed `TinyLMInference` class, `GenerationConfig`, `GenerationResult`, `resolve_generation_config()`, and shared `run_generation_loop()` with telemetry and `threading.RLock` concurrency safety.
+- `C:\TinyLM\tests\test_inference_engine.py`: 20-test verification suite covering BPE-512 default loading, Char-94 compatibility, mismatch/missing-file errors, lifecycle, context manager, telemetry, EOS stopping, seed reproducibility, weight immutability, token cap, concurrency, CLI behavior, and Phase 8 compatibility.
+- `C:\TinyLM\experiments\phase_15_inference_engine_report.txt`: This Phase 15 report.
+
+### Modified
+- `C:\TinyLM\generation\generator.py`: Preserved `TinyLMGenerator` and `load_inference_artifacts` for Phase 8 backward compatibility while delegating loading to `generation/loader.py` and decoding to the shared `run_generation_loop()` (eliminating duplicate generation logic).
+- `C:\TinyLM\generation\__init__.py`: Exported `TinyLMInference`, `DEFAULT_CHECKPOINT_PATH`, `DEFAULT_VOCAB_PATH`, `DEFAULT_MAX_ALLOWED_TOKENS`, loader helpers, and existing Phase 8 symbols.
+- `C:\TinyLM\generation\generate.py`: Updated CLI defaults to `checkpoints/bpe_512/best.pt` and `tokenizer/bpe_vocab.json`, added `--tokenizer-type {auto,bpe,character}`, `--merges-path`, `--max-allowed-tokens`, telemetry printing, and clean `stderr` error exits.
+
+Unchanged existing modules: `generation/sampler.py` (reused as-is), all `model/`, `tokenizer/`, `training/`, `configs/`, `data/`, and `checkpoints/` files.
+
+---
+
+## 2. Architecture Implemented
+
+```text
+CLI (generation/generate.py) / Callers
+        │
+        ▼
+TinyLMInference (generation/engine.py)  ── lifecycle: load(), unload(), status(), is_loaded
+        │                                  ── concurrency: RLock serializing encode cache, lifecycle, CPU forward
+        ├──► generation/loader.py          ── standalone weights_only=True load + auto tokenizer dispatch
+        │        ├── BPETokenizer          (tokenizer/bpe_tokenizer.py)
+        │        ├── CharacterTokenizer    (tokenizer/char_tokenizer.py)
+        │        └── TinyLM / TinyLMConfig (model/tinylm.py)
+        │
+        └──► run_generation_loop()         ── shared with backward-compatible TinyLMGenerator
+                 └── generation/sampler.py (validate_sampling_params, sample_next_token)
+```
+
+Key design properties:
+- **Zero `training` dependency**: Neither `generation/loader.py` nor `generation/engine.py` imports from `training`.
+- **Single generation implementation**: Both `TinyLMInference.generate()` and legacy `TinyLMGenerator.generate()` invoke `run_generation_loop()`.
+- **CPU FP32 deterministic setup**: `model.eval()`, `torch.inference_mode()`, `context_ids[-128:]` sliding window, masking `PAD=0, UNK=1, BOS=2`, stopping immediately when `EOS=3` is sampled, and using isolated per-request `torch.Generator(device="cpu")`.
+- **Cache/lifecycle safety**: `RLock` guards `load()`, `unload()`, prompt encoding (`BPETokenizer._encode_cache`), and serialized CPU decoding. `unload()` clears `_encode_cache`, drops model/tokenizer/metadata references, and invokes `gc.collect()`.
+
+---
+
+## 3. Public API Summary
+
+### Constants (`generation`)
+- `DEFAULT_CHECKPOINT_PATH = Path("checkpoints/bpe_512/best.pt")`
+- `DEFAULT_VOCAB_PATH = Path("tokenizer/bpe_vocab.json")`
+- `DEFAULT_MAX_ALLOWED_TOKENS = 512`
+
+### Classes & Functions (`generation`)
+- `TinyLMInference(checkpoint_path=DEFAULT_CHECKPOINT_PATH, vocab_path=DEFAULT_VOCAB_PATH, merges_path=None, tokenizer_type="auto", device="cpu", max_allowed_tokens=512)`
+  - `is_loaded` (`bool` property)
+  - `load(force_reload: bool = False) -> TinyLMInference`
+  - `unload() -> bool`
+  - `status() -> dict[str, Any]`
+  - `generate(prompt: str, config: GenerationConfig | None = None, **overrides: Any) -> GenerationResult`
+  - `__enter__() -> TinyLMInference`, `__exit__(...) -> None`
+- `GenerationConfig(max_new_tokens=200, temperature=0.8, top_k=40, top_p=0.9, greedy=False, seed=42, device="cpu")` with `.validate(max_allowed_tokens=None)`
+- `GenerationResult`:
+  - `prompt`, `generated_text`, `full_text`, `generated_token_ids`, `num_generated_tokens`, `stopped_on_eos`, `elapsed_sec`, `tokens_per_sec`
+  - `prompt_token_count`, `context_truncated`, `unk_token_count`, `tokenizer_type`, `checkpoint_step`
+- Loader helpers: `detect_tokenizer_type`, `load_tokenizer`, `load_checkpoint_payload`, `load_inference_components`
+- Backward-compatible Phase 8 symbols: `TinyLMGenerator`, `load_inference_artifacts`, `sample_next_token`, `validate_sampling_params`
+
+---
+
+## 4. Loading Verification
+
+Default `TinyLMInference().load()` status output:
+- `loaded`: `True`
+- `checkpoint_path`: `checkpoints\bpe_512\best.pt`
+- `vocab_path`: `tokenizer\bpe_vocab.json`
+- `merges_path`: `None` (auto-resolved to `tokenizer\bpe_merges.txt`)
+- `tokenizer_type`: `bpe`
+- `vocab_size`: `512`
+- `context_length`: `128`
+- `parameter_count`: `940800`
+- `checkpoint_step`: `3000`
+- `best_val_loss`: `2.859923315048218`
+- `device`: `cpu`
+- `max_allowed_tokens`: `512`
+
+Character compatibility verified for:
+- `checkpoints/best.pt` (`vocab_size=94`, `tokenizer_type="character"`, `checkpoint_step=1000`)
+- `checkpoints/expanded/best.pt` (`vocab_size=94`, `tokenizer_type="character"`, `checkpoint_step=3000`)
+
+Incompatible combinations (`checkpoints/bpe_512/best.pt` + `tokenizer/char_vocab.json`, `checkpoints/expanded/best.pt` + `tokenizer/bpe_vocab.json`, swapped special-token IDs, mismatched `tokenizer_type` argument) raise explicit `ValueError`; missing artifacts raise `FileNotFoundError`.
+
+---
+
+## 5. Generation Examples (Direct Observed Outputs)
+
+1. **BPE-512 Sampled (`max_new_tokens=80, temperature=0.8, top_k=40, top_p=0.9, seed=42`)**:
+   - Prompt: `'Once upon a time, there was a little girl named Lily.'`
+   - Telemetry: `tokens=80`, `eos=False`, `time=0.5106s`, `speed=156.67 tok/s` (repeat run: `0.3807s`, `210.16 tok/s`), `prompt_tokens=13`, `unk=0`, `trunc=False`
+   - Reproducibility: Repeated run and post-unload/reload run both yielded `REPRO_IDENTICAL=True` (`generated_token_ids` bitwise equal).
+   - Full text:
+     `'Once upon a time, there was a little girl named Lily. She saw her a big big cheer! She said, "Why are you, I\'m going to be you. The fire are set, Tom and picture. He did not like it. He is not mean to be sound. It is very duck. He says, "That\'s guzzzz'`
+
+2. **BPE-512 Greedy (`max_new_tokens=60, greedy=True`)**:
+   - Prompt: `'One sunny morning, Tom went to the park.'`
+   - Telemetry: `tokens=60`, `eos=False`, `time=0.2632s`, `speed=227.92 tok/s`, `prompt_tokens=15`, `unk=0`, `trunc=False`
+   - Full text:
+     `'One sunny morning, Tom went to the park. He said, "I\'m sorry, I\'m sorry, I\'m sorry. I\'m sorry, I\'m sorry. I\'m sorry, I\'m sorry. I\'m sorry,'`
+
+3. **Char-94 Expanded Compatibility (`checkpoints/expanded/best.pt`, `max_new_tokens=80, temperature=0.8, top_k=40, top_p=0.9, seed=42`)**:
+   - Prompt: `'Once upon a time'`
+   - Telemetry: `tokens=80`, `eos=False`, `time=0.4482s`, `speed=178.5 tok/s`
+   - Full text:
+     `'Once upon a time with the clay was wonde to stop when to lower and and her could the cart. They '`
+
+---
+
+## 6. Lifecycle, Concurrency, and CLI Verification
+
+- **Lifecycle**:
+  - Calling `generate()` before `load()` or after `unload()` raises `RuntimeError`.
+  - `load()` is idempotent when already loaded (`test_05_load_and_unload_lifecycle`).
+  - `unload()` returns `True` when loaded, `False` when already unloaded, clears `_encode_cache`, drops Python references, and calls `gc.collect()`.
+  - `with TinyLMInference(...) as engine:` loads on `__enter__` and unloads on `__exit__` even when an exception occurs (`test_06_context_manager_cleanup`).
+- **Concurrency**:
+  - 4-worker `ThreadPoolExecutor` run completed cleanly with serialized generation (`speeds: [230.48, 155.11, 165.35, 160.85] tok/s` on 20-token runs) and `test_17_concurrent_requests` matched single-threaded outputs for all concurrent prompt/seed pairs without cross-request seed contamination.
+- **CLI (`generation/generate.py`)**:
+  - Default CLI (`--prompt "Once upon a time" --max-new-tokens 12 --seed 42`) exited `0` with `tokenizer=bpe` telemetry.
+  - Subprocess CLI (`python -m generation.generate --prompt "Once upon a time" --max-new-tokens 8 --greedy`) exited `0` with `tokenizer=bpe`.
+  - Explicit Char-94 CLI (`--checkpoint checkpoints/expanded/best.pt --vocab-path tokenizer/char_vocab.json --tokenizer-type character ...`) exited `0` with `tokenizer=character`.
+  - Mismatched checkpoint/vocab arguments exited `1` with clear `Error:` output on `stderr`.
+
+---
+
+## 7. Full Test-Suite Results
+
+Command:
+`.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py" -v`
+
+Result:
+- **128 / 128 tests passed (`OK` in `35.787s`)** across all modules (`test_bpe_integration.py`, `test_bpe_tokenizer.py`, `test_dataset_expanded.py`, `test_generation.py`, `test_inference_engine.py`, `test_model.py`, `test_tokenizer.py`, `test_training.py`):
+  - Existing suite: `108` passed (including all `18` Phase 8 generation tests in `test_generation.py`).
+  - New Phase 15 suite: `20` passed (`test_inference_engine.py`).
+  - Failures: `0`, Errors: `0`, Skips: `0`.
+
+---
+
+## 8. Memory and Speed Measurements
+
+Measured in a standalone Windows CPU process (`tracemalloc` + Win32 `GetProcessMemoryInfo`):
+- Load time (`TinyLMInference().load()`): `252.86 ms`
+- Process RSS before `load()`: `195.01 MB`
+- Process RSS after `load()`: `212.76 MB` (`+17.75 MB` delta; `PeakWorkingSetSize = 213.01 MB`)
+- Python heap allocation (`tracemalloc`): `0.41 MB` current / `0.52 MB` peak
+- Process RSS after `unload()`: `219.70 MB` (Python references and tokenizer cache freed + `gc.collect()` completed; OS/PyTorch allocator arenas remain cached by the process, so OS-level RSS shrink is not guaranteed immediately on Windows).
+- Inference speed:
+  - BPE-512 sampled (80 tokens): `156.67` – `210.16 tok/s` (`0.3807s` – `0.5106s`)
+  - BPE-512 greedy (60 tokens): `227.92 tok/s` (`0.2632s`)
+  - BPE-512 concurrent 4-thread batch (20 tokens/request): `155.11` – `230.48 tok/s`
+  - Char-94 expanded (80 tokens): `178.5 tok/s` (`0.4482s`)
+
+---
+
+## 9. Checkpoint Preservation Verification (SHA256 Unchanged)
+
+Verified before and after Phase 15 implementation and test runs:
+- `checkpoints/best.pt`: `10072073` bytes — `074ab51bd0d237ea3cfdb59680c16ff603a96eaf172c1bb78d4e337bb9261c79`
+- `checkpoints/latest.pt`: `10080125` bytes — `913e6ad9626dfedc45cd8b8bff5e6c9daa0f3a9751fb9ab772ab8ede457a028d`
+- `checkpoints/expanded/best.pt`: `10072073` bytes — `068c9ffc9c03f2da83b22ae94a3bda71420501878d917190fcfed21b5423807f`
+- `checkpoints/expanded/latest.pt`: `10080125` bytes — `648f87290670da9c7fe6fa8d92bfc2eff6b369dec3ae89ac1b43e8323bfc09d9`
+- `checkpoints/bpe_512/best.pt`: `11356169` bytes — `a77d03c19f858e161b6d6cc1f5b61be375f4ac682662f7b6e3f6ae15bcd91eda`
+- `checkpoints/bpe_512/latest.pt`: `11364221` bytes — `12e5ecd9f28fcf81755d6966573fd1177ab88077a81b9bcacba481cddfa99932`
+
+---
+
+## 10. Known Limitations
+
+1. **No KV-cache**: Each decoding step recomputes the sliding `<= 128`-token window; intentional per Phase 14/15 scope because latency is ~`0.26s`–`0.51s` per 60–80 tokens on CPU.
+2. **Serialized request lock**: `TinyLMInference.generate()` serializes CPU forward passes under `RLock` so concurrent requests do not oversubscribe CPU threads or race on `BPETokenizer._encode_cache`.
+3. **Small model quality**: At `940,800` parameters trained on TinyStories (`step=3000`, `best_val_loss=2.859923`), greedy decoding can enter short repetition loops and open sampling can emit minor non-standard words.
+4. **OS-level RSS behavior**: `unload()` deterministically releases Python references, tokenizer caches, and triggers `gc.collect()`, but does not force immediate OS-level working-set shrinkage.

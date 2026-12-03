@@ -1,0 +1,115 @@
+PHASE 27 — FINAL PRODUCTION READINESS AUDIT REPORT
+==================================================
+Project: WarpDrive Assistant (C:\TinyLM)
+Mode: Read-Only Audit & Deployment Planning
+Date: 2026-12-03
+
+1. OVERALL READINESS VERDICT
+----------------------------
+**NOT READY**
+
+Rationale: Although Phase 26D confirmed full functional correctness in controlled live staging
+(31/31 tests passing, 32/32 live synthetic benchmark accuracy, zero SQLi/secret leaks), staging
+verification alone does not satisfy commercial production security, hosting, compliance, or
+reliability criteria. Specifically, missing Vercel SPA routing config (`vercel.json`), cross-origin
+CSRF gaps on `SameSite=None` refresh/logout cookies, eager `256 MB` PyTorch RAM load inside a
+512 MB container, unauthenticated legacy `/api/generate` exposure, High-severity `zod` CVE,
+and commercial/privacy prohibitions on Vercel Hobby + Gemini Free Tier block production launch.
+
+(Note: Strictly for personal non-commercial learning/portfolio demos using synthetic data, the
+stack becomes **CONDITIONALLY READY** once code-level P0 fixes—especially `vercel.json`, CSRF
+Origin validation, proxy IP headers, lazy TinyLM loading, and `zod` upgrade—are approved and applied.)
+
+2. Audit Scope & Verified Implementation Status
+-----------------------------------------------
+- Audited source, config, dependencies, and measured runtime memory across backend (`backend/`),
+  frontend (`frontend/src/`, `frontend/dist/`), database schema (`alembic/`), and cloud terms
+  (Vercel, Render, Neon, Gemini API). Zero application files or database state were modified.
+- Verified functional baseline from Phase 26D:
+  - Neon PostgreSQL 18.7 + `pgvector 0.8.7` + `vector(768)` + HNSW index + `document_blobs BYTEA`
+    at Alembic revision `20261203_0005` (`9.31 MB` / `1.82%` of free quota).
+  - Live `gemini-3.5-flash-lite` + `gemini-embedding-001` RAG pipeline: `24/24` answer correctness,
+    `8/8` refusals, `24/24` expected-doc citations, `32/32` groundedness, prompt-injection passed.
+  - All 6 TinyLM checkpoints verified unchanged.
+
+3. Prioritized Risk Register (Critical / High / Medium / Low)
+-------------------------------------------------------------
+CRITICAL:
+- **CRIT-1 (Compliance & Data Privacy — Audit B/G):** Using Gemini Free Tier sends uploaded policy
+  excerpts/prompts under unpaid terms permitting human review and model training; Vercel Hobby ToS
+  strictly prohibits commercial company use. Must NOT host real confidential business data on free
+  non-commercial accounts.
+
+HIGH:
+- **HIGH-1 (Broken Production Routing — Audit B/F):** Missing `frontend/vercel.json` causes HTTP
+  404 errors whenever users reload or navigate directly to `/admin/*`, `/login/*`, or `/chat`.
+- **HIGH-2 (Cross-Origin CSRF on Refresh/Logout — Audit A):** `COOKIE_SECURE=true` sets
+  `SameSite=None`, yet `/api/auth/refresh` and `/api/auth/logout` validate no `Origin` header or
+  CSRF token against cross-site rotation/logout triggers.
+- **HIGH-3 (Render 512 MB OOM Risk — Audit B/C):** Eagerly loading PyTorch + TinyLM consumes
+  `256.12 MB` RSS at startup (`50%` of Render Free RAM), while `RequestSizeLimitMiddleware` +
+  `upload_document` multiply 15 MB uploads transiently in RAM (`~45–75 MB` spike).
+- **HIGH-4 (Proxy IP Collision — Audit A):** `_client_ip()` uses raw `request.client.host`;
+  without proxy headers on Render, all users collapse under one rate-limit IP.
+- **HIGH-5 (Frontend Dependency CVE — Audit A):** `zod <4.6.6` High severity (`GHSA-mrhx-c7xc-m3w5`).
+
+MEDIUM:
+- **MED-1 (Unauthenticated CPU Route — Audit A):** `POST /api/generate` has no authentication or
+  rate limiter beyond a 4-slot concurrency guard.
+- **MED-2 (Prompt-Only Refusals & Spurious Citations — Audit D):** `rag_min_similarity=0.15` let
+  all `8/8` unanswerable benchmark queries reach Gemini (`0.51–0.70` similarity) and stored/returned
+  citations alongside refusal answers.
+- **MED-3 (Health Check vs Neon Auto-Suspend — Audit B):** Polling `/health` wakes Neon `neondb`
+  via `SELECT 1`, risking exhaustion of Neon Free's `100 CU-hours/mo`.
+- **MED-4 (Analytics Memory Scan — Audit C):** `get_admin_analytics` loads all `UsageEvent` and
+  `Document` rows into Python rather than using SQL `GROUP BY` aggregations.
+- **MED-5 (Plaintext `refresh_token` in JSON & No CSP — Audit A):** Refresh token returned in
+  JSON responses alongside cookie; `frontend/index.html` lacks CSP/frame headers.
+- **MED-6 (Backup & Monitoring Gaps — Audit E):** No automated `pg_dump` off-site backup, no
+  storage threshold alerts, and volatile Render Free stdout logs. (`pip-audit` NOT EXECUTED.)
+
+LOW:
+- **LOW-1 (Admin Conversations N+1 Query — Audit C):** Per-row message count query in paginated list.
+- **LOW-2 (Single Large JS Chunk — Audit C):** `954.97 kB` unsplit Vite bundle (`271.15 kB` gzip).
+
+4. Production Blockers Summary
+------------------------------
+1. Missing `frontend/vercel.json` (SPA rewrite + security headers).
+2. Cross-origin CSRF mitigation on `/api/auth/refresh` & `/logout` + proxy IP forwarding.
+3. Conditional/lazy PyTorch & TinyLM loading (or lean runtime requirements) + guarding `/api/generate`.
+4. `zod` dependency upgrade (`GHSA-mrhx-c7xc-m3w5`).
+5. Commercial / confidentiality compliance gate (Vercel Pro / compliant host + Paid/DPA Gemini tier
+   before ingesting real company documents).
+
+5. Recommended Remediation Order
+--------------------------------
+1. **Security & Dependencies:** Upgrade `zod >= 4.6.6`, add CSRF/Origin guard on cookie auth
+   routes, remove plaintext `refresh_token` body return (if cookie-only), gate `/api/generate`,
+   and run `pip-audit`.
+2. **Memory, Proxy & RAG Polish:** Make TinyLM loading conditional on `LLM_PROVIDER=tinylm`, split
+   deployment requirements, add `--proxy-headers`, calibrate Gemini `RAG_MIN_SIMILARITY` + suppress
+   citations on refusals, and switch `get_admin_analytics` to SQL `GROUP BY`.
+3. **Frontend & Infra Files:** Add `frontend/vercel.json` (SPA rewrite + security headers), add
+   lightweight liveness endpoint vs DB check, and add automated `pg_dump` backup + DB size widget.
+4. **Compliance Sign-Off & Deployment:** Confirm learning/synthetic demo vs commercial tier posture,
+   set production env vars (`COOKIE_SECURE=true`, explicit `TINYLM_ALLOWED_ORIGINS`, `VITE_API_BASE_URL`),
+   and execute controlled rollout.
+
+6. Reports Generated (`C:\TinyLM\experiments\`)
+-----------------------------------------------
+1. `phase_27_security_audit.txt`
+2. `phase_27_infrastructure_audit.txt`
+3. `phase_27_performance_scalability_audit.txt`
+4. `phase_27_rag_quality_audit.txt`
+5. `phase_27_backup_recovery_monitoring_audit.txt`
+6. `phase_27_deployment_architecture_plan.txt`
+7. `phase_27_free_tier_cost_feasibility.txt`
+8. `phase_27_production_readiness_checklist.txt`
+9. `phase_27_final_audit_report.txt`
+
+7. Explicit Items Requiring User Approval Before Phase 28
+-------------------------------------------------------
+- Approve implementing the P0/P1 code and dependency fixes listed above (`vercel.json`, CSRF guard,
+  `zod` upgrade, conditional TinyLM load, proxy IP & health-endpoint adjustments).
+- Confirm target usage tier: **Non-commercial learning/demo** (free tier allowed with synthetic
+  data) vs **Commercial company production** (requires compliant paid hosting/Gemini DPA).

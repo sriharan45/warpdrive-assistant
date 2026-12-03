@@ -1,0 +1,54 @@
+PHASE 26B — DATABASE BLOB MODEL REPORT
+=====================================
+Project: WarpDrive Assistant (C:\TinyLM)
+Date: 2026-12-03
+Status: Implemented & Verified Locally (Live Neon PostgreSQL DDL Pending Operator Execution)
+
+1. Summary
+----------
+Added an isolated ORM model `DocumentBlob` in `backend/models.py` (lines 490-522) backed
+by table `document_blobs` to persist raw PDF, DOCX, and TXT document binaries without
+storing binary payloads inside the frequently queried `documents` or `document_chunks`
+tables.
+
+2. Table Schema & Column Specification (`backend/models.py`)
+------------------------------------------------------------
+- Class: `DocumentBlob(Base)`
+- Table name: `document_blobs`
+- Columns:
+  - `id`: `Uuid(as_uuid=True)`, primary key, default `uuid.uuid4`
+  - `storage_key`: `String(512)`, unique, indexed (`ix_document_blobs_storage_key`), NOT NULL
+  - `document_id`: `Uuid(as_uuid=True)`, ForeignKey `documents.id` with `ON DELETE CASCADE`,
+    indexed (`ix_document_blobs_document_id`), nullable (`nullable=True` during pre-commit
+    `put_bytes` staging; linked via `link_document()` immediately after commit)
+  - `content_bytes`: `LargeBinary().with_variant(BYTEA(), "postgresql")`, NOT NULL
+  - `content_type`: `String(255)`, NOT NULL
+  - `file_size`: `Integer`, NOT NULL, constrained by `CHECK (file_size > 0)`
+  - `checksum_sha256`: `String(64)`, indexed (`ix_document_blobs_checksum_sha256`), NOT NULL
+  - `created_at`: `DateTime(timezone=True)`, default `utcnow`, server_default `func.now()`, NOT NULL
+
+3. Constraints & Indexes
+------------------------
+- Primary key: `pk_document_blobs (id)`
+- Unique constraint: `uq_document_blobs_storage_key (storage_key)`
+- Foreign key: `fk_document_blobs_document_id_documents (document_id) -> documents(id) ON DELETE CASCADE`
+- Check constraint: `ck_document_blobs_document_blob_file_size_positive CHECK (file_size > 0)`
+- Partial unique index: `uq_document_blobs_document_id` on `(document_id)`
+  `WHERE document_id IS NOT NULL` (compiled for both PostgreSQL and SQLite dialects)
+
+4. Verified PostgreSQL DDL Compilation
+--------------------------------------
+Compiled via SQLAlchemy `CreateTable(DocumentBlob.__table__).compile(dialect=postgresql.dialect())`
+in `tests/test_phase26b_neon_storage.py`:
+- Confirms `content_bytes BYTEA NOT NULL`
+- Confirms `storage_key VARCHAR(512) NOT NULL`
+- Confirms `REFERENCES documents (id) ON DELETE CASCADE`
+- Confirms `CONSTRAINT ck_document_blobs_document_blob_file_size_positive CHECK (file_size > 0)`
+
+5. Isolation & Retention Guarantees
+-----------------------------------
+- Querying `documents` or `document_chunks` for document lists, status polling, or vector
+  similarity search does not select or load `document_blobs.content_bytes`.
+- `MessageCitation` remains decoupled from `document_blobs` via immutable snapshot fields
+  (`document_title_snapshot`, `original_filename_snapshot`, `supporting_excerpt`), so deleting
+  the source `DocumentBlob` and `DocumentChunk` rows never breaks historical citations.

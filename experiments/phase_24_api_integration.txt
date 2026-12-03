@@ -1,0 +1,20 @@
+# Phase 24 — Centralized API Integration & Session Security Report
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+Modules: `src/services/apiClient.ts`, `src/services/authService.ts`, `src/services/chatService.ts`, `src/services/adminService.ts`, `src/app/AuthContext.tsx`
+
+---
+
+## 1. Session & Token Handling
+
+- **Zero Persistent Token Storage**: Access JWTs (`inMemoryAccessToken`) live exclusively in JS runtime memory inside `apiClient.ts`, never `localStorage` or `sessionStorage`.
+- **HttpOnly Refresh Cookie Restoration**: On app boot (`AuthProvider`), `authService.restoreSession()` calls `POST /api/auth/refresh` with `credentials: "include"` so the HttpOnly `warpdrive_refresh_token` cookie restores active sessions transparently across browser reloads.
+- **Single-Flight Refresh Mutex**: Concurrent `401 Unauthorized` responses share one active `refreshInFlight` promise to prevent token-reuse race conditions against Phase 21's rotating refresh-token reuse detector. When refresh fails, `sessionExpiredHandler` clears state cleanly and informs the user.
+
+---
+
+## 2. Error Normalization, Cancellation & Configuration
+
+- **Configurable Origin (`VITE_API_BASE_URL`)**: Defaults to same-origin relative `/api` (proxied cleanly via Vite to `http://127.0.0.1:8000` in development) and configures cleanly via `frontend/.env.example` for separate-origin hosting.
+- **Request Cancellation**: TanStack Query passes `AbortSignal` into every `apiRequest(...)` `GET` call so stale unmounted requests abort cleanly.
+- **Friendly Error Translation (`getFriendlyErrorMessage`)**: Converts HTTP `0` (network/cold start), `409` duplicate conflict, `413` size ceiling, `422` validation details, `429` (`Retry-After`), `503` service unavailable, and `504` gateway timeout into clear user-facing recovery guidance without exposing stack traces or credentials.

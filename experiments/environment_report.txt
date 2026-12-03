@@ -1,0 +1,19 @@
+TinyLM Phase 2 - Environment Verification Report
+Timestamp: 2026-12-02T10:17:49
+OS: Windows-11-10.0.26300-SP0
+Python Version: 3.12.10
+Python Executable (.venv): C:\TinyLM\.venv\Scripts\python.exe
+CPU: 11th Gen Intel(R) Core(TM) i7-1165G7 @ 2.80GHz
+OS Logical CPUs: 8
+PyTorch Intra-Op Threads: 4
+Total Physical RAM: 15.71 GB
+Available Physical RAM at check: 2.86 GB
+PyTorch Version: 2.15.0+cpu
+CUDA Available: False
+CUDA Version Built: None
+CPU Device Check: cpu (dtype=torch.float32)
+Tensor a: [[1.0, 2.0], [3.0, 4.0]]
+Tensor b: [[5.0, 6.0], [7.0, 8.0]]
+Tensor Addition (a + b): [[6.0, 8.0], [10.0, 12.0]]
+Tensor Matmul (a @ b): [[19.0, 22.0], [43.0, 50.0]]
+Verification Status: PASS

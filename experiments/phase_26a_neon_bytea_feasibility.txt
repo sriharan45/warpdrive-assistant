@@ -1,0 +1,34 @@
+# Phase 26A — PostgreSQL BYTEA Feasibility Analysis
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+Evaluation Scope: Storing uploaded PDF, DOCX, and TXT binaries (`<= 15 MB`) inside Neon PostgreSQL `BYTEA`.
+
+---
+
+## 1. PostgreSQL `BYTEA` & TOAST Storage Mechanics
+
+- **Row & Value Limits**: PostgreSQL `BYTEA` supports binary payloads up to `~1 GB`, well above WarpDrive's `15 MB` upload limit. Any field larger than `~2 KB` is automatically out-of-lined and chunked by PostgreSQL **TOAST** (`pg_toast` auxiliary table in `~2 KB` slices).
+- **Compression Yield**: PostgreSQL TOAST applies `pglz`/`lz4` compression automatically. However, `.pdf` streams (FlateDecode) and `.docx` archives (DEFLATE ZIP) are already compressed binary formats, so TOAST stores them with virtually **zero size reduction** plus `~2–4%` TOAST chunk pointer/header overhead (`15 MB` file occupies `~15.4 MB` on disk). Only plain `.txt` files compress meaningfully.
+- **Large Objects (`lo`) vs. `BYTEA`**: PostgreSQL `pg_largeobject` (`lo_*`) supports streaming chunks without loading the entire buffer into RAM, but breaks clean `CASCADE` deletes, complicates Neon copy-on-write branching/backup permissions, and requires complex driver stream cursors. For files capped strictly at `15 MB`, `BYTEA` inside an isolated table is simpler and safer than `pg_largeobject`.
+
+---
+
+## 2. Memory, Pool & Concurrency Considerations
+
+- **Worker RAM Impact (Render Free `512 MB` target)**:
+  - Currently `upload_document` already buffers `await file.read()` (`<= 15 MB`) in Python RAM. Writing/reading `15 MB` via `psycopg 3` `BYTEA` bind parameters transiently allocates `~15–30 MB` in Python + libpq buffers per concurrent request.
+  - Because our RAG runtime already runs without local PyTorch weights (`~150–180 MB` RSS when Gemini API is used), `1–2` concurrent admin uploads fit safely inside `512 MB`, though `3+` simultaneous `15 MB` uploads/downloads would create OOM pressure unless upload concurrency is bounded (e.g., max `2` concurrent blob transfers).
+- **Connection Pool Usage (`pool_size=5, max_overflow=5`)**:
+  - Transferring `15 MB` `BYTEA` over public WAN to Neon holds a PostgreSQL connection for the transfer duration (~`1–5s` depending on uplink bandwidth), whereas R2 transfers offload heavy bytes away from Postgres connections. Acceptable for infrequent admin uploads, risky if employees ever triggered frequent binary downloads.
+
+---
+
+## 3. Query Performance, MVCC Bloat & Backups
+
+- **Isolation Requirement (`document_blobs` vs `documents`)**:
+  - Storing `BYTEA` in a separate `document_blobs` table ensures `GET /api/admin/documents`, status polling, and chat RAG joins (`document_chunks JOIN documents`) never contend with `document_blobs` I/O or MVCC status updates (`uploaded -> processing -> indexed -> deleted`).
+- **pgvector HNSW Co-Location**:
+  - Because RAG chat never queries `document_blobs`, HNSW index pages stay hot in `shared_buffers` during normal chat traffic. However, full table scans or frequent `document_blobs` reads push hot HNSW pages out of RAM on low-CU Neon computes.
+- **Backup, Restore & WAL Churn**:
+  - Every `15 MB` upload generates `>= 15 MB` of PostgreSQL WAL and consumes Neon's `1 GB` instant-restore history window (`6`-hour retention on Free tier). Larger DB size slows `pg_dump` / `pg_restore` linearly.
+- **Neon Compatibility**: Neon is standard PostgreSQL and supports `BYTEA` + TOAST natively. Note that Neon HTTP serverless drivers sometimes impose small HTTP request size caps (~`10 MB`), whereas our backend uses **`psycopg 3` over persistent TCP/TLS (`pool_size=5`)**, which handles `15 MB` `BYTEA` cleanly without HTTP proxy body limits.

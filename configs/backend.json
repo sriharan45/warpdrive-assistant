@@ -1,0 +1,28 @@
+{
+  "host": "127.0.0.1",
+  "port": 8000,
+  "checkpoint_path": "checkpoints/bpe_512/best.pt",
+  "vocab_path": "tokenizer/bpe_vocab.json",
+  "merges_path": null,
+  "tokenizer_type": "auto",
+  "device": "cpu",
+  "max_allowed_tokens": 512,
+  "max_prompt_chars": 4000,
+  "max_request_bytes": 16384,
+  "max_concurrent_requests": 4,
+  "allowed_origins": [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:3000",
+    "http://127.0.0.1:3000"
+  ],
+  "default_generation": {
+    "max_new_tokens": 120,
+    "temperature": 0.8,
+    "top_k": 40,
+    "top_p": 0.9,
+    "greedy": false,
+    "seed": 42
+  },
+  "fail_fast_on_startup": false
+}

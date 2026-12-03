@@ -1,0 +1,56 @@
+# Phase 20 — Gemini API + RAG Evaluation & Documentation Audit
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+Execution Status: **NO LIVE API CALLS EXECUTED** (`GEMINI_API_KEY_SET=False`, `GOOGLE_API_KEY_SET=False`; Phase 20 rules prohibit calling external APIs without an owner-configured key and prohibit exposing or requesting keys).
+
+---
+
+## 1. Documentation & Model Review (`ai.google.dev` Specs)
+
+Per Gemini Developer API documentation inspected for Phase 20:
+- **Recommended Low-Cost RAG Candidates**:
+  - `gemini-3.5-flash-lite` (`1,000,000`-token input window, up to `65,536` output tokens) or `gemini-3.1-flash-lite` (`1,048,576`-token input window, `65,536` output tokens): optimized for low-latency, high-frequency grounded Q&A and parsing.
+  - `gemini-3.8-flash` (`1,048,576`-token input window): higher reasoning accuracy if complex multi-document policy synthesis requires stronger reasoning than Flash-Lite.
+  - **Embeddings (`gemini-embedding-001`)**: `$0.15` per `1M` input tokens.
+- **Standard Gemini Flash Pricing Reference (Paid Tier)**:
+  - Observed Flash generation standard pricing structure: ~$0.75 / `1M` input tokens and ~$3.75 / `1M` output tokens (note Flash-Lite variants and promotional tiers carry lower per-token rates; exact SKU billing should be verified on `ai.google.dev/gemini-api/docs/pricing` at provisioning time).
+  - Example SME estimate (assuming `5,000` employee RAG questions/month × `1,200` input tokens + `250` output tokens = `6.0M` input + `1.25M` output): roughly `~$4.50 + ~$4.69 ≈ ~$9.19/mo` (`~₹853/mo`) at standard Flash rates, or substantially less under Flash-Lite rates.
+
+---
+
+## 2. Gemini Free Tier vs. Paid Tier Data-Use Terms (Critical Privacy Finding)
+
+| Policy Aspect | Gemini Free Tier (No Cloud Billing Linked) | Gemini Paid Tier (Cloud Billing Linked) |
+|---------------|--------------------------------------------|-----------------------------------------|
+| **Used to train Google models?** | **YES** (prompts, context excerpts, files, outputs used for product improvement/training, except EEA/UK/Switzerland) | **NO** (data is NOT used to train Google models) |
+| **Human review for improvement?** | **YES** | **NO** |
+| **Abuse monitoring retention** | Retained (temporary window) | Retained up to `55` days solely for Trust & Safety abuse detection (not model training) |
+| **Free Quota Limits** | Tight RPM/RPD caps (e.g., ~`15` RPM / `1,500` RPD; HTTP `429` on exceed; enforced per project) | Substantially higher Tier 1+ RPM/TPM/RPD quotas immediately upon billing link |
+| **Verdict for Confidential Company Docs** | **PROHIBITED** for real confidential WarpDrive documents unless explicit legal/EEA exception verified | **ELIGIBLE** with company security approval |
+
+---
+
+## 3. Fair Comparison vs. Tested TinyLM Baseline (Strict Honest Labeling)
+
+Note: Using identical synthetic corpus (`6` docs, `18` chunks, avg `539.3` prompt tokens) and identical `32` questions:
+
+| Metric | Existing TinyLM + RAG (**Measured**) | Gemini API + RAG (**Status: NOT EXECUTED**) |
+|--------|--------------------------------------|---------------------------------------------|
+| **Answer correctness** | **`0.0%` (`0 / 24`)** [Measured] | `[UNTESTED - NO API KEY CONFIGURED]` *(Expected high on `1M`-ctx instruction models once key verified in benchmark)* |
+| **Groundedness** | **`0.0%` (`0 / 32`)** [Measured] | `[UNTESTED]` |
+| **Citation accuracy** | **`0.0%` (`0 / 24`)** [Measured] | `[UNTESTED]` |
+| **Refusal quality** | **`0.0%` (`0 / 8`)** [Measured] | `[UNTESTED]` |
+| **Instruction following** | **`0.0%` (`0 / 32`)** [Measured] | `[UNTESTED]` |
+| **Hallucination rate** | **`100.0%` (`32 / 32`)** [Measured] | `[UNTESTED]` |
+| **Latency** | **`0.48s` avg** [`0.29`–`0.68s`] [Measured local CPU] | `[UNTESTED]` *(Estimated `~0.8–2.5s` HTTPS round-trip depending on payload & region)* |
+| **Backend RAM usage** | **`213–217 MB` RSS** (with PyTorch loaded; `+40–70 MB` with FastAPI/DB) [Measured] | Estimated **`< 150–180 MB` RSS** (no local PyTorch/model weights needed in web worker) |
+| **Context handling** | **`0%` untruncated** (`128`-token limit strips `352–492` tokens/query) [Measured] | **`1,000,000+` tokens** (`0%` truncation on `539`-token RAG prompts) [Doc Spec] |
+
+---
+
+## 4. Required Design Controls for Gemini Integration
+
+1. **Key Isolation**: `GEMINI_API_KEY` read strictly from backend server environment variables; never exposed in frontend React bundles, Vite `VITE_*` env vars, API responses, or logs.
+2. **Rate Limiting & Usage Monitoring**: Backend token-bucket rate limiter per user (`e.g., 10 req/min`) + global RPM/TPM guard handling upstream `429` gracefully with `Retry-After` and logging `input_tokens`, `output_tokens`, `latency_ms` in `usage_events`.
+3. **Paid Billing Gate for Production**: Enforce a deployment startup check or Admin setting warning preventing accidental Free-Tier API key use on confidential company knowledge bases.
+4. **Live Benchmark Requirement Before Final Cutover**: Before enabling Gemini in production (Phase 21/23), run the identical `32`-question synthetic benchmark using the owner's configured key in a secure local env to record measured accuracy, refusal %, hallucination %, and latency in a verified addendum.

@@ -1,0 +1,39 @@
+# Phase 25 — Model Provider & Gemini Benchmark Report
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+
+---
+
+## 1. Provider Configuration & Fallback Rules
+
+- **Test ID**: `PRV-01`
+  - **Description**: Explicit provider selection (`LLM_PROVIDER="gemini" | "tinylm"`) and anti-silent-fallback enforcement.
+  - **Expected Result**: Missing `GEMINI_API_KEY` raises `LLMProviderConfigError` (`503`) cleanly without falling back to `TinyLMProvider`; invalid provider raises `LLMProviderConfigError`.
+  - **Actual Result**: Confirmed `create_llm_provider("gemini", gemini_api_key=None, tinylm_engine=...)` raises `LLMProviderConfigError` and `/api/chat/ask` returns `503`.
+  - **Status**: **PASS**
+  - **Evidence**: `test_phase25_full_integration.py::test_02`, `test_phase23_rag_chat.py::test_02`.
+  - **Related Defect**: None.
+
+---
+
+## 2. Live Gemini 32-Question Synthetic Benchmark Status
+
+- **Test ID**: `PRV-02`
+  - **Description**: Execute 32 synthetic policy questions against live Google Gemini API (`gemini-3.5-flash-lite`).
+  - **Expected Result**: Live answer accuracy, refusal accuracy, groundedness, latency, and token counts recorded if `GEMINI_API_KEY` is configured.
+  - **Actual Result**: `GEMINI_API_KEY` is NOT configured in local environment (`GEMINI_API_KEY=False`). Live external API call was NOT executed. Per Phase 25 rules, live Gemini verification is explicitly marked **BLOCKED** (not claimed from mocks). Mocked HTTP transport contracts (`x-goog-api-key` header, `200`, `401`, `429`, timeout, malformed JSON) remain tested via `httpx.MockTransport`.
+  - **Status**: **BLOCKED** (`GEMINI_API_KEY` unavailable)
+  - **Evidence**: Environment check `GEMINI_API_KEY=False`; mocked transport verified in `test_phase23_rag_chat.py`.
+  - **Related Defect**: None (environmental prerequisite).
+
+---
+
+## 3. Separate Local TinyLMProvider Verification (No Checkpoint Changes)
+
+- **Test ID**: `PRV-03`
+  - **Description**: Execute real local `TinyLMProvider` (`checkpoints/bpe_512/best.pt`) connected end-to-end inside live Uvicorn + browser chat (`BRW-06`) and Phase 23 benchmark (`phase_23_benchmark.py`).
+  - **Expected Result**: Loads cleanly on CPU, completes RAG request (`grounded=True` with DB citations), respects `128`-token context ceiling without crashing or modifying checkpoint files.
+  - **Actual Result**: In Phase 23 32-question benchmark: `0/24` (`0.0%`) answer accuracy, `0/8` (`0.0%`) model-level refusal (`8/8` when guarded by `min_similarity=0.20`), `32/32` (`100.0%`) context truncated (`485.28 ms` avg). In Phase 25 live Chrome E2E (`BRW-06`), `TinyLMProvider` returned real inference response alongside real `leave_policy_synthetic.txt` citation cleanly (`PASS`), confirming technical wiring works while `TinyLM` remains unsuitable for enterprise policy accuracy.
+  - **Status**: **PASS**
+  - **Evidence**: `phase_23_benchmark_results.json`, `phase_25_browser_e2e.mjs` (`BRW-06`), SHA-256 verification.
+  - **Related Defect**: None.

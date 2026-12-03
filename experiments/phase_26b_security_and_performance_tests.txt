@@ -1,0 +1,67 @@
+PHASE 26B — SECURITY AND PERFORMANCE TESTS REPORT
+===================================================
+Project: WarpDrive Assistant (C:\TinyLM)
+Date: 2026-12-03
+Status: Executed & Verified Locally
+
+1. Security Controls Tested (`tests/test_phase26b_neon_storage.py`)
+-------------------------------------------------------------------
+- Strict RBAC:
+  - Unauthenticated requests to `/api/admin/documents` return `401`.
+  - Employee-role JWT requests to `/api/admin/documents/upload` return `403` when
+    `DOCUMENT_STORAGE_PROVIDER=neon_db`.
+- Path traversal & key sanitization:
+  - `validate_storage_key` raises `StorageError` on `../etc/passwd`, `/absolute/key.txt`,
+    `tenant/abc\escape.txt`, and null bytes (`bad\x00key.txt`).
+  - Uploading `../../etc/passwd.txt` generates `documents/<doc_uuid>/<sha16>.txt` with zero
+    path traversal components and no API exposure of `storage_key`.
+- SQL injection parameterization:
+  - Uploading a document titled `"Policy'; DROP TABLE document_blobs; --"` safely stores the
+    string parameterized via SQLAlchemy without affecting `document_blobs`.
+- No silent provider fallback & no secret leaks:
+  - Missing `DATABASE_URL` with `DOCUMENT_STORAGE_PROVIDER=neon_db` fails initialization
+    (`StorageConfigError`), leaving `app.state.document_storage = None` (HTTP 503 on storage
+    routes, or startup exception when `TINYLM_FAIL_FAST_ON_STARTUP=true`).
+  - Document API responses omit `storage_key`, `DATABASE_URL`, and credentials.
+- Integrity & size boundaries:
+  - Corrupted `content_bytes` detected via SHA-256 verification (`hmac.compare_digest`) in
+    `NeonDocumentStorage.get_bytes`.
+  - Exact 15 MB (`15,728,640` bytes) upload succeeds (`201`) and persists exact binary length;
+    `15 MB + 1 byte` fails with HTTP `413` leaving zero orphan blobs.
+  - Concurrency: 4 parallel `put_bytes` calls (`BoundedSemaphore(2)`) and 6 parallel
+    `get_bytes` reads complete cleanly with zero session/pool errors.
+
+2. Measured Local Workload & Memory Benchmark
+---------------------------------------------
+Executed isolated SQLite `LargeBinary` proxy benchmark (`phase_26b_blob_benchmark.py` in
+session scratch directory) against `NeonDocumentStorage(max_concurrent_transfers=2)`.
+Note: Timing and DB file size reflect local Windows NTFS + SQLite `LargeBinary`; remote Neon
+network RTT and PostgreSQL TOAST compression are NOT included in these local measurements.
+
+Measured results:
+- Stage 1 — Ingest 100 synthetic ~2 MB PDF payloads (200.0 MB raw total):
+  - Elapsed time: `2.3111 s` (`86.54 MB/s`)
+  - `tracemalloc` peak heap during loop: `7.487 MB`
+  - Process RSS (`WorkingSetSize`): `245.129 MB` before -> `253.602 MB` after (`+8.473 MB`)
+  - Peak RSS (`PeakWorkingSetSize`) after ingest: `255.605 MB`
+  - SQLite DB file size: `0.297 MB` initial -> `200.711 MB` after 200.0 MB raw payloads
+- Stage 2 — Lightweight `exists()` sweep across all 100 storage keys:
+  - `100/100` matched in `162.87 ms`
+  - `tracemalloc` peak heap: `5.519 MB`; RSS after sweep: `253.762 MB` (`+0.160 MB` delta),
+    confirming `content_bytes` payloads are NOT loaded into memory during existence checks.
+- Stage 3 — Reads:
+  - Sequential 10 x 2 MB reads: `0.0679 s`, `tracemalloc` peak `9.516 MB`
+  - Concurrent 4 x 2 MB reads (semaphore=2): `0.0186 s`, `tracemalloc` peak `15.544 MB`
+- Stage 4 — Single 15 MB boundary (`15.0 MB` payload):
+  - `put_bytes(15 MB)`: `0.0806 s`, `tracemalloc` peak `30.531 MB` (~2x transient buffers)
+  - `get_bytes(15 MB)`: `0.0348 s`, `tracemalloc` peak `30.527 MB`
+  - Overall peak RSS across run: `311.672 MB`
+- Stage 5 — Delete all 101 blobs (215.0 MB raw):
+  - Delete loop time: `1.1214 s`; remaining `document_blobs` rows: `0`
+  - SQLite file size before `VACUUM`: `215.727 MB` -> after `VACUUM`: `0.301 MB`
+
+Important PostgreSQL vs SQLite operational distinction:
+- Just as SQLite retained `215.727 MB` on disk until `VACUUM`, PostgreSQL retains dead tuples
+  after `DELETE` until `AUTOVACUUM` runs (`VACUUM` reuses pages internally without necessarily
+  shrinking OS files immediately unless `VACUUM FULL` runs). High churn of large blobs can also
+  temporarily bloat TOAST storage prior to autovacuum reclamation.

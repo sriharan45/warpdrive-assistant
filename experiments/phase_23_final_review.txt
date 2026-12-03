@@ -1,0 +1,53 @@
+# Phase 23 — Final Review & Gate Verification
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+Phase Scope: RAG Chat, Provider-Independent Answer Generation (`GeminiProvider` + `TinyLMProvider`), Citations, Conversation Persistence, Soft Deletion Retention, Feedback, Usage Telemetry & Protected Admin Review APIs
+
+---
+
+## 1. Summary of Files Created and Modified
+
+### Created
+- `C:\TinyLM\alembic\versions\20261202_0003_phase23_rag_chat.py`: Reversible Alembic migration (`down_revision="20261202_0002"`) creating `conversations`, `messages`, `message_citations`, `feedback`, and `usage_events` tables, constraints, indexes, and historical citation snapshots (`chunk_id` `ON DELETE SET NULL` + immutable snapshot fields).
+- `C:\TinyLM\backend\llm_provider.py`: `ModelProvider` protocol, `GeminiProvider` (`generateContent`, `x-goog-api-key` header, timeouts/429/401/5xx handling, `gemini-3.5-flash-lite` configurable default), `TinyLMProvider` (wraps `TinyLMInference` cleanly with 128-token truncation tracking), and explicit `create_llm_provider(...)` forbidding silent fallback.
+- `C:\TinyLM\backend\rag_answer.py`: `RAG_SYSTEM_PROMPT` (grounding, precision, multi-doc synthesis, conflict explanation, prompt-injection defense), `NO_EVIDENCE_RESPONSE`, and `run_rag_answer_pipeline(...)`.
+- `C:\TinyLM\backend\chat_schemas.py`: Pydantic v2 schemas (`ChatAskRequest` with `extra="forbid"`, `CitationOut`, `ConversationSummary`, `ConversationDetailResponse`, `ConversationDeleteResponse`, `FeedbackOut`, `AdminConversation*`, `AdminFeedback*`, `AdminUsage*`).
+- `C:\TinyLM\backend\chat_routes.py`: Authenticated Employee chat APIs (`POST /api/chat/ask`, `GET/PATCH/DELETE /api/chat/conversations*`, `POST /api/chat/messages/{id}/feedback`, `GET /api/chat/messages/{id}/citations`).
+- `C:\TinyLM\backend\admin_chat_routes.py`: Admin-only review APIs (`GET /api/admin/conversations`, `GET /api/admin/conversations/{id}`, `GET /api/admin/feedback`, `GET /api/admin/usage`).
+- `C:\TinyLM\tests\test_phase23_rag_chat.py`: `6` end-to-end & unit test cases covering DDL, Alembic 0003 migrations, `GeminiProvider` mocked HTTP & errors, `TinyLMProvider`, multi-doc contradictions, prompt injection escaping, no-evidence refusals, isolation, soft delete retention, citation survivability after doc deletion, feedback, rate limits, and Admin review.
+- `C:\TinyLM\experiments\phase_23_*.txt`: All 8 required Phase 23 reports.
+
+### Modified
+- `C:\TinyLM\.env.example`: Added safe placeholders (`LLM_PROVIDER`, `GEMINI_MODEL`, `GEMINI_TIMEOUT_SECONDS`, `MAX_OUTPUT_TOKENS`, RAG & chat rate-limit knobs; zero secrets).
+- `C:\TinyLM\backend\config.py`: Added validated Phase 23 settings (`llm_provider`, `gemini_model`, `gemini_timeout_seconds`, `max_output_tokens`, `rag_top_k`, `rag_min_similarity`, `rag_max_context_chars`, `chat_max_question_chars`, `chat_rate_limit_*`).
+- `C:\TinyLM\backend\security.py`: Added `SlidingWindowRateLimiter` for per-employee `/api/chat/ask` throttling.
+- `C:\TinyLM\backend\models.py`: Added `Conversation`, `Message`, `MessageCitation`, `Feedback`, and `UsageEvent`.
+- `C:\TinyLM\backend\lifespan.py`: Initialized `chat_rate_limiter` and `llm_provider` cleanly post engine load (without silent fallback).
+- `C:\TinyLM\backend\app.py`: Added `"PATCH"` CORS method, `401`/`403`/`409`/`504` error code mappings, `chat_router`, and `admin_chat_router`.
+- `C:\TinyLM\tests\test_phase21_auth_and_db.py`: Updated `head` table assertion cleanly to include all `12` migrated tables (`users` .. `usage_events`).
+
+---
+
+## 2. Final Verification Results
+
+- **Full Test Suite** (`.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py" -v`):
+  - **`Ran 173 tests in 48.398s` -> `OK`** (`0` failures, `0` errors, `0` skipped).
+- **Benchmark (`phase_23_benchmark.py`, 6 Phase 20 synthetic docs & 32 questions)**:
+  - `TinyLMProvider` + Phase 22 RAG: `95.83%` (`23/24`) retrieved docs cited, **`0/24` (`0.0%`)** answer correctness, **`0/8` (`0.0%`)** model-level refusal, **`32/32` (`100.0%`)** context truncation at `128` tokens (`485.28 ms` avg).
+  - Phase 23 `rag_guard` at `min_similarity=0.20`: **`8/8` (`100.0%`)** safe refusal with `0` fabricated citations.
+  - **Live Gemini API Benchmark**: **`PENDING` (`GEMINI_API_KEY` not configured in environment)**.
+- **Checkpoints (`SHA-256` Verified)**:
+  - `checkpoints/best.pt`: `074AB51BD0D237EA3CFDB59680C16FF603A96EAF172C1BB78D4E337BB9261C79`
+  - `checkpoints/latest.pt`: `913E6AD9626DFEDC45CD8B8BFF5E6C9DAA0F3A9751FB9AB772AB8EDE457A028D`
+  - `checkpoints/bpe_512/best.pt`: `A77D03C19F858E161B6D6CC1F5B61BE375F4AC682662F7B6E3F6AE15BCD91EDA`
+  - `checkpoints/bpe_512/latest.pt`: `12E5ECD9F28FCF81755D6966573FD1177AB88077A81B9BCACBA481CDDFA99932`
+  - `checkpoints/expanded/best.pt`: `068C9FFC9C03F2DA83B22AE94A3BDA71420501878D917190FCFED21B43E83807F`
+  - `checkpoints/expanded/latest.pt`: `648F87290670DA9C7FE6FA8D92BFC2EFF6B369DEC3AE89AC1B43E8323BFC09D9`
+- **Git & Deployment Protection**: Zero Git commits, zero cloud deployments, zero paid resources created.
+
+---
+
+## 3. Ready / Pending Items
+
+1. Configure `GEMINI_API_KEY` (and `DATABASE_URL` when ready) in private `.env` and run the 32-question live Gemini benchmark against `gemini-3.5-flash-lite` to record live answer accuracy and latency before production launch.
+2. Backend is ready for React Frontend development (**Phase 24**) upon approval.

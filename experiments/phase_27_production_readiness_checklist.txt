@@ -1,0 +1,47 @@
+PHASE 27 — PRODUCTION READINESS CHECKLIST
+=========================================
+Project: WarpDrive Assistant (C:\TinyLM)
+Mode: Audit Checklist Only
+Date: 2026-12-03
+
+[P0 — CRITICAL / HIGH BLOCKERS BEFORE ANY DEPLOYMENT]
+[ ] P0-1: Create `frontend/vercel.json` with React Router SPA rewrite (`/(.*) -> /index.html`)
+          and baseline security headers (CSP, `X-Frame-Options: DENY`, `X-Content-Type-Options`).
+[ ] P0-2: Confirm compliance posture if commercial enterprise deployment: replace Vercel Hobby
+          with compliant frontend hosting/plan AND move Gemini API to a non-training Paid/Vertex
+          tier before any real confidential company documents are uploaded.
+[ ] P0-3: Add CSRF / `Origin` header enforcement on cookie-authenticated `POST /api/auth/refresh`
+          and `POST /api/auth/logout` endpoints (required when `COOKIE_SECURE=true` sets `SameSite=None`).
+[ ] P0-4: Upgrade `zod` in `frontend/package.json` to `>= 4.6.6` (remediate `GHSA-mrhx-c7xc-m3w5`
+          High severity memory exhaustion CVE).
+[ ] P0-5: Guard or disable unauthenticated CPU-heavy legacy `POST /api/generate` in production
+          mode to prevent Render Free `0.1 vCPU` denial-of-service.
+[ ] P0-6: Make PyTorch / `TinyLMInference` startup loading optional (`LLM_PROVIDER == "tinylm"`
+          only) so Render Free `512 MB` RAM isn't half-consumed (`256 MB` RSS) unnecessarily.
+[ ] P0-7: Configure trusted proxy IP handling (`--proxy-headers --forwarded-allow-ips`) and
+          ensure Uvicorn runs with `--workers 1` so `LoginRateLimiter` & `SlidingWindowRateLimiter`
+          do not collapse behind Render's TLS reverse proxy.
+
+[P1 — MEDIUM PRE-PRODUCTION IMPROVEMENTS]
+[ ] P1-1: Remove plaintext `refresh_token` from `LoginResponse` and `RefreshResponse` JSON
+          bodies when cookie mode is active (rely strictly on `HttpOnly` cookie).
+[ ] P1-2: Decouple `/health` liveness vs Neon DB readiness (or tune monitor intervals) so automated
+          probes do not wake Neon compute every 30s and exhaust Free `100 CU-hours/mo`.
+[ ] P1-3: Raise Gemini `RAG_MIN_SIMILARITY` above `0.15` (calibrated e.g. `0.45–0.50` for semantic
+          embeddings) and suppress irrelevant citations on model refusal responses.
+[ ] P1-4: Rewrite `get_admin_analytics` (`backend/admin_analytics_routes.py`) to use SQL aggregations
+          and fix the N+1 query in `admin_list_conversations` (`backend/admin_chat_routes.py`).
+[ ] P1-5: Run Python CVE scan (`pip-audit`) in pre-deployment check (`NOT EXECUTED` in Phase 27).
+[ ] P1-6: Stream `RequestSizeLimitMiddleware` / upload hashing so 15 MB uploads do not double-buffer
+          30–75 MB in Render Free RAM.
+[ ] P1-7: Schedule external encrypted `pg_dump` backups and expose Neon DB size monitoring in Admin UI.
+
+[INFRASTRUCTURE & DEPLOYMENT CONFIGURATION CHECKLIST]
+[ ] CFG-1: Remove Phase 26D synthetic staging test users/conversations or create dedicated prod DB.
+[ ] CFG-2: Set `COOKIE_SECURE=true`, `EXPOSE_DEV_INVITE_URL=false`, `TINYLM_FAIL_FAST_ON_STARTUP=true`.
+[ ] CFG-3: Set explicit `TINYLM_ALLOWED_ORIGINS` and `FRONTEND_BASE_URL` to exact HTTPS Vercel URL.
+[ ] CFG-4: Set `VITE_API_BASE_URL` in Vercel project settings before `vite build`.
+
+[POST-DEPLOY VERIFICATION CHECKLIST]
+[ ] VER-1: Verify `/health`, SPA deep-link reload, strict HTTPS CORS, and `SameSite=None; Secure` cookie.
+[ ] VER-2: Verify admin login, upload, Gemini chat + citations, and deletion cleanly once.

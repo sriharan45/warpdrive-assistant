@@ -1,0 +1,16 @@
+# Phase 24 — Admin Dashboard Implementation Report
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+Modules: `src/layouts/AdminLayout.tsx`, `src/pages/admin/*`
+
+---
+
+## 1. Seven Protected Admin Pages Built
+
+1. **Overview (`AdminOverviewPage.tsx`)**: Displays real KPI cards (`total_employees` active/pending, `total_documents` indexed/failed, `total_questions`, `helpful` vs `unhelpful` feedback) plus chronological `AuditLog` recent activity feed from `GET /api/admin/overview`.
+2. **Documents (`AdminDocumentsPage.tsx`)**: PDF/DOCX/TXT upload form enforcing client + server `15 MB` limits, optional title, `replace_existing` duplicate handling, XHR upload progress bar, processing error alerts (`error_message`), format/status filters, detail inspector modal, one-click Re-index, and Delete controls.
+3. **Employees (`AdminEmployeesPage.tsx`)**: Manual approval form (`POST /api/admin/employees/approve`), modal revealing newly generated one-time activation code (`WD-XXXX-XXXX`) with Copy button and expiry timestamp (shown once), live directory filter by status (`active`, `pending_activation`, `suspended`, `locked`, `expired`, `revoked`), plus Revoke / Suspend / Reactivate controls.
+4. **Conversations (`AdminConversationsPage.tsx`)**: Search text, employee dropdown, date-range filters (`date_from`, `date_to`), toggle for employee-deleted threads (`include_deleted`), and full transcript inspector modal displaying messages, citations, latency, and feedback.
+5. **Feedback (`AdminFeedbackPage.tsx`)**: Filter by helpful/unhelpful rating, employee, and date range, showing written reasons, assistant response snippets, and provider/model metadata.
+6. **Analytics (`AdminAnalyticsPage.tsx`)**: Responsive Recharts visualizations driven strictly by `GET /api/admin/analytics`: Questions Per Day bar chart, Average Latency chart, Helpful vs. Unhelpful donut chart, Employee Accounts chart, Document Counts chart, and Provider Usage breakdown table (with clean empty states when unpopulated).
+7. **Settings (`AdminSettingsPage.tsx`)**: Theme switcher, admin profile details, and sanitized backend configuration (`GET /api/admin/settings`) showing LLM readiness, embedding model/dimension, storage type, chunking parameters, and rate limits with zero secrets exposed.

@@ -1,0 +1,71 @@
+# Phase 21 — Database Architecture Report
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+Target Database: Neon Serverless PostgreSQL (`postgresql+psycopg://` via `psycopg 3.3.9`) + `SQLAlchemy 2.1.9` + `Alembic 1.20.1`
+Test Isolation Environment: Local isolated SQLite temp-file DB with `PRAGMA foreign_keys=ON` + PostgreSQL DDL compilation check (live Neon connection pending `DATABASE_URL` provisioning)
+
+---
+
+## 1. Pre-Implementation Environment Audit
+
+Checked prior to editing code:
+- `DATABASE_URL_SET`: `False`
+- `TEST_DATABASE_URL_SET`: `False`
+- `psql` CLI / `C:\Program Files\PostgreSQL`: Not installed locally (`False`)
+- Therefore: Implemented strictly PostgreSQL-compatible SQLAlchemy 2.x models and Alembic migrations (`UUID`, `TIMESTAMPTZ`, `JSONB`, `ON DELETE RESTRICT/CASCADE/SET NULL`, partial unique index), validated PostgreSQL DDL compilation directly via `sqlalchemy.dialects.postgresql.dialect()`, and executed runtime/migration tests against isolated temporary SQLite databases. Live Neon verification remains explicitly pending owner `DATABASE_URL` provisioning.
+
+---
+
+## 2. Schema Design (4 Core Phase 21 Tables)
+
+All tables use `UUID` primary keys (`Uuid(as_uuid=True)`), timezone-aware UTC timestamps (`DateTime(timezone=True)`), and deterministic `MetaData(naming_convention=...)` identifiers.
+
+### 2.1 `users`
+- `id`: `UUID` PK (`default=uuid.uuid4`)
+- `email`: `VARCHAR(320)` NOT NULL UNIQUE (indexed; normalized trimmed lowercase before write)
+- `password_hash`: `VARCHAR(512)` NOT NULL (Argon2id `$argon2id$...`)
+- `full_name`: `VARCHAR(200)` NOT NULL
+- `role`: `VARCHAR(32)` NOT NULL (`CHECK (role IN ('admin', 'employee'))`)
+- `is_active`: `BOOLEAN` NOT NULL `DEFAULT true`
+- `token_version`: `INTEGER` NOT NULL `DEFAULT 1` (incremented on disablement/revocation for immediate JWT invalidation)
+- `created_at`: `TIMESTAMPTZ` NOT NULL `DEFAULT CURRENT_TIMESTAMP`
+- `updated_at`: `TIMESTAMPTZ` NOT NULL `DEFAULT CURRENT_TIMESTAMP`
+- `last_login_at`: `TIMESTAMPTZ` NULL
+- Indexes: `ix_users_email` (unique), `ix_users_role_is_active(role, is_active)`
+
+### 2.2 `invitations`
+- `id`: `UUID` PK
+- `email`: `VARCHAR(320)` NOT NULL (indexed)
+- `token_hash`: `VARCHAR(64)` NOT NULL UNIQUE (SHA-256 hex digest only; plaintext token never persisted)
+- `invited_by`: `UUID` NOT NULL FK -> `users.id` (`ON DELETE RESTRICT`, indexed)
+- `expires_at`: `TIMESTAMPTZ` NOT NULL (indexed)
+- `accepted_at`: `TIMESTAMPTZ` NULL
+- `revoked_at`: `TIMESTAMPTZ` NULL
+- `created_at`: `TIMESTAMPTZ` NOT NULL `DEFAULT CURRENT_TIMESTAMP`
+- Indexes: `ix_invitations_token_hash` (unique), `ix_invitations_email`, `ix_invitations_expires_at`, `ix_invitations_invited_by`, plus partial unique index `uq_invitations_pending_email` on `(email) WHERE accepted_at IS NULL AND revoked_at IS NULL` preventing duplicate active invitations.
+
+### 2.3 `refresh_tokens`
+- `id`: `UUID` PK
+- `user_id`: `UUID` NOT NULL FK -> `users.id` (`ON DELETE CASCADE`, indexed)
+- `token_hash`: `VARCHAR(64)` NOT NULL UNIQUE (SHA-256 hex digest only)
+- `expires_at`: `TIMESTAMPTZ` NOT NULL
+- `revoked_at`: `TIMESTAMPTZ` NULL
+- `created_at`: `TIMESTAMPTZ` NOT NULL `DEFAULT CURRENT_TIMESTAMP`
+- `replaced_by_token_id`: `UUID` NULL FK -> `refresh_tokens.id` (`ON DELETE SET NULL`)
+- Indexes: `ix_refresh_tokens_token_hash` (unique), `ix_refresh_tokens_user_id`, `ix_refresh_tokens_user_revoked(user_id, revoked_at)`
+
+### 2.4 `audit_logs`
+- `id`: `UUID` PK
+- `actor_user_id`: `UUID` NULL FK -> `users.id` (`ON DELETE SET NULL`, indexed)
+- `action`: `VARCHAR(100)` NOT NULL (indexed)
+- `target_type`: `VARCHAR(64)` NULL
+- `target_id`: `VARCHAR(128)` NULL
+- `created_at`: `TIMESTAMPTZ` NOT NULL `DEFAULT CURRENT_TIMESTAMP` (indexed)
+- `metadata` (ORM attribute `metadata_json`): `JSONB` on PostgreSQL (`JSON` variant on SQLite), NOT NULL
+- Indexes: `ix_audit_logs_action`, `ix_audit_logs_action_created(action, created_at)`, `ix_audit_logs_actor_user_id`, `ix_audit_logs_created_at`
+
+---
+
+## 3. Deletion & Transaction Behavior
+- Deleting a `User` cascades (`ON DELETE CASCADE`) to `refresh_tokens`, sets `audit_logs.actor_user_id = NULL` (`ON DELETE SET NULL`) preserving compliance audit trails, and is restricted (`ON DELETE RESTRICT`) if referenced by `invitations.invited_by` (encouraging account disablement via `is_active=false` rather than destructive user deletion).
+- Deleting/rotating `RefreshToken` sets `replaced_by_token_id = NULL` on child cleanup while preserving rotation lineage for reuse detection.

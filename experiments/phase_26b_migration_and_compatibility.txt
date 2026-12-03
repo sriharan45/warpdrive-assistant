@@ -1,0 +1,42 @@
+PHASE 26B — MIGRATION AND COMPATIBILITY REPORT
+================================================
+Project: WarpDrive Assistant (C:\TinyLM)
+Date: 2026-12-03
+Status: Migration Tested Locally (SQLite + PostgreSQL DDL Compilation); Live Neon Not Executed
+
+1. Alembic Revision `20261203_0005`
+-----------------------------------
+- File: `alembic/versions/20261203_0005_phase26b_document_blobs.py`
+- Revision: `20261203_0005`
+- Down revision: `20261202_0004` (preserves revisions `0001` through `0004` untouched)
+- Upgrade actions:
+  - Creates `document_blobs` with dialect-aware `sa.LargeBinary().with_variant(postgresql.BYTEA(), "postgresql")`
+  - Adds primary key, `uq_document_blobs_storage_key`, `ck_document_blobs_document_blob_file_size_positive`,
+    and FK `documents(id) ON DELETE CASCADE`
+  - Creates indexes `ix_document_blobs_storage_key`, `ix_document_blobs_document_id`,
+    `ix_document_blobs_checksum_sha256`, and partial unique index `uq_document_blobs_document_id`
+    (`WHERE document_id IS NOT NULL`)
+- Downgrade actions:
+  - Drops `uq_document_blobs_document_id`, `ix_document_blobs_checksum_sha256`,
+    `ix_document_blobs_document_id`, `ix_document_blobs_storage_key`, and table `document_blobs`.
+
+2. Schema Compatibility & Existing Tests Updated
+------------------------------------------------
+- Updated `tests/test_phase21_auth_and_db.py` (`test_03_alembic_upgrade_downgrade_and_constraints`)
+  expected Alembic `head` table set from 12 tables to 13 tables by adding `"document_blobs"`.
+- Verified round-trip `upgrade -> head`, `downgrade -> 20261202_0004`, and `upgrade -> head`
+  across both Phase 21 (`test_phase21_auth_and_db.py`), Phase 23 (`test_phase23_rag_chat.py`),
+  and Phase 26B (`test_phase26b_neon_storage.py`).
+- Verified `postgresql.dialect()` DDL compilation matches Neon PostgreSQL `BYTEA`, `UUID`,
+  `TIMESTAMPTZ`, `CHECK (file_size > 0)`, and `ON DELETE CASCADE`.
+
+3. Live Neon PostgreSQL Status & Preconditions
+----------------------------------------------
+- Live `DATABASE_URL` in this environment is `False` (unconfigured); per Phase 26B safety
+  rules, no live Neon migrations or production DB mutations were executed.
+- Exact operator command once Neon staging `DATABASE_URL` is configured:
+  `.venv\Scripts\python.exe -m alembic upgrade head`
+- Note on Neon PostgreSQL storage capacity:
+  Because Neon's free tier enforces a 0.5 GB total project storage quota and database WAL/TOAST
+  dead tuples accumulate across updates/deletes until PostgreSQL `AUTOVACUUM` runs, monitor
+  `pg_total_relation_size('document_blobs')` during Phase 26C staging tests.

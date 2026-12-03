@@ -1,0 +1,33 @@
+# Phase 24 — Authentication & Activation UI Implementation Report
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+
+---
+
+## 1. Dual Authentication Experience & Public Registration Ban
+
+- **Landing Page (`src/pages/LandingPage.tsx`)**: Presents separate **Employee Login** (`/login/employee`) and **Admin Login** (`/login/admin`) entry links with zero public registration forms.
+- **Administrator Login (`src/pages/AdminLoginPage.tsx`)**:
+  - React Hook Form + Zod validation (`email`, `password`).
+  - Accessible Show/Hide password toggle, loading spinner, inline validation errors, and server error banner.
+  - Verifies returned `user.role === "admin"`; if a non-admin account attempts Admin Login, immediately revokes session cleanly via `authService.logout()` and instructs the user to use Employee Login.
+
+---
+
+## 2. Four-Step Employee Login & First-Time Activation (`src/pages/EmployeeLoginPage.tsx`)
+
+1. **Step 1 — Email Verification**: Employee submits approved work email (`POST /api/auth/employee/check-email`, IP rate-limited).
+2. **Step 2 — Backend-Enforced Routing**:
+   - `not_approved` -> Renders `AccessDeniedCard` informing the user public self-registration is disabled and admin approval is required.
+   - `suspended` -> Renders `AccessDeniedCard` explaining access is suspended by an administrator.
+   - `activated` -> Advances to password login (`POST /api/auth/login`) -> redirects to `/employee/chat`.
+   - `pending_activation` -> Advances cleanly to Step 3 onboarding.
+3. **Step 3 — First-Time Activation**: Form validating `activation_code` (`WD-XXXX-XXXX`), `full_name`, strong `password` (>= 10 chars, letter + digit), and `confirm_password`.
+4. **Step 4 — Instant Onboarding Session**: Backend verifies salted/email-bound SHA-256 hash (`failed_attempts >= 5` lockout, expiry, single-use), creates active `User`, sets HttpOnly `warpdrive_refresh_token` cookie, returns JWT access token, and enters `/employee/chat`.
+
+---
+
+## 3. Role-Based Route Guards (`src/components/ProtectedRoute.tsx`)
+
+- Unauthenticated users attempting protected paths are redirected cleanly to `/login/admin` or `/login/employee`.
+- Cross-role access (e.g., an employee navigating manually to `/admin/*`) displays `Unauthorized Workspace` with link back to `/employee/chat`; backend APIs independently reject unauthorized tokens (`401`/`403`).

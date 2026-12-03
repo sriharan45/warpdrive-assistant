@@ -1,0 +1,27 @@
+# Phase 21 — Authentication Implementation Report
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+
+---
+
+## 1. Cryptographic & Session Controls Implemented (`backend/security.py`)
+
+- **Argon2id Password Hashing (`argon2-cffi 25.1.0`)**:
+  - `PasswordHasher(time_cost=2, memory_cost=19456, parallelism=1, hash_len=32, salt_len=16)` — OWASP-aligned parameters keeping RAM per hash under ~19 MiB for future 512 MB cloud hosting.
+  - `validate_password_strength()`: enforces `10–128` characters with at least one letter and one digit.
+  - Constant-time `verify_password()` handling mismatches safely.
+- **Short-Lived Signed Access JWTs (`PyJWT 2.15.1`)**:
+  - `create_access_token()` / `decode_access_token()`: HS256 signed exclusively via backend `JWT_SECRET` environment variable (`>= 32` chars; never hardcoded).
+  - Required claims: `sub` (UUID), `role` (`admin` | `employee`), `ver` (`token_version`), `type` (`"access"`), `iat`, `exp` (default `15` minutes), `jti`.
+- **Stateful Rotating Refresh Tokens (`backend/auth_routes.py`)**:
+  - Generated via `secrets.token_urlsafe(32)`, stored in `refresh_tokens` strictly as SHA-256 `token_hash` with `7`-day default expiry.
+  - Delivered via `HttpOnly` cookie (`warpdrive_refresh_token`, `Path=/api/auth`, `Secure=settings.cookie_secure`, `SameSite="none"` when secure else `"lax"`) alongside API JSON token fields.
+  - **Reuse Detection**: Presenting an already-rotated or revoked refresh token immediately revokes ALL unrevoked `refresh_tokens` rows for that user, clears the cookie, logs `auth.refresh_reuse_detected`, and returns `401`.
+- **Live DB Authorization & Deactivation Enforcement (`backend/auth_dependencies.py`)**:
+  - `get_current_user()` verifies JWT signature/expiry AND queries `users` verifying `user.is_active == True` and `user.token_version == claims["ver"]` — deactivating an account rejects existing JWTs immediately.
+  - `require_admin()` enforces `current_user.role == "admin"` (`403 Forbidden` for employees).
+- **Brute-Force Protection (`LoginRateLimiter`)**:
+  - Thread-safe sliding-window failure limiter keyed by `{client_ip}|{normalized_email}` (default `5` failures / `300s`), returning `429 Too Many Requests` and auditing `auth.login_rate_limited`.
+- **Secure One-Time Admin Bootstrap (`backend/bootstrap_admin.py`)**:
+  - Executed via `python -m backend.bootstrap_admin` reading operator-provided `BOOTSTRAP_ADMIN_*` env vars or interactive `getpass` prompt (zero default password in source).
+  - Refuses execution (`BootstrapDeniedError`) and writes `admin.bootstrap_rejected` audit entry if `COUNT(users WHERE role='admin') > 0`. Zero public HTTP bootstrap routes exist.

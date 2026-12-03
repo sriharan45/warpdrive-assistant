@@ -1,0 +1,49 @@
+# Phase 26A — Database Schema Proposal & Adapter Compatibility
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+Status: Proposed Architecture Only (NO schema edits or migrations executed in Phase 26A)
+
+---
+
+## 1. Inline `Document.content BYTEA` vs. Separate `DocumentBlob` Table
+
+| Aspect | Option 1: Inline `BYTEA` on `documents` | Option 2: Dedicated `document_blobs` Table (**Recommended**) |
+|---|---|---|
+| **MVCC & Vacuum Bloat** | Every status transition (`uploaded -> processing -> indexed -> deleted`) rewrites/versions row tuples cleanly risking heap churn near TOAST pointers | `documents` stays compact (`< 1 KB/row`); `document_blobs` is write-once / delete-once with zero status churn |
+| **RAG & Listing Speed** | Accidental `SELECT *` or ORM column loading risks fetching TOAST metadata | `VectorRetriever`, `GET /api/admin/documents`, and `/status` never touch binary storage |
+| **Storage Provider Agnosticism** | Couples `documents` table directly to Postgres blob storage even when using R2/Local | `DocumentStorageProvider` cleanly targets `document_blobs` ONLY when `DOCUMENT_STORAGE_PROVIDER="neon_db"` |
+| **Space Reclamation on Soft Delete** | Must `UPDATE documents SET content = NULL` cleanly on soft delete | `DELETE FROM document_blobs` reclaims 100% of binary bytes cleanly while `documents` retains `status='deleted'` audit metadata for `message_citations` |
+
+**Recommendation**: Use a **separate `document_blobs` table** wrapped behind a clean `NeonDocumentStorage` implementation of `DocumentStorageProvider`.
+
+---
+
+## 2. Proposed `document_blobs` Schema Design
+
+```sql
+CREATE TABLE document_blobs (
+    id              UUID PRIMARY KEY,
+    storage_key     VARCHAR(512) NOT NULL UNIQUE,
+    document_id     UUID NULL REFERENCES documents(id) ON DELETE CASCADE,
+    content_bytes   BYTEA NOT NULL,
+    content_type    VARCHAR(255) NOT NULL,
+    file_size       INTEGER NOT NULL CHECK (file_size > 0 AND file_size <= 15728640),
+    checksum_sha256 VARCHAR(64) NOT NULL,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX uq_document_blobs_document_id ON document_blobs (document_id) WHERE document_id IS NOT NULL;
+```
+
+### Critical Transactional & Relationship Finding from Code Audit
+- In `backend/document_routes.py`, `upload_document` currently calls `storage.put_bytes(new_key, raw_bytes, ...)` **before** `session.flush()` / `session.commit()` of `Document`, and cleans up `storage.delete_object(new_key)` on failure.
+- To avoid a foreign-key violation when `NeonDocumentStorage.put_bytes(storage_key, data)` persists via its own `db_session_factory` prior to the outer `Document` commit:
+  - Key `document_blobs` by `storage_key` (`UNIQUE`), optionally linking `document_id` cleanly after flush (`ON DELETE CASCADE`) OR keeping `storage_key`-based cleanup symmetric across `LocalDocumentStorage`, `CloudflareR2Storage`, and `NeonDocumentStorage`!
+  - Furthermore, when `DELETE /api/admin/documents/{id}` executes, `Document` is soft-deleted (`status='deleted'`) so `message_citations` FK (`ON DELETE RESTRICT`) never breaks, while `storage.delete_object(storage_key)` hard-deletes the `document_blobs` row immediately to reclaim Neon `1 GB` quota!
+
+---
+
+## 3. Storage Provider Configuration Compatibility
+
+- Extend `BackendSettings.document_storage_provider` cleanly to support: `"local" | "cloudflare_r2" | "neon_db"` (keeping existing `"local"` dev default and `"cloudflare_r2"` cloud option intact).
+- All existing upload (`POST /upload`), reindex (`POST /reindex`), delete (`DELETE /{id}`), extraction (`ingestion.py`), chunking, embeddings, and retrieval code remain **100% untouched** via `DocumentStorageProvider`.
+- Future Admin Download Endpoint (optional enhancement): if `GET /api/admin/documents/{id}/download` is added later, `storage.get_bytes(doc.storage_key)` serves identically from Local, R2, or `NeonDocumentStorage`.

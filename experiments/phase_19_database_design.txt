@@ -1,0 +1,220 @@
+# WarpDrive Assistant — Phase 19: Neon PostgreSQL & pgvector Database Design
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+Database Engine: Neon Serverless PostgreSQL (`PostgreSQL 16+` with `pgvector` extension enabled)
+Mode: Architecture & Schema Design Only (do NOT create database or tables in Phase 19)
+
+---
+
+## 1. Data Placement Strategy (PostgreSQL vs. Object Storage)
+
+- **Neon PostgreSQL**:
+  - Relational entities (`users`, `invitations`, `conversations`, `messages`, `documents`, `feedback`, `usage_events`, `audit_logs`).
+  - Processed `document_chunks` text and `vector(D)` embeddings (`pgvector`) for transactional ACID retrieval and cascade cleanup.
+- **Cloudflare R2 Object Storage**:
+  - Raw uploaded binary files (`PDF`, `DOCX`, `TXT`) stored under opaque keys (`org/docs/{document_id}/v{version}_{sha256}.{ext}`).
+  - Storing raw binaries in R2 keeps Neon storage well below the `1 GB` Free-tier limit, avoids bloated PostgreSQL TOAST tables, and preserves original files across ephemeral Render restarts.
+
+### Evaluating `pgvector` vs. Separate Vector Database
+- **Decision: Use Neon `pgvector` directly** instead of a standalone vector DB (Pinecone/Qdrant/Weaviate).
+- **Rationale**: Internal company knowledge bases for SME/team deployments typically range from 10 to 5,000 documents (`~1,000` to `~200,000` chunks). With `HNSW` cosine indexing, `pgvector` queries complete in milliseconds inside the exact same ACID transaction as `documents` ACL/status checks (`WHERE d.status = 'indexed' AND d.deleted_at IS NULL`), eliminating cross-service sync bugs, extra network hops, and an extra paid vendor.
+
+---
+
+## 2. Entity-Relationship Overview
+
+```text
+users (1) ──────< (N) invitations (invited_by -> users.id)
+users (1) ──────< (N) conversations (user_id -> users.id)
+conversations (1) <── (N) messages (conversation_id -> conversations.id)
+messages (1) ───< (0..1) feedback (message_id -> messages.id, user_id -> users.id)
+users (1) ──────< (N) documents (uploaded_by -> users.id)
+documents (1) ──< (N) document_chunks (document_id -> documents.id)
+users (1) ──────< (N) usage_events (user_id -> users.id)
+users (0..1) ───< (N) audit_logs (actor_user_id -> users.id)
+```
+
+---
+
+## 3. Table Specifications
+
+Note: All primary keys use `UUID` (`gen_random_uuid()`), timestamps use `TIMESTAMPTZ NOT NULL DEFAULT now()`.
+
+### 3.1 `users`
+Stores authenticated Admin and Employee accounts (no plaintext passwords).
+- `id`: `UUID PRIMARY KEY`
+- `email`: `CITEXT UNIQUE NOT NULL` (or `TEXT` with `LOWER(email)` unique index)
+- `full_name`: `TEXT NOT NULL`
+- `password_hash`: `TEXT NOT NULL` (Argon2id hash)
+- `role`: `TEXT NOT NULL CHECK (role IN ('admin', 'employee'))`
+- `status`: `TEXT NOT NULL CHECK (status IN ('active', 'disabled')) DEFAULT 'active'`
+- `token_version`: `INTEGER NOT NULL DEFAULT 1` (incremented on disablement/password reset to invalidate active refresh/access tokens immediately)
+- `last_login_at`: `TIMESTAMPTZ NULL`
+- `created_at`: `TIMESTAMPTZ NOT NULL DEFAULT now()`
+- `updated_at`: `TIMESTAMPTZ NOT NULL DEFAULT now()`
+
+Indexes & constraints: Unique case-insensitive index on `email`; index on `(role, status)`.
+
+### 3.2 `invitations`
+Manages single-use invitation links for employee onboarding (and optional password resets or a dedicated `password_reset_tokens` table).
+- `id`: `UUID PRIMARY KEY`
+- `email`: `TEXT NOT NULL`
+- `full_name`: `TEXT NOT NULL`
+- `role`: `TEXT NOT NULL CHECK (role IN ('admin', 'employee')) DEFAULT 'employee'`
+- `token_hash`: `TEXT UNIQUE NOT NULL` (SHA-256 hex digest of 256-bit cryptographically random URL token; raw token NEVER stored or logged)
+- `status`: `TEXT NOT NULL CHECK (status IN ('pending', 'accepted', 'revoked', 'expired')) DEFAULT 'pending'`
+- `invited_by`: `UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT`
+- `accepted_user_id`: `UUID NULL REFERENCES users(id) ON DELETE SET NULL`
+- `expires_at`: `TIMESTAMPTZ NOT NULL` (default +72 hours)
+- `accepted_at`: `TIMESTAMPTZ NULL`
+- `revoked_at`: `TIMESTAMPTZ NULL`
+- `created_at`: `TIMESTAMPTZ NOT NULL DEFAULT now()`
+
+Indexes: Unique index on `token_hash`; partial unique index on `LOWER(email)` `WHERE status = 'pending'` (prevents duplicate active invites to same email); index on `(status, expires_at)`.
+
+*(Note: Add lightweight `refresh_tokens(id, user_id, token_hash, expires_at, revoked_at, created_at)` and `password_reset_tokens(id, user_id, token_hash, expires_at, used_at, created_at)` alongside `invitations` in migration 0001 so session revocation and self-service password reset remain fully stateful and auditable.)*
+
+### 3.3 `conversations`
+Employee chat threads (strictly isolated per `user_id`).
+- `id`: `UUID PRIMARY KEY`
+- `user_id`: `UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE`
+- `title`: `TEXT NOT NULL DEFAULT 'New Conversation'`
+- `is_archived`: `BOOLEAN NOT NULL DEFAULT false`
+- `deleted_at`: `TIMESTAMPTZ NULL` (supports soft-delete or hard-delete policy)
+- `last_message_at`: `TIMESTAMPTZ NOT NULL DEFAULT now()`
+- `created_at`: `TIMESTAMPTZ NOT NULL DEFAULT now()`
+- `updated_at`: `TIMESTAMPTZ NOT NULL DEFAULT now()`
+
+Indexes: `(user_id, last_message_at DESC)` `WHERE deleted_at IS NULL`; trigram/text index on `title` for employee conversation search.
+
+### 3.4 `messages`
+Persisted user questions and assistant answers with grounded source citations.
+- `id`: `UUID PRIMARY KEY`
+- `conversation_id`: `UUID NOT NULL REFERENCES conversations(id) ON DELETE CASCADE`
+- `user_id`: `UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE` (denormalized owner ID simplifies fast employee isolation queries & admin filtering)
+- `sender_role`: `TEXT NOT NULL CHECK (sender_role IN ('user', 'assistant'))`
+- `content`: `TEXT NOT NULL`
+- `source_citations`: `JSONB NOT NULL DEFAULT '[]'::jsonb` (array of `{document_id, title, chunk_index, page_number, snippet, score}`)
+- `model_name`: `TEXT NULL` (e.g., `tinylm-bpe-512` or evaluated model ID)
+- `tokenizer_type`: `TEXT NULL`
+- `prompt_tokens`: `INTEGER NULL`
+- `generated_tokens`: `INTEGER NULL`
+- `elapsed_sec`: `DOUBLE PRECISION NULL`
+- `context_truncated`: `BOOLEAN NOT NULL DEFAULT false`
+- `stopped_on_eos`: `BOOLEAN NOT NULL DEFAULT false`
+- `answered_from_context`: `BOOLEAN NULL` (tracks whether retrieval threshold succeeded vs fallback "not found in documents")
+- `created_at`: `TIMESTAMPTZ NOT NULL DEFAULT now()`
+
+Indexes: `(conversation_id, created_at ASC)`, `(user_id, created_at DESC)`, `(sender_role, created_at DESC)`.
+
+### 3.5 `documents`
+Metadata and indexing lifecycle for uploaded company documents.
+- `id`: `UUID PRIMARY KEY`
+- `title`: `TEXT NOT NULL`
+- `original_filename`: `TEXT NOT NULL`
+- `mime_type`: `TEXT NOT NULL CHECK (mime_type IN ('application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'text/plain'))`
+- `file_extension`: `TEXT NOT NULL CHECK (file_extension IN ('pdf', 'docx', 'txt'))`
+- `file_size_bytes`: `BIGINT NOT NULL CHECK (file_size_bytes > 0)`
+- `content_sha256`: `CHAR(64) NOT NULL` (duplicate detection)
+- `storage_object_key`: `TEXT NOT NULL` (R2 object path)
+- `version`: `INTEGER NOT NULL DEFAULT 1`
+- `status`: `TEXT NOT NULL CHECK (status IN ('pending', 'processing', 'indexed', 'failed')) DEFAULT 'pending'`
+- `chunk_count`: `INTEGER NOT NULL DEFAULT 0`
+- `embedding_model`: `TEXT NULL`
+- `error_message`: `TEXT NULL` (sanitized processing error visible to Admins)
+- `access_scope`: `TEXT NOT NULL CHECK (access_scope IN ('all_employees', 'admin_only')) DEFAULT 'all_employees'` (future-proofs department/role ACL on retrieval)
+- `uploaded_by`: `UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT`
+- `indexed_at`: `TIMESTAMPTZ NULL`
+- `created_at`: `TIMESTAMPTZ NOT NULL DEFAULT now()`
+- `updated_at`: `TIMESTAMPTZ NOT NULL DEFAULT now()`
+
+Indexes: Unique index on `content_sha256` (or non-unique if replacing/versioning tracks previous versions; prefer unique active hash + explicit Replace flow updating version & deleting old chunks); index on `(status, access_scope, updated_at DESC)`.
+
+### 3.6 `document_chunks`
+Cleaned text segments + dense embeddings for vector search.
+- `id`: `UUID PRIMARY KEY`
+- `document_id`: `UUID NOT NULL REFERENCES documents(id) ON DELETE CASCADE`
+- `chunk_index`: `INTEGER NOT NULL CHECK (chunk_index >= 0)`
+- `section_heading`: `TEXT NULL`
+- `page_number`: `INTEGER NULL`
+- `char_count`: `INTEGER NOT NULL`
+- `token_count`: `INTEGER NULL`
+- `content`: `TEXT NOT NULL`
+- `embedding`: `VECTOR(384) NOT NULL` *(Exact vector dimension `D` finalized in Phase 20 when selecting the embedding model; e.g., `384` for `BAAI/bge-small-en-v1.5` / `all-MiniLM-L6-v2` or `768`/`1536` if API-based.)*
+- `created_at`: `TIMESTAMPTZ NOT NULL DEFAULT now()`
+
+Indexes & constraints:
+- `UNIQUE (document_id, chunk_index)`
+- `CREATE INDEX idx_chunks_embedding_hnsw ON document_chunks USING hnsw (embedding vector_cosine_ops);`
+- `CREATE INDEX idx_chunks_document_id ON document_chunks(document_id);`
+
+### 3.7 `feedback`
+Employee ratings and admin review status on assistant messages.
+- `id`: `UUID PRIMARY KEY`
+- `message_id`: `UUID UNIQUE NOT NULL REFERENCES messages(id) ON DELETE CASCADE`
+- `conversation_id`: `UUID NOT NULL REFERENCES conversations(id) ON DELETE CASCADE`
+- `user_id`: `UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE`
+- `rating`: `TEXT NOT NULL CHECK (rating IN ('up', 'down'))`
+- `reason_category`: `TEXT NULL CHECK (reason_category IN ('inaccurate', 'missing_info', 'unclear', 'outdated', 'other'))`
+- `comment`: `TEXT NULL` (capped e.g. 1,000 chars)
+- `review_status`: `TEXT NOT NULL CHECK (review_status IN ('open', 'reviewed', 'resolved', 'dismissed')) DEFAULT 'open'`
+- `admin_notes`: `TEXT NULL`
+- `reviewed_by`: `UUID NULL REFERENCES users(id) ON DELETE SET NULL`
+- `reviewed_at`: `TIMESTAMPTZ NULL`
+- `created_at`: `TIMESTAMPTZ NOT NULL DEFAULT now()`
+- `updated_at`: `TIMESTAMPTZ NOT NULL DEFAULT now()`
+
+Indexes: `(rating, review_status, created_at DESC)`, `(user_id, created_at DESC)`.
+
+### 3.8 `usage_events`
+Lightweight append-friendly metrics for fast Admin analytics queries without scanning large `messages.content` blobs.
+- `id`: `BIGSERIAL PRIMARY KEY`
+- `event_type`: `TEXT NOT NULL CHECK (event_type IN ('chat_query', 'doc_upload', 'doc_reindex', 'login_success', 'login_failure'))`
+- `user_id`: `UUID NULL REFERENCES users(id) ON DELETE SET NULL`
+- `conversation_id`: `UUID NULL REFERENCES conversations(id) ON DELETE SET NULL`
+- `message_id`: `UUID NULL REFERENCES messages(id) ON DELETE SET NULL`
+- `document_id`: `UUID NULL REFERENCES documents(id) ON DELETE SET NULL`
+- `latency_ms`: `INTEGER NULL`
+- `tokens_generated`: `INTEGER NULL`
+- `retrieved_chunk_count`: `INTEGER NULL`
+- `success`: `BOOLEAN NOT NULL DEFAULT true`
+- `created_at`: `TIMESTAMPTZ NOT NULL DEFAULT now()`
+
+Indexes: `(event_type, created_at DESC)`, `(created_at DESC)`.
+
+### 3.9 `audit_logs`
+Immutable security and compliance trail for administrative & authentication actions.
+- `id`: `BIGSERIAL PRIMARY KEY`
+- `actor_user_id`: `UUID NULL REFERENCES users(id) ON DELETE SET NULL`
+- `action`: `TEXT NOT NULL` (e.g., `auth.login`, `auth.login_failed`, `invite.created`, `invite.revoked`, `invite.accepted`, `user.disabled`, `user.role_changed`, `doc.uploaded`, `doc.replaced`, `doc.deleted`, `feedback.reviewed`)
+- `target_type`: `TEXT NULL`
+- `target_id`: `TEXT NULL`
+- `ip_address`: `INET NULL`
+- `user_agent`: `TEXT NULL`
+- `metadata`: `JSONB NOT NULL DEFAULT '{}'::jsonb` *(strictly excluding plaintext passwords, JWTs, and invitation tokens)*
+- `created_at`: `TIMESTAMPTZ NOT NULL DEFAULT now()`
+
+Indexes: `(action, created_at DESC)`, `(actor_user_id, created_at DESC)`.
+
+---
+
+## 4. Deletion Behavior & Data Isolation Guarantees
+
+1. **Document Deletion & Replacement**:
+   - **Deletion**: Runs inside a DB transaction deleting `documents WHERE id = :doc_id`, which immediately cascades (`ON DELETE CASCADE`) to remove all rows and `pgvector` embeddings in `document_chunks`, eliminating stale chunks from search results atomically. Backend then deletes the raw binary from Cloudflare R2 (recording any orphan cleanup retry in logs).
+   - **Replacement / Re-index**: Stages newly extracted chunks inside a DB transaction (deleting prior `document_chunks` for `document_id`, inserting new chunks, incrementing `version`, updating `content_sha256` & `status='indexed'`) so retrieval never exposes half-chunked documents.
+2. **Conversation Deletion ("Clear Conversation")**:
+   - Employee deletes a conversation -> deletes only `WHERE id = :conv_id AND user_id = :current_user_id`.
+   - `ON DELETE CASCADE` removes associated `messages` and `feedback` rows; `usage_events` keep `conversation_id = NULL` (`ON DELETE SET NULL`) so aggregate daily counts remain accurate without leaking deleted message text.
+3. **Employee Data Isolation**:
+   - Every employee query enforces `user_id = current_user.id` derived strictly from the signed JWT `sub` claim (never trusting client-supplied `user_id`).
+   - Employees can read only `documents` with `status = 'indexed' AND access_scope = 'all_employees'`, and can never query `usage_events`, `audit_logs`, `invitations`, or other employees' conversations.
+   - Admins can inspect `Question History` and `Feedback Review` globally across employees (as required for enterprise governance) via explicit `/api/admin/...` endpoints.
+
+---
+
+## 5. Backups & Recovery on Neon
+
+- **Neon Free Tier**: Provides a `6`-hour WAL history window (Point-in-Time branching) plus `1` manual snapshot, and NO automated scheduled backups.
+  - Mitigation on Free tier: Schedule a lightweight nightly GitHub Actions / cron `pg_dump --format=custom` backup encrypted/stored in Cloudflare R2 (within R2's 10 GB free allowance) + use Neon branches before running Alembic migrations.
+- **Neon Paid Tier (Launch/Scale)**: Supports automated Daily/Weekly/Monthly snapshots (`$0.09/GB-month`) and up to 7–30 day PITR history (`$0.20/GB-month` changes).

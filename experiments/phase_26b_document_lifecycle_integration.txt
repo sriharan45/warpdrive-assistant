@@ -1,0 +1,50 @@
+PHASE 26B — DOCUMENT LIFECYCLE INTEGRATION REPORT
+==================================================
+Project: WarpDrive Assistant (C:\TinyLM)
+Date: 2026-12-03
+Status: Implemented & Verified Locally
+
+1. End-to-End Integration Summary (`backend/document_routes.py`)
+----------------------------------------------------------------
+The Admin document pipeline (`POST /api/admin/documents/upload`,
+`POST /api/admin/documents/{id}/reindex`, `DELETE /api/admin/documents/{id}`) operates
+identically across `local`, `neon_db`, and `cloudflare_r2` storage providers while closing
+two Phase 26B consistency hazards uncovered during testing.
+
+2. Upload, Re-Index, and Replacement Lifecycle
+----------------------------------------------
+- Upload (`POST /api/admin/documents/upload`):
+  1. Validates extension (`pdf`, `docx`, `txt`), content signature, size (`<= 15 MB`), and
+     SHA-256 checksum via `validate_upload_file`.
+  2. When `replace_existing=True` matches an active `Document` with identical checksum and
+     `old_storage_key == new_key and storage.exists(new_key)`, skips redundant `put_bytes` to
+     prevent duplicate `storage_key` errors on immutable blobs (`wrote_new_object = False`).
+  3. Otherwise writes raw bytes via `storage.put_bytes(...)` (`wrote_new_object = True`).
+  4. Runs text extraction (PDF via PyMuPDF, DOCX via python-docx, TXT via UTF-8/CP1252),
+     chunking, embedding generation, and commits `Document` + `DocumentChunk` + `AuditLog`.
+  5. Calls `storage.link_document(new_key, doc.id)` for both indexed and `status='failed'`
+     documents so every retained blob maps back to its owning `Document`.
+  6. On unexpected exception after `put_bytes`, rolls back DB session and deletes `new_key`
+     only if `wrote_new_object` is `True`, preventing orphaned `DocumentBlob` rows.
+
+- Re-Index (`POST /api/admin/documents/{id}/reindex`):
+  - Retrieves raw source bytes via `storage.get_bytes(doc.storage_key)` from `document_blobs`,
+    verifies SHA-256 checksum integrity inside `NeonDocumentStorage.get_bytes`, and atomically
+    replaces `DocumentChunk` rows without duplicating or altering `DocumentBlob`.
+
+3. Deletion & Citation Preservation (`DELETE /api/admin/documents/{id}`)
+------------------------------------------------------------------------
+- Deletion removes `DocumentChunk` rows, sets `Document.status = 'deleted'`, records an
+  `AuditLog` entry (`document.deleted`), and deletes the corresponding `DocumentBlob` row.
+- Improvement implemented during Phase 26B verification:
+  - Previously, `delete_document` committed `'deleted'` before calling `storage.delete_object`
+    inside a silent `except Exception: pass`. Calling an independent session before commit also
+    deadlocked SQLite write locks during local testing.
+  - Updated `delete_document` so `storage.delete_object(storage_key)` executes BEFORE
+    `session.commit()`, rolling back with HTTP 503 on `StorageError`; when `storage.provider_name == "neon_db"`,
+    it passes the active SQLAlchemy `session` (`storage.delete_object(storage_key, session=session)`),
+    executing `DocumentChunk` deletion, `Document` tombstone update, `AuditLog` write, and
+    `DocumentBlob` removal atomically in one database transaction.
+- Verified that `MessageCitation` snapshots remain readable via
+  `GET /api/chat/messages/{assistant_message_id}/citations` after the source document, its
+  chunks, and its `DocumentBlob` row are deleted.

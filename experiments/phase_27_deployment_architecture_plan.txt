@@ -1,0 +1,90 @@
+PHASE 27 — AUDIT F: DEPLOYMENT ARCHITECTURE PLAN
+================================================
+Project: WarpDrive Assistant (C:\TinyLM)
+Mode: Deployment Planning Only (Zero Changes Executed)
+Date: 2026-12-03
+
+1. Intended Cloud Architecture
+------------------------------
+  [Browser] --HTTPS--> [Vercel SPA] --HTTPS (JWT + Cookie)--> [Render FastAPI]
+                                                                  |         |
+                                                    PostgreSQL/pgvector   Gemini API
+                                                      + BYTEA (Neon)     (LLM + Emb)
+
+2. Required Pre-Deployment Code / Config Additions (Not Yet Implemented)
+------------------------------------------------------------------------
+1) Add `C:\TinyLM\frontend\vercel.json` with SPA rewrite (`"/(.*)" -> "/index.html"`) AND
+   security headers (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
+   `Referrer-Policy: strict-origin-when-cross-origin`, baseline CSP).
+2) Split runtime dependencies (`requirements-deploy.txt` or conditional TinyLM loading) so
+   Render does NOT waste `~220 MB` of 512 MB RAM loading PyTorch/TinyLM when `LLM_PROVIDER=gemini`.
+3) Remediate High/Medium P0 security findings (Origin/CSRF guard on `/api/auth/refresh` &
+   `/logout`, remove `refresh_token` from JSON body if cookie-only, require auth/disable legacy
+   `/api/generate`, update `zod >= 4.6.6`, configure proxy IP resolution).
+
+3. Deployment Sequence (Recommended Future Execution)
+-----------------------------------------------------
+Step A — Neon Database Configuration:
+- Use verified Neon PostgreSQL 18.7 (`neondb`) with pooled endpoint (`-pooler`) for runtime.
+- Keep `alembic_version = 20261203_0005` (`pgvector 0.8.7`, `document_blobs BYTEA`).
+- Export pre-deployment snapshot via `pg_dump` before any schema changes.
+
+Step B — Backend Deployment Sequence (Render Web Service):
+- Root directory: `.` ; Python runtime: `3.12.x`
+- Build command: `pip install -r requirements.txt` (or lean runtime requirements once split)
+- Start command: `uvicorn backend.app:app --host 0.0.0.0 --port $PORT --workers 1 --proxy-headers`
+  (Single worker `--workers 1` avoids exceeding 512 MB RAM and preserves in-process rate limiter cohesion.)
+- Configure Health Check Path: `/health` (NOTE: consider making `/health` lightweight liveness or
+  avoiding frequent external DB pings so Neon can auto-suspend when idle).
+
+Step C — Frontend Deployment Sequence (Vercel):
+- Root directory: `frontend`
+- Build command: `npm run build` ; Output directory: `dist`
+- Set build-time env `VITE_API_BASE_URL` = exact `https://<render-service>.onrender.com` URL
+  (no trailing slash).
+- Once Vercel domain is known, set Render's `TINYLM_ALLOWED_ORIGINS` to that exact `https://...`
+  origin and trigger Render restart.
+
+4. Production Environment Variables (Names Only — Never Values)
+---------------------------------------------------------------
+Backend (Render Secret / Env Group):
+- `DATABASE_URL` (Neon pooled URL with `sslmode=require`)
+- `GEMINI_API_KEY`
+- `JWT_SECRET` (>= 32 random chars)
+- `DOCUMENT_STORAGE_PROVIDER` (`neon_db`)
+- `EMBEDDING_PROVIDER` (`gemini`)
+- `LLM_PROVIDER` (`gemini`)
+- `GEMINI_MODEL` (`gemini-3.5-flash-lite`)
+- `GEMINI_EMBEDDING_MODEL` (`gemini-embedding-001`)
+- `EMBEDDING_DIMENSION` (`768`)
+- `COOKIE_SECURE` (`true` — HTTPS production ONLY)
+- `FRONTEND_BASE_URL` (`https://<vercel-app-domain>`)
+- `TINYLM_ALLOWED_ORIGINS` (`https://<vercel-app-domain>`)
+- `TINYLM_FAIL_FAST_ON_STARTUP` (`true`)
+- `EXPOSE_DEV_INVITE_URL` (`false`)
+
+Frontend (Vercel Env Vars):
+- `VITE_API_BASE_URL` (`https://<render-api-domain>`)
+
+5. HTTPS, Cookies & CORS Matrix
+-------------------------------
+- HTTPS: Terminated by Vercel (edge) and Render (edge). No self-managed certs needed.
+- Refresh Cookie (`COOKIE_SECURE=true`): `HttpOnly=True`, `Secure=True`, `SameSite=None`,
+  `Path=/api/auth` — enables cross-origin Vercel <-> Render `/api/auth/refresh` & `/logout`.
+- CORS: `allow_credentials=True`, `allow_methods=["GET","POST","PATCH","DELETE","OPTIONS"]`,
+  `allow_headers=["Content-Type","Authorization"]`, strict explicit HTTPS origin allowlist.
+
+6. Deployment Verification Checklist & Rollback Strategy
+--------------------------------------------------------
+Post-deploy smoke check:
+1) `GET https://<api>/health` -> HTTP `200` (`ready: true`).
+2) Verify HTTPS redirect + `Access-Control-Allow-Origin` reflects Vercel domain only (`*` absent).
+3) Admin login -> check `Set-Cookie: warpdrive_refresh_token=...; HttpOnly; SameSite=None; Secure`.
+4) Reload browser directly on `/admin/documents` & `/chat` -> HTTP `200` SPA render.
+5) Upload 1 synthetic TXT -> verify `indexed` + chat citation + delete cleanup.
+
+Rollback Strategy:
+- Frontend: Instant Vercel dashboard rollback to previous deployment artifact.
+- Backend: Instant Render deploy rollback to previous Git commit/image.
+- Database: Pre-migration `pg_dump` restore or Neon branch snapshot restore (`alembic downgrade`
+  only when schema-only rollback won't discard newly written `document_blobs` data).

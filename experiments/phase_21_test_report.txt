@@ -1,0 +1,48 @@
+# Phase 21 — Test & Verification Report
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+Test Environment: Isolated temporary SQLite DBs with `PRAGMA foreign_keys=ON` + PostgreSQL dialect DDL compilation + FastAPI `TestClient`
+
+---
+
+## 1. Phase 21 Database, Migration & Auth Suite (`tests/test_phase21_auth_and_db.py`)
+
+Verified all 12 test methods covering every Phase 21 requirement:
+1. `test_01_database_url_normalization`: Neon `postgres://` & `postgresql://` -> `postgresql+psycopg://`, empty URL rejection. (`OK`)
+2. `test_02_postgresql_dialect_ddl_compilation`: Compiles `users`, `invitations`, `refresh_tokens`, `audit_logs` cleanly for `postgresql.dialect()` (`UUID`, `TIMESTAMPTZ`, `JSONB`, FK `RESTRICT/CASCADE/SET NULL`). (`OK`)
+3. `test_03_alembic_upgrade_downgrade_and_constraints`: Real `alembic upgrade head` -> `downgrade base` -> `upgrade head`, plus unique `email` and `role` CHECK constraints. (`OK`)
+4. `test_04_argon2id_and_jwt_primitives`: Argon2id hashing/salting/verification, password strength policy, JWT sign/verify, wrong-secret & expired-token rejection. (`OK`)
+5. `test_05_audit_metadata_sanitizer_and_env_example`: Secret/password/token key redaction, `.env.example` placeholder coverage, `.gitignore` ignores `.env`. (`OK`)
+6. `test_06_bootstrap_once_and_reject_repeat`: One-time `bootstrap_initial_admin` succeeds once (`admin.bootstrapped`), second attempt raises `BootstrapDeniedError` (`admin.bootstrap_rejected`). (`OK`)
+7. `test_07_health_checks_db_when_configured`: `/health` returns `200` when model+DB healthy, `503` when `check_db_health` returns `False`. (`OK`)
+8. `test_08_no_public_self_registration_or_bootstrap_route`: `/api/auth/register` and `/api/auth/bootstrap` return `404`. (`OK`)
+9. `test_09_login_validation_rate_limit_and_inactive_rejection`: Generic `401` across wrong password, missing user, and inactive user; rate limiter enforces `429`. (`OK`)
+10. `test_10_login_me_refresh_rotation_reuse_rejection_and_logout`: Login cookie + Bearer `/api/auth/me` (tampered/missing rejected), refresh rotation, replay reuse revocation of user's active tokens, and logout revocation. (`OK`)
+11. `test_11_full_invitation_flow_rbac_and_reuse_rejection`: Admin-only invitation (`401`/`403` enforcement), SHA-256 hash check (no raw tokens in DB or audit logs), duplicate conflict `409`, validate -> accept -> employee login -> reuse `400`, mid-session deactivation immediate `401`. (`OK`)
+12. `test_12_invitation_expiration_and_revocation`: Admin revoke blocks validate/accept (`400`); expired invite blocks validate/accept (`400`) and allows clean admin re-invite. (`OK`)
+
+Focused run (`tests\test_phase21_auth_and_db.py` + `tests\test_backend.py`):
+- **25 / 25 tests passed (`OK` in `3.935s`)**.
+
+---
+
+## 2. Full Repository Regression Suite
+
+Command:
+`.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py" -v`
+
+Result:
+- **153 / 153 tests passed (`OK` in `40.914s`)** (`141` existing tests + `12` new Phase 21 test methods).
+- Failures: `0`, Errors: `0`, Skips: `0`.
+
+---
+
+## 3. Checkpoint SHA256 Preservation Verification
+
+Verified unchanged byte-for-byte after all Phase 21 edits and test runs:
+- `checkpoints/best.pt`: `10072073` bytes — `074ab51bd0d237ea3cfdb59680c16ff603a96eaf172c1bb78d4e337bb9261c79`
+- `checkpoints/latest.pt`: `10080125` bytes — `913e6ad9626dfedc45cd8b8bff5e6c9daa0f3a9751fb9ab772ab8ede457a028d`
+- `checkpoints/expanded/best.pt`: `10072073` bytes — `068c9ffc9c03f2da83b22ae94a3bda71420501878d917190fcfed21b5423807f`
+- `checkpoints/expanded/latest.pt`: `10080125` bytes — `648f87290670da9c7fe6fa8d92bfc2eff6b369dec3ae89ac1b43e8323bfc09d9`
+- `checkpoints/bpe_512/best.pt`: `11356169` bytes — `a77d03c19f858e161b6d6cc1f5b61be375f4ac682662f7b6e3f6ae15bcd91eda`
+- `checkpoints/bpe_512/latest.pt`: `11364221` bytes — `12e5ecd9f28fcf81755d6966573fd1177ab88077a81b9bcacba481cddfa99932`

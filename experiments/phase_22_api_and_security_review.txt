@@ -1,0 +1,34 @@
+# Phase 22 — Admin Document API & Security Review
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+Modules: `C:\TinyLM\backend\document_routes.py`, `C:\TinyLM\backend\document_schemas.py`, `C:\TinyLM\backend\app.py`
+
+---
+
+## 1. Admin Document Endpoints Implemented
+
+All endpoints under `/api/admin/documents` strictly require `Depends(require_admin)`:
+- `POST /api/admin/documents/upload` (`201`): Accepts multipart `file`, optional `title`, and `replace_existing`. Validates extension + magic header/archive structure + `15 MB` cap, uploads binary via `DocumentStorageProvider`, extracts + chunks + embeds, replaces/creates DB rows atomically, records audit log. Returns `DocumentSummary` without exposing internal `storage_key` paths.
+  - Duplicate SHA-256 content returns `409 Conflict` unless `replace_existing=true`.
+  - Extraction or embedding errors persist `status='failed'` with bounded `error_message` (`<= 400` chars) and `chunk_count=0` so Admins can diagnose & retry.
+- `GET /api/admin/documents` (`200`): Supports `status`, `file_type`, `include_deleted`, `search`, `limit`, `offset` pagination.
+- `GET /api/admin/documents/{document_id}` (`200` / `404`): Single document metadata + `chunk_count`.
+- `GET /api/admin/documents/{document_id}/status` (`200` / `404`): Focused processing status payload.
+- `POST /api/admin/documents/{document_id}/reindex` (`200` / `404` / `503`): Reloads stored binary, re-extracts, re-chunks, re-embeds, and atomically replaces `document_chunks` within one transaction (zero duplicate chunks).
+- `DELETE /api/admin/documents/{document_id}` (`200` / `404`): Deletes associated `DocumentChunk` rows, sets `status='deleted'` (keeping audit history cleanly while freeing `uq_documents_active_checksum` so the same file can be re-uploaded later), removes stored binary object, and records `document.deleted` audit event.
+
+---
+
+## 2. Security Controls Verified
+
+1. **RBAC Isolation**: Both unauthenticated requests (`401`) and active authenticated `employee` JWTs (`403`) are rejected across upload, list, get, status, reindex, and delete routes (`TestPhase22AdminDocumentAPI.test_01`).
+2. **Route-Aware Payload Limits (`backend/app.py::RequestSizeLimitMiddleware`)**:
+   - JSON & non-upload endpoints retain the strict `16 KB` Phase 18 payload limit (`/api/generate` still rejects `> 16 KB` with `413`).
+   - `POST /api/admin/documents/upload` allows `15 MB + 64 KB` multipart overhead in middleware while `validate_upload_file` enforces the exact `15 MB` file-byte ceiling (`15 * 1024 * 1024 + 1` bytes rejected with `413`).
+3. **Upload & Extraction Hardening**:
+   - Path components stripped from filenames (`sanitize_display_filename`); disk/R2 storage keys always generated safely (`documents/{uuid}_{sha256[:16]}.{ext}`).
+   - Spoofed extensions (`fake.pdf`, binary `.txt`, invalid `.docx`), empty files, null bytes, encrypted PDFs, corrupted archives, and `51 MB` compressed DOCX zip-bombs all blocked.
+   - Untrusted chunk contents escaped cleanly (`_escape_untrusted_xml`) inside `build_rag_context` to prevent delimiter/tag injection in future prompt assembly.
+4. **Credential Safety & Audit Trail**:
+   - `GEMINI_API_KEY` sent via `x-goog-api-key` header and verified absent from `401`/`429` exception strings.
+   - Admin upload, reindex, failure, and delete operations logged to `audit_logs` (`document.uploaded_and_indexed`, `document.reindexed`, `document.index_failed`, `document.deleted`).

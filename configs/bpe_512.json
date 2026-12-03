@@ -1,0 +1,13 @@
+{
+  "vocab_size": 512,
+  "num_layers": 4,
+  "hidden_dim": 128,
+  "num_heads": 4,
+  "head_dim": 32,
+  "context_length": 128,
+  "ffn_dim": 512,
+  "dropout": 0.1,
+  "precision": "FP32",
+  "device": "CPU",
+  "tokenizer_type": "bpe"
+}

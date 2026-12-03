@@ -1,0 +1,59 @@
+PHASE 27 — AUDIT E: BACKUP, RECOVERY AND MONITORING REPORT
+===========================================================
+Project: WarpDrive Assistant (C:\TinyLM)
+Mode: Read-Only Backup, Recovery & Monitoring Audit
+Date: 2026-12-03
+
+1. Capability Matrix (Implemented vs Partial vs Missing)
+--------------------------------------------------------
+Capability                        Status                  Details
+--------------------------------  ----------------------  ---------------------------------------
+Database Backup & Recovery        PARTIALLY IMPLEMENTED   Neon Free provides instant branching /
+                                                          limited PITR history (~24h or 6h-24h
+                                                          window depending on current Free tier);
+                                                          no automated external `pg_dump` script
+                                                          or off-site backup schedule exists in repo.
+Document Blob (`BYTEA`) Recovery  PARTIALLY IMPLEMENTED   Stored in Neon `document_blobs`; backed up
+                                                          alongside relational data by Neon snapshots
+                                                          and `pg_dump`, but permanent `DELETE`
+                                                          hard-deletes blob row with zero soft-delete
+                                                          grace period or S3 versioning.
+Database Migration Recovery       IMPLEMENTED             Alembic `0001..0005` cleanly versioned with
+                                                          tested `downgrade()` paths (note: downgrading
+                                                          `0005` drops `document_blobs` data!).
+Application Error Logging         PARTIALLY IMPLEMENTED   Logs sanitized errors to `stdout/stderr`
+                                                          (`logging.getLogger("tinylm.backend")`).
+                                                          Render Free does NOT retain logs long-term
+                                                          or alert on spikes without external drain.
+Authentication Event Auditing     IMPLEMENTED             DB table `audit_logs` persists login, lock,
+                                                          activation, refresh reuse, admin actions,
+                                                          and redacts secret keys (`sanitize_audit_metadata`).
+Gemini API Error Tracking         IMPLEMENTED (IN-DB)     `UsageEvent` persists `status` (`success`,
+                                                          `no_evidence`, `error`, `rate_limited`,
+                                                          `timeout`), latency, and tokens per chat turn
+                                                          (note: embedding errors during upload do
+                                                          not log into `UsageEvent`).
+Database Usage Monitoring         MISSING (AUTOMATION)    Manual read-only queries (`pg_database_size`)
+                                                          verified in Phase 26D; no `/api/admin` endpoint
+                                                          or alert tracks `neondb` growth toward `1 GB` limit.
+Storage Usage Alerts              MISSING                 No automated webhook/email alert when
+                                                          `document_blobs` + `document_chunks` exceeds
+                                                          70%/85% of Neon Free storage quota.
+Health Monitoring                 PARTIALLY IMPLEMENTED   `/health` returns `200/503` (see Audit B
+                                                          regarding continuous `/health` polling waking
+                                                          Neon compute & burning `100 CU-hr/mo`).
+Incident Investigation            PARTIALLY IMPLEMENTED   Strong in-DB forensics (`audit_logs`,
+                                                          `usage_events`, `messages`, `message_citations`),
+                                                          limited container request-ID tracing &
+                                                          Render Free log retention.
+
+2. Key Risks & Recommended Remediation (Audit-Only)
+---------------------------------------------------
+1) No Automated Off-Platform Backup: If an administrator accidentally deletes critical documents
+   (`DELETE` removes `document_blobs` immediately) beyond Neon Free's short PITR window, recovery
+   is impossible without scheduled `pg_dump` snapshots (e.g., weekly GitHub Actions or local CLI
+   encrypted export).
+2) Missing Storage & Quota Observability: Admins cannot see `pg_database_size` or `document_blobs`
+   bytes inside Admin Overview/Analytics (`GET /api/admin/overview` shows doc counts only).
+3) Request Correlation IDs: Adding an `X-Request-ID` middleware header and structured JSON logs
+   would materially simplify diagnosing transient Neon cold-wake or Gemini 503/429 incidents.

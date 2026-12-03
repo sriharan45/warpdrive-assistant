@@ -1,0 +1,58 @@
+# Phase 22 — Document Text Extraction & Chunking Report
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+Module: `C:\TinyLM\backend\ingestion.py`
+
+---
+
+## 1. Multi-Format Extraction Design
+
+### Text Normalization (`normalize_extracted_text`)
+- Removes NUL bytes (`\x00`) and non-printable control characters (`< 32` other than `\n`, `\r`, `\t`).
+- Normalizes CRLF/CR newlines, collapses repeated horizontal whitespace, and collapses excessive blank lines (`>= 3` newlines -> `\n\n`).
+
+### PDF Extraction (`extract_pdf_pages`)
+- Primary extractor: `PyMuPDF` (`fitz`) preserving `page_number` (`1`-indexed) and heuristic `section_heading`.
+- Encrypted/password-protected PDFs (`needs_pass` / `is_encrypted`) fail explicitly with `ExtractionError`.
+- Fallback extractor: `pypdf.PdfReader` activates cleanly if PyMuPDF fails or yields zero extractable pages (including encrypted-PDF rejection).
+- Raises `ExtractionError` if no extractable text is found (e.g., corrupted file or image-only scanned PDF without OCR).
+
+### DOCX Extraction (`extract_docx_pages`)
+- Uses `python-docx` to extract paragraphs and tables (` | `-delimited rows) in document body order, tracking active Word `Heading` styles as `section_heading`.
+- Maps corrupt archives or zero-text DOCX files to `ExtractionError`.
+
+### TXT Extraction (`extract_txt_pages`)
+- Decodes strictly in order `utf-8-sig`, `utf-8`, `cp1252` cleanly, extracts optional leading heading, and rejects whitespace-only files with `ExtractionError`.
+
+### Observed Single-Document Extraction Latency (`DOC-01`: 747 chars)
+From `phase_22_retrieval_benchmark.py` (`extractor_benchmark_doc01`):
+- TXT (`747` bytes, `1` block, `747` chars): `1.385 ms`
+- Synthetic PDF (`2132` bytes, `3` pages, `314` chars sample): `45.257 ms`
+- Synthetic DOCX (`37037` bytes, `1` block, `793` chars): `51.653 ms`
+
+---
+
+## 2. Boundary-Safe Chunking (`chunk_extracted_pages`)
+
+- Configurable parameters (via `BackendSettings`):
+  - Default `CHUNK_SIZE = 500` chars (validated `[100, 4000]`)
+  - Default `CHUNK_OVERLAP = 100` chars (validated `0 <= overlap < chunk_size`)
+- Splitting hierarchy:
+  1. Keep each extracted page strictly isolated — chunks NEVER merge across document or page boundaries.
+  2. Accumulate `\n\n` paragraphs while `<= chunk_size`.
+  3. Sub-split oversized paragraphs cleanly along sentence/word boundaries, applying trailing overlap (`chunk_overlap`) from the end of the previous chunk (always advancing index to guarantee termination).
+- Stored chunk metadata (`metadata` JSONB / JSON):
+  - `document_id`, `title`, `original_filename`, `page_number`, `section_heading`, `char_count`.
+  - Approximate `token_count` (`>= 1`).
+
+---
+
+## 3. Chunking Configuration Comparison (6 Phase 20 Synthetic Docs)
+
+| Config (`chunk_size` / `overlap`) | Total Chunks | Min Chars | Avg Chars | Max Chars | Ingest + Embed + SQLite Index Time |
+|---|---:|---:|---:|---:|---:|
+| `300 / 50` | 19 | 96 | 240.4 | 297 | `311.78 ms` |
+| `500 / 100` (Selected Default) | 12 | 257 | 389.8 | 489 | `217.89 ms` |
+| `800 / 150` | 6 | 594 | 679.5 | 760 | `266.10 ms` |
+
+Decision: `chunk_size=500`, `chunk_overlap=100` is selected as the default. At `500/100`, sections remain focused around ~390 characters without triggering context truncation (`0/32` truncated contexts at `max_context_chars=3000` for both `top_k=3` and `top_k=5`) whereas `800/150` at `top_k=5` truncated `30/32` queries and coarsened doc-level precision.

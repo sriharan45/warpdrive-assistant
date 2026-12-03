@@ -1,0 +1,270 @@
+# TinyLM — Phase 14: Inference Engine Planning and Repository Audit
+
+Generated for project: `C:\TinyLM`
+Target model: BPE-512 (`checkpoints/bpe_512/best.pt`)
+Mode: Audit & Planning only (no implementation files, weights, tokenizers, configs, or datasets modified)
+
+---
+
+## 1. Executive Summary
+
+The repository already has a clean, CPU-ready generation prototype (`generation/sampler.py`, `generation/generator.py`, `generation/generate.py`) built during Phase 8 for the original Char-94 model (`checkpoints/best.pt`), plus a fully tested `BPETokenizer` (`tokenizer/bpe_tokenizer.py`) and BPE-512 model checkpoint (`checkpoints/bpe_512/best.pt`, `vocab_size=512`, `940,800` parameters, `best_val_loss=2.859923`, independently audited `BPC=1.555636`).
+
+However, the current generation package cannot serve the approved BPE-512 model cleanly or act as a reusable lifecycle-managed inference service because:
+1. `load_inference_artifacts()` in `generation/generator.py` and CLI defaults in `generation/generate.py` hardcode `CharacterTokenizer.load` and `checkpoints/best.pt` / `tokenizer/char_vocab.json`.
+2. `TinyLMGenerator` lacks explicit lifecycle controls (`load()`, `unload()`, `is_loaded`, `status()`, context manager), request/concurrency isolation (`threading.Lock`), and telemetry (`prompt_tokens`, `context_truncated`, `unk_token_count`).
+3. `generation/generator.py` imports `load_checkpoint` from `training.checkpoint` (transitively importing `training.config`), coupling inference deployments to the training package.
+
+This plan proposes keeping `generation/sampler.py` intact, decoupling checkpoint/tokenizer loading into `generation/loader.py`, introducing a lifecycle-managed `TinyLMInference` engine in `generation/engine.py`, preserving backward compatibility in `generation/generator.py`, and updating `generation/generate.py` to default to BPE-512 while supporting Char-94 presets.
+
+---
+
+## 2. Files Inspected
+
+- `C:\TinyLM\generation\__init__.py` (lines 1-18): package exports (`GenerationConfig`, `GenerationResult`, `TinyLMGenerator`, `load_inference_artifacts`, `sample_next_token`, `validate_sampling_params`).
+- `C:\TinyLM\generation\sampler.py` (lines 1-94): `validate_sampling_params`, `sample_next_token` (greedy argmax, temperature, Top-K, Top-P nucleus filtering, `banned_token_ids`, seeded `torch.Generator`).
+- `C:\TinyLM\generation\generator.py` (lines 1-215): `GenerationConfig`, `GenerationResult`, `load_inference_artifacts`, `TinyLMGenerator`.
+- `C:\TinyLM\generation\generate.py` (lines 1-128): CLI `build_arg_parser()` and `main()` (`--checkpoint`, `--vocab-path`, sampling flags, `--seed`, `--interactive`).
+- `C:\TinyLM\training\checkpoint.py` (lines 1-94): `REQUIRED_CHECKPOINT_KEYS`, `save_checkpoint`, `load_checkpoint` (`torch.load(..., map_location="cpu", weights_only=True)` + structural `model_config` and `vocab_size` verification).
+- `C:\TinyLM\tokenizer\bpe_tokenizer.py` (lines 1-405): `BPETokenizer` (`tokenizer_type = "bpe"`, special token IDs `PAD=0, UNK=1, BOS=2, EOS=3`, `pretokenize`, `_encode_piece` with `_encode_cache` capped at 50,000 entries, `encode`, `decode`, `save`, `load`).
+- `C:\TinyLM\tokenizer\bpe_vocab.json` (lines 1-30): confirms top-level `"tokenizer_type": "bpe"`, `"vocab_size": 512`, `"base_char_count": 79`, `"num_merges": 429`, `"special_tokens"` IDs `{<PAD>: 0, <UNK>: 1, <BOS>: 2, <EOS>: 3}`.
+- `C:\TinyLM\tokenizer\char_vocab.json` (lines 1-20): confirms top-level `"tokenizer_type": "character"`, `"vocab_size": 94`, `"observed_char_count": 90`, matching `"special_tokens"` IDs `{<PAD>: 0, <UNK>: 1, <BOS>: 2, <EOS>: 3}`.
+- `C:\TinyLM\configs\bpe_512.json` (lines 1-13): `vocab_size=512`, `num_layers=4`, `hidden_dim=128`, `num_heads=4`, `head_dim=32`, `context_length=128`, `ffn_dim=512`, `dropout=0.1`, `precision="FP32"`, `device="CPU"`, `tokenizer_type="bpe"`.
+- `C:\TinyLM\model\tinylm.py` (lines 80-120 and prior full review): `TinyLMConfig` (`tokenizer_type` validates `"character"` or `"bpe"`, `hidden_dim % num_heads == 0`, `FP32`, `CPU`, `from_json`) and `TinyLM` (`forward(input_ids)` validates 2D integer tensor, `1 <= T <= 128`, IDs in `[0, vocab_size - 1]`).
+
+---
+
+## 3. Audit Against the 9 Investigation Requirements
+
+1. **Existing BPE tokenizer loading and decoding:**
+   - `BPETokenizer.load(vocab_path, merges_path=None)` reads `bpe_vocab.json` and automatically locates `bpe_merges.txt` in `vocab_path`'s directory when `merges_path` is omitted.
+   - `encode(text, add_bos=False, add_eos=False)` maps unseen characters to `unk_id=1`, raises `TypeError` on non-`str`, and returns `[]` on `""`.
+   - `decode(token_ids, skip_special_tokens=False)` validates `int` (rejecting `bool`) and ID bounds `[0, vocab_size - 1]`.
+   - Internally `_encode_piece` maintains `self._encode_cache: dict[str, tuple[int, ...]]` up to 50,000 entries.
+
+2. **Model configuration and checkpoint loading:**
+   - `checkpoints/bpe_512/best.pt` (`11,356,169` bytes on disk) conforms to `REQUIRED_CHECKPOINT_KEYS = {"model_state_dict", "optimizer_state_dict", "step", "training_config", "model_config", "vocab_size", "best_val_loss", "seed"}` (`step=3000`, `vocab_size=512`, `best_val_loss=2.859923`).
+   - `load_checkpoint()` enforces `torch.load(source, map_location="cpu", weights_only=True)` and validates `model_config` and `vocab_size`.
+   - Gap: `generation/generator.py` imports `load_checkpoint` from `training.checkpoint`, which imports `training.config`. Inference should load checkpoints without depending on `training/`.
+
+3. **Existing generation and sampling implementations:**
+   - `generation/sampler.py` (`validate_sampling_params`, `sample_next_token`) is already tokenizer-agnostic and production-suitable for CPU FP32: supports `greedy`, `temperature`, `top_k`, `top_p`, `banned_token_ids`, finite-logit validation, and isolated `torch.Generator` sampling.
+   - `TinyLMGenerator.generate()` correctly disables gradients with `torch.inference_mode()`, relies on `model.eval()`, masks `pad_id`, `unk_id`, and `bos_id` while allowing `eos_id`, and performs a single post-loop `decode(generated_ids, skip_special_tokens=True)`.
+
+4. **EOS handling and maximum generation limits:**
+   - `TinyLMGenerator.generate()` stops immediately when `next_token_id == eos_id`, recording `stopped_on_eos=True`, and never appends `eos_id` into `generated_token_ids` or `generated_text`.
+   - `GenerationConfig` enforces `max_new_tokens >= 1`, `temperature > 0` (when not greedy), `top_k >= 0`, `0 < top_p <= 1.0`, and `device == "cpu"`.
+   - Gap: no configurable upper cap on `max_new_tokens` (e.g., `max_allowed_tokens`) to protect CPU latency/availability when exposed behind an API.
+
+5. **Prompt tokenization and context-window handling:**
+   - Current behavior encodes `prompt` with `add_bos=False, add_eos=False` and slices `window = context_ids[-max_ctx:]` (`max_ctx = 128`) before each forward pass.
+   - Because `BPETokenizer` compresses stories much more densely than Char-94, 128 BPE tokens covers substantially more text before truncation; however, prompts exceeding 128 tokens are still silently truncated on the left.
+   - Gap: callers receive no telemetry indicating `prompt_token_count`, `context_truncated`, or `unk_token_count`.
+
+6. **CPU memory and inference performance:**
+   - Model footprint: `940,800` FP32 parameters ≈ `3.59 MB` in RAM; checkpoint file on disk is `11.36 MB` (includes `optimizer_state_dict`, which inference discards immediately after loading `model_state_dict`).
+   - Measured Phase 13/13.1 CPU generation speed without KV-cache is ~`162`–`211 tok/s` (~`435`–`627 char/s`) on CPU. For `max_new_tokens=200`, a full generation completes in roughly `1.0`–`1.25` seconds while recomputing `<= 128` context tokens per step.
+   - KV-caching is therefore unnecessary for the initial reusable inference engine (it would add cache complexity for negligible gain at `context_length=128`), whereas explicit `unload()` + `gc.collect()` is helpful to release RAM cleanly in long-lived or test processes.
+
+7. **Error handling (empty prompts, unknown characters, invalid settings):**
+   - `TinyLMGenerator.generate()` currently rejects non-`str` and `prompt == ""`, but accepts whitespace-only prompts (`"   "`). The planned engine should explicitly decide/enforce non-empty stripped prompts (`not prompt.strip()`) or document whitespace handling cleanly, validate `max_new_tokens <= max_allowed_tokens`, validate `seed` (non-`bool` integer), and raise clear `RuntimeError` if `generate()` is called when unloaded.
+   - Unknown characters in BPE-512 map deterministically to `<UNK>` (`id=1`) rather than crashing (matching `BPETokenizer` design); the result metadata should report `unk_token_count` so callers/API consumers can surface warnings if desired without breaking generation.
+
+8. **Reproducibility through random seeds:**
+   - `TinyLMGenerator.generate()` creates a fresh local `rng = torch.Generator(device="cpu"); rng.manual_seed(seed)` per call and uses `model.eval()` + `torch.inference_mode()`.
+   - Calling `generate()` twice with identical `(prompt, config, seed)` produces bitwise-identical outputs without touching global `torch.manual_seed`.
+   - Gap: `GenerationConfig` validates `seed` only lightly; explicitly reject `bool` for `seed` (`isinstance(seed, bool)`) and non-negative integer bounds if required.
+
+9. **Separation between model loading and individual requests:**
+   - `TinyLMGenerator` already keeps model/tokenizer load separate from `generate()`, which is ideal for a single-load / multi-request server.
+   - Gaps:
+     - No `unload()` method or `is_loaded` / `status()` lifecycle state.
+     - No synchronization lock protecting `load()`/`unload()` and concurrent `BPETokenizer._encode_piece` mutations of `_encode_cache`.
+     - No factory/auto-detection selecting `BPETokenizer` vs `CharacterTokenizer`.
+
+---
+
+## 4. Reusable Components vs. Identified Gaps
+
+### Reusable as-is (or minimal wrapping)
+- `generation/sampler.py`: `validate_sampling_params`, `sample_next_token`.
+- `model/tinylm.py`: `TinyLMConfig`, `TinyLM` (already validates `tokenizer_type` in `{"character", "bpe"}` and CPU FP32 constraints).
+- `tokenizer/bpe_tokenizer.py`: `BPETokenizer` (`load`, `encode`, `decode`, `special_tokens`).
+- `tokenizer/char_tokenizer.py`: `CharacterTokenizer` (retained for Char-94 backward compatibility).
+- `generation/generator.py`: `GenerationConfig`, `GenerationResult` structure, `torch.inference_mode()`, sliding `context_ids[-max_ctx:]`, special-token banning (`pad_id`, `unk_id`, `bos_id`).
+
+### Gaps to Address
+1. **Tokenizer & checkpoint dispatch (`generation/loader.py`)**:
+   - Inspect `vocab_path` JSON `"tokenizer_type"` (`"bpe"` vs `"character"`) and checkpoint `"model_config.tokenizer_type"` + `"vocab_size"`.
+   - Validate strict consistency across checkpoint `vocab_size`, checkpoint `model_config.tokenizer_type`, and loaded tokenizer (`vocab_size`, `tokenizer_type`, special IDs).
+   - Implement standalone checkpoint reading (`torch.load(..., map_location="cpu", weights_only=True)`) inside `generation/loader.py` instead of importing `training.checkpoint` (removing runtime dependency on `training/`).
+2. **Lifecycle-managed engine (`generation/engine.py`)**:
+   - Class `TinyLMInference` encapsulating `load()`, `generate()`, `unload()`, `is_loaded`, `status()`, and `__enter__` / `__exit__`.
+   - Explicit thread safety (`threading.RLock` around lifecycle transitions and `_encode_cache` access during prompt encoding, without holding global state across sampling RNG).
+   - Model artifact defaults pointing to the approved BPE-512 baseline:
+     - `checkpoint_path = Path("checkpoints/bpe_512/best.pt")`
+     - `vocab_path = Path("tokenizer/bpe_vocab.json")`
+     - `merges_path = None` (auto-resolved by `BPETokenizer.load` to `tokenizer/bpe_merges.txt`)
+3. **Extended result & validation safety**:
+   - Add safety upper limit `max_allowed_tokens` (e.g., default `512` at engine level, configurable at init/load).
+   - Reject whitespace-only prompts (`not prompt.strip()`), non-`str` prompts, `bool` values passed for integer parameters (`max_new_tokens`, `top_k`, `seed`), and calls while `is_loaded == False`.
+   - Track per-request telemetry in `GenerationResult` / `InferenceResult`: `prompt_token_count`, `context_truncated`, `unk_token_count`, `tokenizer_type`, `checkpoint_step`, `elapsed_sec`, `tokens_per_sec`.
+4. **CLI alignment (`generation/generate.py`)**:
+   - Update defaults to `checkpoints/bpe_512/best.pt` and `tokenizer/bpe_vocab.json` (with `--tokenizer-type auto|bpe|character` and `--merges-path` override), preserving support for `checkpoints/expanded/best.pt` and `checkpoints/best.pt`.
+
+---
+
+## 5. Proposed Module Structure
+
+```text
+generation/
+    __init__.py      # Exports TinyLMInference, InferenceConfig / GenerationConfig,
+                     # InferenceResult / GenerationResult, load_inference_artifacts,
+                     # sample_next_token, validate_sampling_params
+    sampler.py       # Unchanged: validate_sampling_params, sample_next_token
+    loader.py        # New: decoupled CPU checkpoint reader, tokenizer factory
+                     # (auto/bpe/character), strict config/vocab consistency checks
+    engine.py        # New: TinyLMInference (load, generate, unload, is_loaded, status)
+    generator.py     # Updated thin compatibility wrapper around loader + engine /
+                     # preserved TinyLMGenerator symbol for existing Phase 8 tests
+    generate.py      # Updated CLI defaulting to BPE-512 with auto tokenizer detection
+```
+
+Design notes:
+- Keeping `generation/sampler.py` untouched avoids destabilizing verified sampling math.
+- Preserving `TinyLMGenerator` and `load_inference_artifacts` in `generation/generator.py` (while letting `load_inference_artifacts` dispatch BPE or Character tokenizers) keeps existing Phase 8 unit tests compatible or cleanly adaptable.
+- Separating `loader.py` and `engine.py` makes future backend frameworks (e.g., FastAPI `app.state.engine` or lifespan `load()`/`unload()`) trivial with zero framework dependencies inside `generation/`.
+
+---
+
+## 6. Proposed Public API
+
+### Default Artifact Constants
+```python
+DEFAULT_CHECKPOINT_PATH = Path("checkpoints/bpe_512/best.pt")
+DEFAULT_VOCAB_PATH = Path("tokenizer/bpe_vocab.json")
+```
+
+### Configuration & Result Dataclasses
+- `GenerationConfig`:
+  - `max_new_tokens: int = 200`
+  - `temperature: float = 0.8`
+  - `top_k: int = 40`
+  - `top_p: float = 0.9`
+  - `greedy: bool = False`
+  - `seed: int = 42`
+  - `device: str = "cpu"`
+  - `validate(max_allowed_tokens: int | None = None) -> None`
+- `GenerationResult`:
+  - Existing fields: `prompt`, `generated_text`, `full_text`, `generated_token_ids`, `num_generated_tokens`, `stopped_on_eos`, `elapsed_sec`, `tokens_per_sec`
+  - New telemetry fields (defaulted for compatibility): `prompt_token_count: int = 0`, `context_truncated: bool = False`, `unk_token_count: int = 0`, `tokenizer_type: str = "bpe"`
+
+### `TinyLMInference` Class (`generation/engine.py`)
+```python
+class TinyLMInference:
+    def __init__(
+        self,
+        checkpoint_path: str | Path = DEFAULT_CHECKPOINT_PATH,
+        vocab_path: str | Path = DEFAULT_VOCAB_PATH,
+        merges_path: str | Path | None = None,
+        device: str = "cpu",
+        max_allowed_tokens: int = 512,
+    ) -> None: ...
+
+    @property
+    def is_loaded(self) -> bool: ...
+
+    def load(self, force_reload: bool = False) -> "TinyLMInference":
+        """Load checkpoint, validate config & tokenizer compatibility, set model.eval().
+        Idempotent when already loaded unless force_reload=True."""
+
+    def unload(self) -> bool:
+        """Release model, tokenizer (clearing _encode_cache), and metadata references,
+        then invoke gc.collect(). Returns True if previously loaded, else False."""
+
+    def status(self) -> dict[str, Any]:
+        """Return lightweight read-only metadata: loaded, checkpoint_path, vocab_path,
+        tokenizer_type, vocab_size, context_length, parameter_count, checkpoint_step,
+        best_val_loss, device."""
+
+    def generate(
+        self,
+        prompt: str,
+        config: GenerationConfig | None = None,
+        **overrides: Any,
+    ) -> GenerationResult:
+        """Validate loaded state, prompt, and config; encode prompt under lock;
+        run CPU torch.inference_mode() autoregressive loop with isolated RNG;
+        decode generated token IDs once and return GenerationResult."""
+
+    def __enter__(self) -> "TinyLMInference": ...
+    def __exit__(self, exc_type, exc_val, exc_tb) -> None: ...
+```
+
+---
+
+## 7. CPU Memory and Performance Considerations
+
+1. **RAM footprint per loaded instance:**
+   - BPE-512 weights (`940,800` FP32 parameters): `~3.59 MB`.
+   - Disk checkpoint (`checkpoints/bpe_512/best.pt`): `11,356,169` bytes (`~10.83 MiB`) including `optimizer_state_dict`. During `load()`, `torch.load(..., map_location="cpu", weights_only=True)` temporarily reads the checkpoint dict (~11 MB peak), copies `model_state_dict` into `TinyLM`, extracts scalar metadata (`step`, `best_val_loss`, `model_config`, `vocab_size`), and drops the loaded dict immediately so optimizer tensors do not remain resident.
+   - `BPETokenizer` cache: bounded at `50,000` entries in `_encode_cache` (small string->tuple map).
+2. **Latency & throughput:**
+   - Observed Phase 13/13.1 CPU generation speed: `~162`–`211 tok/s` (`~435`–`627 char/s`) without KV caching.
+   - Because `context_length=128` and `hidden_dim=128, num_layers=4`, recomputing the sliding window `context_ids[-128:]` per token takes ~5-6 ms on CPU. Enforcing `max_allowed_tokens` (e.g., 512) bounds worst-case single-request CPU time to a few seconds.
+3. **Memory cleanup (`unload()`):**
+   - Clearing `self._model = None`, `self._tokenizer = None`, `self._metadata = {}` (plus `tokenizer._encode_cache.clear()` when present) followed by `gc.collect()` guarantees clean release in automated tests and server shutdown hooks.
+4. **Concurrency model:**
+   - Only encode (`_encode_cache` lookup/update) and `load`/`unload` state transitions require short lock acquisition (`RLock`).
+   - Optionally serialize `model.forward` or keep `eval()` stateless under `torch.inference_mode()` with per-request `torch.Generator`; serializing `forward` under a lock avoids PyTorch CPU thread oversubscription under concurrent HTTP requests (predictable latency on CPU).
+
+---
+
+## 8. Testing Strategy
+
+New and updated tests should verify:
+1. **Artifact & Auto-Dispatch Loading (`tests/test_inference_engine.py`)**:
+   - Default `TinyLMInference().load()` loads `checkpoints/bpe_512/best.pt` + `tokenizer/bpe_vocab.json` (`vocab_size=512`, `940,800` params, `tokenizer_type="bpe"`).
+   - Backward-compatible loading of Char-94 (`checkpoints/expanded/best.pt` or `checkpoints/best.pt` + `tokenizer/char_vocab.json`).
+   - Mismatched checkpoint `vocab_size` or `tokenizer_type` vs vocab file raises `ValueError`.
+   - Missing checkpoint, vocab, or merges file raises `FileNotFoundError`.
+2. **Lifecycle Management (`load()` / `unload()` / context manager)**:
+   - Calling `generate()` before `load()` or after `unload()` raises `RuntimeError`.
+   - `load()` is idempotent; `unload()` returns `True` when loaded and `False` when already unloaded.
+   - `status()` reflects loaded/unloaded state accurately without mutating weights.
+   - Context manager (`with TinyLMInference(...) as engine:`) loads on entry and unloads on exit even if an exception occurs.
+3. **BPE Decoding & Special-Token Handling**:
+   - Generated token IDs exclude `pad_id=0`, `unk_id=1`, `bos_id=2`; stops cleanly on `eos_id=3` without appending `<EOS>` to output text.
+   - Prompts with unknown characters (e.g. non-vocabulary Unicode/emojis) map to `<UNK>` without crashing and report `unk_token_count > 0`.
+   - Prompts exceeding `128` BPE tokens slide to `[-128:]`, set `context_truncated=True`, and never fail `TinyLM.forward` shape assertions.
+4. **Input Validation & Error Handling**:
+   - Rejects `""`, whitespace-only `"   "`, non-`str` prompts (`None`, `123`).
+   - Rejects invalid `max_new_tokens <= 0`, `max_new_tokens > max_allowed_tokens`, `bool` inputs for ints/seed, `temperature <= 0`, `top_k < 0`, invalid `top_p`, and non-CPU device.
+5. **Reproducibility & Immutability**:
+   - Same `(prompt, config, seed)` produces identical `generated_token_ids` and `generated_text` across repeated runs and across reload (`unload()` -> `load()`).
+   - Weights before and after generation remain bitwise identical (`torch.equal`) and `model.training` remains `False`.
+6. **Concurrent Safety (Lightweight Thread Test)**:
+   - Multiple threads invoking `generate()` on one loaded `TinyLMInference` instance complete without cache corruption or non-deterministic cross-request seed contamination.
+7. **CLI Verification (`generation/generate.py`)**:
+   - Subprocess/unit test verifying default BPE-512 execution and explicit Char-94 flag invocation.
+
+---
+
+## 9. Risks & Recommended Implementation Sequence
+
+### Key Risks & Mitigations
+- **Risk 1: Breaking Phase 8 tests (`tests/test_generation.py`)** when modifying `generation/generator.py` or `generation/generate.py`.
+  - *Mitigation*: Keep `TinyLMGenerator` and `load_inference_artifacts` signatures backward-compatible (adding optional arguments rather than removing existing ones), and keep `generation/sampler.py` unchanged.
+- **Risk 2: Silent checkpoint/tokenizer mismatch** (e.g., passing `char_vocab.json` with `checkpoints/bpe_512/best.pt`, or wrong `merges_path`).
+  - *Mitigation*: Validate `model_config["tokenizer_type"] == tokenizer.tokenizer_type` and `checkpoint["vocab_size"] == tokenizer.vocab_size == model.config.vocab_size` before returning from `load()`.
+- **Risk 3: Checkpoint deserialization safety**.
+  - *Mitigation*: Always pass `map_location="cpu", weights_only=True` in `generation/loader.py`, matching `training/checkpoint.py`.
+- **Risk 4: PyTorch CPU thread contention under future web requests**.
+  - *Mitigation*: Keep `torch.inference_mode()` + explicit inference lock option in `TinyLMInference.generate()` so concurrent requests queue cleanly without oversubscribing CPU cores.
+
+### Recommended Implementation Sequence (Next Phase)
+1. **Step 1 — `generation/loader.py`**: Implement decoupled checkpoint reader (`weights_only=True`), vocab/tokenizer auto-detector (`bpe` vs `character`), and strict cross-validation (`vocab_size`, `tokenizer_type`, special IDs).
+2. **Step 2 — `generation/engine.py`**: Implement `TinyLMInference` (`load`, `unload`, `status`, `is_loaded`, `generate`, context manager), telemetry fields (`prompt_token_count`, `context_truncated`, `unk_token_count`), `max_allowed_tokens`, and thread lock.
+3. **Step 3 — `generation/generator.py` & `generation/__init__.py`**: Refactor `load_inference_artifacts` and `TinyLMGenerator` to delegate cleanly while preserving Phase 8 compatibility; export `TinyLMInference` and default BPE-512 paths.
+4. **Step 4 — `generation/generate.py`**: Update CLI defaults to `checkpoints/bpe_512/best.pt` and `tokenizer/bpe_vocab.json`, add `--tokenizer-type` / `--merges-path`, and ensure interactive mode handles errors cleanly.
+5. **Step 5 — `tests/test_inference_engine.py` & regression suite**: Implement full unit/lifecycle/concurrency/CLI tests and run the entire `pytest` suite (`108` existing tests + new Phase 15 tests) verifying 100% pass rate and unchanged checkpoints/datasets.

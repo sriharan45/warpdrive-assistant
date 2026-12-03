@@ -1,0 +1,43 @@
+PHASE 26D — STAGING SMOKE TESTS REPORT
+========================================
+Project: WarpDrive Assistant (C:\TinyLM)
+Date: 2026-12-03
+Status: All Controlled End-to-End Staging Flows PASSED
+
+1. Synthetic Test Accounts & Activation Flow
+--------------------------------------------
+All test accounts used strictly synthetic `.invalid` emails and locally generated passwords:
+- Admin account: `staging.admin@warpdrive.invalid` (bootstrapped once)
+- Employee 1: `emp1.staging@warpdrive.invalid`
+  - Approved by admin (`POST /api/admin/employees/approve` -> HTTP `201`)
+  - Status check verified `pending_activation` (`POST /api/auth/employee/check-email` -> HTTP `200`)
+  - Activated with one-time code (`POST /api/auth/employee/activate` -> HTTP `200`)
+  - Authenticated login verified (`POST /api/auth/login` -> HTTP `200`)
+- Employee 2: `emp2.staging@warpdrive.invalid`
+  - Approved and activated for cross-user isolation testing.
+
+2. Live End-to-End Chat, Citations & Feedback
+---------------------------------------------
+- Employee 1 sent live RAG question via `POST /api/chat/ask` against Neon `pgvector` +
+  Gemini `gemini-3.5-flash-lite` & `gemini-embedding-001`:
+  - HTTP `200`, `grounded: true`, `provider: "gemini"`, `model_name: "gemini-3.5-flash-lite"`
+  - Latency: `758 ms`; usage metadata: `709` input tokens, `36` output tokens; `3` citations returned
+  - Answer accurately stated synthetic policy (`$55` daily meals, `$190` nightly lodging).
+- Citations endpoint verified (`GET /api/chat/messages/{id}/citations` -> HTTP `200`, preserved even
+  after source PDF & blob deletion).
+- Helpful feedback submitted (`POST /api/chat/messages/{id}/feedback` -> HTTP `201`).
+
+3. RBAC & Employee Data Isolation
+---------------------------------
+- Unauthenticated admin route blocked (`401`); Employee 1 blocked across all 5 admin routes (`403`).
+- Cross-employee isolation verified: Employee 2 received `404` on Employee 1's conversation
+  (`GET /api/chat/conversations/{id}`), deletion (`DELETE /api/chat/conversations/{id}`),
+  and citations (`GET /api/chat/messages/{id}/citations`).
+
+4. Live Admin Overview & Analytics
+----------------------------------
+- `GET /api/admin/overview` (HTTP `200`): reflected `active_employees: 2`, `total_questions: 1`,
+  `helpful_feedback_count: 1`, and complete `audit_logs` trail.
+- `GET /api/admin/analytics` (HTTP `200`): recorded `1` daily question aggregate, `helpful: 1`,
+  and Gemini provider latency/token telemetry (`758.0 ms`, `709` in / `36` out).
+- Neon DB footprint after Part 1 cleanup: `9838592` bytes (`9608 kB`).

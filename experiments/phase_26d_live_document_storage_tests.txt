@@ -1,0 +1,43 @@
+PHASE 26D — LIVE DOCUMENT STORAGE TESTS REPORT
+================================================
+Project: WarpDrive Assistant (C:\TinyLM)
+Date: 2026-12-03
+Status: All Live Neon PostgreSQL BYTEA Storage Tests PASSED
+
+1. Synthetic Document Uploads & Neon BYTEA Verification
+-------------------------------------------------------
+Uploaded three synthetic policy documents via `POST /api/admin/documents/upload` using
+live `DOCUMENT_STORAGE_PROVIDER=neon_db` (`NeonDocumentStorage` + Neon `document_blobs`):
+- PDF (`staging_travel.pdf`, `1025` bytes): HTTP `201`, status `indexed`, `1` chunk;
+  `octet_length(content_bytes) = 1025`, SHA-256 checksum match `true`, linked to `Document.id`,
+  `get_bytes()` round-trip byte-exact `true`.
+- DOCX (`staging_remote.docx`, `36736` bytes): HTTP `201`, status `indexed`, `1` chunk;
+  `octet_length(content_bytes) = 36736`, SHA-256 checksum match `true`, linked to `Document.id`,
+  `get_bytes()` round-trip byte-exact `true`.
+- TXT (`staging_equipment.txt`, `129` bytes): HTTP `201`, status `indexed`, `1` chunk;
+  `octet_length(content_bytes) = 129`, SHA-256 checksum match `true`, linked to `Document.id`,
+  `get_bytes()` round-trip byte-exact `true`.
+
+2. Re-Index, Replacement, Deletion & Citation Retention
+-------------------------------------------------------
+- Re-index DOCX (`POST /api/admin/documents/{docx_id}/reindex`):
+  HTTP `200`, reloaded raw binary from `document_blobs` and re-indexed `1` chunk cleanly.
+- Replacement upload (`replace_existing=true`, identical TXT payload):
+  HTTP `201`, updated metadata and preserved same `Document.id` without duplicate-key error.
+- Grounded Chat Citation + Permanent Delete (`DELETE /api/admin/documents/{pdf_id}`):
+  - Created an employee chat citation snapshot referencing the synthetic travel PDF prior to delete.
+  - Deleted PDF (`HTTP 200`, `deleted: true`).
+  - Verified post-delete state in Neon DB: `document_blobs` exists `false`, `document_chunks` left `0`,
+    `documents.status == "deleted"`.
+  - Verified historical `GET /api/chat/messages/{assistant_message_id}/citations` still returned
+    HTTP `200` with preserved citation snapshot after PDF and blob removal.
+- Remaining blobs after smoke-test cleanup: `0`.
+
+3. 15 MB Boundary & Free-Tier Safe Round-Trip on Live Neon
+----------------------------------------------------------
+- `15 MB + 1 byte` upload via `POST /api/admin/documents/upload`:
+  Rejected cleanly with HTTP `413` (`0` blobs written, `0` Gemini calls used).
+- Exact `15 MB` (`15,728,640` bytes) live `BYTEA` round-trip tested directly via
+  `NeonDocumentStorage.put_bytes -> exists -> get_bytes -> delete_object` (avoiding wasteful
+  Gemini chunk-embedding quota consumption on 15 MB dummy text):
+  Confirmed byte-exact SHA-256 round-trip and clean blob deletion on live Neon PostgreSQL.

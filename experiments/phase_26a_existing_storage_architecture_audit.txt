@@ -1,0 +1,41 @@
+# Phase 26A — Existing Storage Architecture Audit
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+Audit Date: 2026-12-03
+Status: Audit Only (zero code, schema, or configuration modifications performed)
+
+---
+
+## 1. Current Storage Components Inspected
+
+### Storage Abstraction (`backend/storage.py`)
+- `DocumentStorageProvider` (`Protocol`) defines 4 operations decoupled from database or extraction logic:
+  - `put_bytes(storage_key: str, data: bytes, content_type: str | None = None) -> str`
+  - `get_bytes(storage_key: str) -> bytes`
+  - `delete_object(storage_key: str) -> bool`
+  - `exists(storage_key: str) -> bool`
+- Existing adapters:
+  - `LocalDocumentStorage` (`provider_name = "local"`, default dev dir `data/document_store`): enforces path-traversal containment (`Path.resolve()` + `is_relative_to`) and atomic temp-file writes (`os.replace`).
+  - `CloudflareR2Storage` (`provider_name = "cloudflare_r2"`): S3-compatible `boto3` adapter requiring `R2_ENDPOINT_URL`, `R2_BUCKET_NAME`, `R2_ACCESS_KEY_ID`, and `R2_SECRET_ACCESS_KEY`.
+- Upload validation (`validate_upload_file`):
+  - Enforces `MAX_UPLOAD_FILE_BYTES = 15 * 1024 * 1024` (15 MB), `ALLOWED_FILE_TYPES = {"pdf", "docx", "txt"}`, magic-byte/structure signatures (`%PDF-`, DOCX ZIP structure + `<= 50 MB` uncompressed ceiling, valid text encoding without null bytes), display-filename sanitization, SHA-256 checksum computation, and safe immutable `storage_key = f"documents/{document_id}/{checksum[:16]}.{file_type}"`.
+
+---
+
+## 2. Database & Processing Pipeline Separation (`backend/models.py`, `backend/document_routes.py`)
+
+1. **Original Document Bytes**: Stored exclusively outside PostgreSQL via `DocumentStorageProvider` under `doc.storage_key`.
+2. **Metadata (`documents` table)**: Stores `id`, `title`, `original_filename`, `storage_key`, `file_type`, `file_size`, `checksum`, `status` (`uploaded`, `processing`, `indexed`, `failed`, `deleted`), `uploaded_by`, timestamps, and `error_message`, plus active-checksum uniqueness (`uq_documents_active_checksum WHERE status != 'deleted'`).
+3. **Extracted Chunks & Embeddings (`document_chunks` table)**: Stores normalized text (`content`), page/heading `metadata` (`JSONB` on PostgreSQL), `token_count`, and `VECTOR(768)` embeddings indexed by PostgreSQL HNSW (`ix_document_chunks_embedding_hnsw`).
+4. **Pipeline Endpoints (`backend/document_routes.py`)**:
+   - `POST /api/admin/documents/upload`: Reads full `await file.read()` (`<= 15 MB`) into memory, calls `storage.put_bytes(...)`, runs `_run_indexing_pipeline(...)`, persists `documents` + `document_chunks`, and on storage/unexpected failure deletes `new_key`.
+   - `POST /api/admin/documents/{id}/reindex`: Calls `storage.get_bytes(doc.storage_key)` and atomically replaces `document_chunks`.
+   - `DELETE /api/admin/documents/{id}`: Hard-deletes `document_chunks`, sets `documents.status = 'deleted'` (retaining `documents` row for `message_citations` FK traceability), and calls `storage.delete_object(storage_key)`.
+   - **Audit Observation on Downloads**: Currently **no** original-file download endpoint (`GET /api/admin/documents/{id}/download`) exists in `document_routes.py`; original stored bytes are read solely by `reindex_document`.
+
+---
+
+## 3. Connection Pool & Runtime Context (`backend/database.py`, `backend/app.py`)
+
+- `create_db_engine` configures Neon-friendly SQLAlchemy pooling (`pool_pre_ping=True`, `pool_recycle=300`, `pool_size=5`, `max_overflow=5`).
+- `RequestSizeLimitMiddleware` enforces `max_upload_file_bytes + 65_536` (`15 MB + 64 KB`) specifically on `/api/admin/documents/upload` while keeping `16 KB` on JSON routes.

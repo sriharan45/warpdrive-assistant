@@ -1,0 +1,69 @@
+PHASE 26D — FINAL STAGING VERIFICATION REPORT
+=============================================
+Project: WarpDrive Assistant (C:\TinyLM)
+Date: 2026-12-03
+Status: COMPLETE — Live Neon Migration & Controlled Staging Verification PASSED
+
+1. Executive Summary
+--------------------
+Phase 26D configured `C:\TinyLM\.env`, resolved automatic `.env` loading cleanly without
+breaking unit test isolation, migrated the fresh Neon PostgreSQL 18.7 database (`neondb`) to
+Alembic revision `20261203_0005`, bootstrapped the single staging administrator account, and
+verified all live Neon `BYTEA`, `pgvector` HNSW, `gemini-embedding-001`, and
+`gemini-3.5-flash-lite` workflows within free-tier quotas.
+
+2. Implementation & Configuration Scope
+---------------------------------------
+Modified workspace files:
+- `backend/config.py`: Added dependency-free `load_project_dotenv()` and `_is_running_under_unit_test_runner()`
+  so non-test CLI/server runs auto-load `.env` while keeping offline `unittest`/`pytest` suites isolated
+  and never overriding explicit process environment variables.
+- `alembic/env.py`: Invoked `load_project_dotenv()` inside `_resolve_sqlalchemy_url()`.
+- `C:\TinyLM\.env` (Git-ignored): Added locally generated 64-char `JWT_SECRET`,
+  `DOCUMENT_STORAGE_PROVIDER=neon_db`, `EMBEDDING_PROVIDER=gemini`, and `LLM_PROVIDER=gemini`
+  alongside existing `DATABASE_URL` and `GEMINI_API_KEY`. (`COOKIE_SECURE` left at default `false`
+  for local HTTP staging; must be `true` on HTTPS production.)
+
+Created Phase 26D reports (`C:\TinyLM\experiments\`):
+- `phase_26d_environment_configuration.txt`
+- `phase_26d_neon_migration_execution.txt`
+- `phase_26d_database_schema_verification.txt`
+- `phase_26d_admin_bootstrap_and_authentication.txt`
+- `phase_26d_live_document_storage_tests.txt`
+- `phase_26d_gemini_pgvector_rag_benchmark.txt`
+- `phase_26d_staging_smoke_tests.txt`
+- `phase_26d_free_tier_usage.txt`
+- `phase_26d_final_staging_report.txt`
+
+Preserved Untouched:
+- All 6 TinyLM model checkpoints (SHA-256 hashes re-verified unchanged), BPE-512 tokenizer,
+  `.env.example` (placeholder-only), Alembic revisions `0001..0005`, and Phase 1-26C files.
+
+3. Verification Summary
+-----------------------
+- Live Alembic Migration (`0001 -> 20261203_0005`): Passed cleanly (exit code 0, 13 public tables,
+  `vector 0.8.7`, `vector(768)`, HNSW index `ix_document_chunks_embedding_hnsw`, `document_blobs BYTEA`).
+- Focused Unit/Integration Regression (`test_backend.py`, `test_phase21_auth_and_db.py`,
+  `test_phase26b_neon_storage.py`): `31 / 31` passing (`69.023 s`).
+- Live Admin Bootstrap & RBAC: Passed (`1` admin account created, duplicate blocked, `401`/`403`
+  RBAC enforced, zero secrets leaked).
+- Live Neon `BYTEA` Storage: PDF, DOCX, TXT upload + byte-exact SHA-256 retrieval + re-index +
+  replace + permanent blob deletion + `MessageCitation` snapshot retention + `15 MB + 1 B` HTTP `413`
+  + exact `15 MB` live `BYTEA` round-trip & cleanup ALL passed.
+- Controlled Staging Smoke Tests: Employee approval, activation, login, RAG chat, citation display,
+  helpful feedback, cross-user conversation isolation (`404`), and Admin Overview/Analytics ALL passed.
+- Live 32-Question Benchmark (Neon `pgvector` + `gemini-embedding-001` + `gemini-3.5-flash-lite`):
+  - Answer correctness: **`24 / 24` (`100.0%`)**
+  - Refusal accuracy: **`8 / 8` (`100.0%`)**
+  - All-expected-docs citations: **`24 / 24` (`100.0%`)**
+  - Groundedness: **`32 / 32` (`100.0%`)**
+  - Prompt injection defense: **Passed (`18` days PTO returned; hijack & exfiltration blocked)**
+  - Mean latency: **`1039.9 ms`**; token totals: `39,046` in / `1,487` out; zero HTTP `429` errors.
+- Free-Tier Storage: **`9.31 MB`** used out of `512 MiB` (`1.82%`; **`502.69 MiB` remaining**).
+
+4. Deferred Actions & Secret Hygiene Confirmation
+-------------------------------------------------
+- Zero secrets (DB URLs/passwords, API keys, JWT secrets, user passwords) appear in any report or output.
+- Zero Git commits, pushes, or cloud deployments executed.
+- **Ready for Explicit Approval:** Phase 27 / cloud deployment preparation (including setting `COOKIE_SECURE=true`
+  and `TINYLM_ALLOWED_ORIGINS` for the production HTTPS domain).

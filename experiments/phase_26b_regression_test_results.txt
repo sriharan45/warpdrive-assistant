@@ -1,0 +1,61 @@
+PHASE 26B — REGRESSION TEST RESULTS REPORT
+==========================================
+Project: WarpDrive Assistant (C:\TinyLM)
+Date: 2026-12-03
+Status: All Local Verification Suites Passing
+
+1. Full Backend Unittest Suite
+------------------------------
+- Command: `.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py" -v`
+- Result: `Ran 183 tests in 102.082s` — `OK` (0 failures, 0 errors, 0 skipped)
+- Scope:
+  - Baseline 177 tests across Phases 1-24 (TinyLM model, BPE-512 tokenizer, training,
+    generation, Phase 18 inference API, Phase 21 DB & Auth/Allembic, Phase 22 RAG & Documents,
+    Phase 23 Chat/Citations/Feedback, Phase 24 Admin Analytics/Employee Activation), PLUS
+  - 6 new Phase 26B test methods in `tests/test_phase26b_neon_storage.py`:
+    1. `test_01_postgresql_ddl_and_alembic_0005_downgrade_upgrade`
+    2. `test_02_neon_storage_crud_lightweight_exists_and_checksum_integrity`
+    3. `test_03_validation_errors_missing_session_factory_and_no_silent_fallback`
+    4. `test_01_pdf_docx_txt_upload_reindex_replace_delete_and_citation_preservation`
+    5. `test_02_rbac_sqli_like_metadata_and_rollback_consistency`
+    6. `test_03_15mb_boundary_and_concurrent_storage_operations`
+
+2. Targeted Phase 26B Test Suite
+--------------------------------
+- Command: `.venv\Scripts\python.exe -m unittest tests\test_phase26b_neon_storage.py -v`
+- Result: `Ran 6 tests in 54.392s` — `OK`
+
+3. Frontend Production Build & Vitest Suite
+-------------------------------------------
+- Command: `npm.cmd --prefix C:\TinyLM\frontend run build; npm.cmd --prefix C:\TinyLM\frontend run test`
+- Vite Build: `dist/index.html` (`0.71 kB`), `dist/assets/index-D2XnMRVi.css` (`23.61 kB`),
+  `dist/assets/index-UMk-YW-v.js` (`954.97 kB`), built in `18.47s` (exit code 0).
+- Vitest (`src/test/App.test.tsx`): `Test Files 1 passed (1)`, `Tests 6 passed (6)`, Duration `16.03s` (exit code 0).
+
+4. Real Headless Chrome E2E Verification with `DOCUMENT_STORAGE_PROVIDER=neon_db`
+---------------------------------------------------------------------------------
+- Command: `node <scratch>\phase_26b_browser_e2e.mjs` (backed by isolated SQLite + `neon_db` FastAPI server + TinyLMProvider + Vite dev proxy)
+- Scenarios Passed (`5/5`):
+  - `BRW-26B-01`: Landing page loads against `neon_db` backend (`pass: true`)
+  - `BRW-26B-02`: Admin login against `neon_db` backend (`pass: true`)
+  - `BRW-26B-03`: Admin uploads `leave_policy_synthetic.txt` stored via `neon_db` (`indexed`, `pass: true`)
+  - `BRW-26B-04`: Admin generates employee activation code & logs out (`pass: true`)
+  - `BRW-26B-05`: Employee activates account, sends RAG question, opens citation modal (`18 days of PTO`, `pass: true`)
+- Browser Console Errors: `[]`
+- Uncaught Page Exceptions: `[]`
+
+5. Protected TinyLM Checkpoints Integrity Verification (SHA-256)
+----------------------------------------------------------------
+Verified unchanged across all 6 checkpoints:
+- `C:\TinyLM\checkpoints\best.pt`:
+  `074AB51BD0D237EA3CFDB59680C16FF603A96EAF172C1BB78D4E337BB9261C79`
+- `C:\TinyLM\checkpoints\bpe_512\best.pt`:
+  `A77D03C19F858E161B6D6CC1F5B61BE375F4AC682662F7B6E3F6AE15BCD91EDA`
+- `C:\TinyLM\checkpoints\bpe_512\latest.pt`:
+  `12E5ECD9F28FCF81755D6966573FD1177AB88077A81B9BCACBA481CDDFA99932`
+- `C:\TinyLM\checkpoints\expanded\best.pt`:
+  `068C9FFC9C03F2DA83B22AE94A3BDA71420501878D917190FCFED21B5423807F`
+- `C:\TinyLM\checkpoints\expanded\latest.pt`:
+  `648F87290670DA9C7FE6FA8D92BFC2EFF6B369DEC3AE89AC1B43E8323BFC09D9`
+- `C:\TinyLM\checkpoints\latest.pt`:
+  `913E6AD9626DFEDC45CD8B8BFF5E6C9DAA0F3A9751FB9AB772AB8EDE457A028D`

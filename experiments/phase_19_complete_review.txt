@@ -1,0 +1,75 @@
+# WarpDrive Assistant — Phase 19: Complete Architecture & Planning Review
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+Mode: Planning Summary Only (awaiting user approval before Phase 20)
+
+---
+
+## 1. Index of Phase 19 Planning Deliverables (`experiments/`)
+
+1. `experiments/phase_19_system_architecture.txt` — Production system architecture, component responsibilities, and full ASCII data-flow diagram.
+2. `experiments/phase_19_database_design.txt` — Neon PostgreSQL + `pgvector` schema (9 core tables + refresh/reset tokens), constraints, HNSW/B-tree indexes, cascade deletion, employee isolation, and backups.
+3. `experiments/phase_19_ui_ux_specification.txt` — Public landing page, Employee Portal, Admin Portal (all 9 navigation sections), Midnight Navy / Light theme tokens, responsive UX, and library recommendations.
+4. `experiments/phase_19_cloud_deployment_and_cost.txt` — Provider audit (Vercel commercial restriction, Render RAM/sleep limits, Neon, Cloudflare R2), 512 MB RAM feasibility audit, 3 USD/INR cost scenarios, and deployment/operations runbook.
+5. `experiments/phase_19_model_rag_evaluation_plan.txt` — Document ingestion pipeline, retrieval & no-context guardrails, controlled RAG evaluation dataset/rubric, and comparison of TinyLM vs. local SLM vs. External LLM API.
+6. `experiments/phase_19_security_and_api_specification.txt` — Invitation-only Argon2id/JWT auth, secure admin bootstrap, complete API route contract, and 11 security threat mitigations + test cases.
+7. `experiments/phase_19_implementation_roadmap.txt` — Sequenced Phases 20–26 with gates and exit criteria.
+8. `experiments/phase_19_complete_review.txt` — This executive summary.
+
+---
+
+## 2. Verified Current Baseline vs. Target System
+
+- **Already Built & Verified (Phases 1–18)**:
+  - `checkpoints/bpe_512/best.pt` (`940,800` params, `vocab_size=512`, `context_length=128`, `step=3000`).
+  - Reusable CPU inference engine `generation/engine.py` (`TinyLMInference`) & decoupled `generation/loader.py`.
+  - FastAPI backend in `backend/` (`GET /health`, `GET /api/model/status`, `POST /api/generate`, chunked + declared 16 KB body cap, bounded `max_concurrent_requests=4`, CORS allow-list, lifespan load/unload).
+  - Full regression suite: `141 / 141` tests passing.
+- **Verified Environment Constraints**:
+  - Local laptop CPU speed (`~157–230 tok/s`, `215–226 MB` RSS) does not equal Render Free (`<1` shared vCPU, 15-min spin-down, `30–60s` wake delay, ephemeral disk).
+
+---
+
+## 3. Key Architectural Decisions & Findings
+
+1. **Hosting Compliance Adjustment (Vercel vs. Cloudflare Pages / Render Static)**:
+   - **Important Finding**: Vercel's free Hobby plan explicitly **prohibits commercial and business use**. Using Vercel legitimately for WarpDrive Assistant requires **Vercel Pro (`$20/seat/mo`, `~₹1,856/mo`)**.
+   - **Recommended Compliant Free Alternative**: Host the Vite React SPA on **Cloudflare Pages Free (`$0/mo`)** (permits commercial use, unlimited static bandwidth) or **Render Static Site Free (`$0/mo`)**, keeping Vercel Pro only if specifically preferred.
+2. **Vector Store Choice (Neon `pgvector`)**:
+   - Use **Neon `pgvector` (`HNSW` cosine index)** inside PostgreSQL rather than adding a separate vector DB vendor. Keeps document deletion, ACL checks, and chunk retrieval transactional inside one free/low-cost database (`1 GB` free tier).
+3. **Object Storage (Cloudflare R2)**:
+   - Essential because Render container disks are ephemeral. Cloudflare R2 provides `10 GB` storage and **$0 egress permanently** on its free tier.
+4. **Model & Memory Feasibility Warning**:
+   - **TinyLM Realism**: `TinyLM` (`940,800` params, `128`-token context, TinyStories pretraining) will almost certainly fail RAG policy grounding without replacement or instruction-capable inference, because 128 tokens cannot fit instructions + retrieved chunks + answers.
+   - **512 MB RAM Ceiling on Render Free/Starter (`$0–$7/mo`)**: PyTorch CPU + TinyLM already consumes `~215–226 MB` RSS before FastAPI/DB/PDF libraries (`~280–340 MB` total); adding an in-process embedding transformer (`sentence-transformers`) will likely OOM at 512 MB. Using an external embedding/LLM API keeps backend RSS `< 180 MB` (thriving on `$0–$7/mo` Render), whereas self-hosting larger local models/embeddings requires **Render Standard (`2 GB RAM`, `$25/mo`)**.
+5. **Estimated Monthly Cost Summary (`₹92.80 / USD`)**:
+   - **Scenario A (Max Free-Tier, Compliant)**: `$0 – $2 / mo` (`₹0 – ₹186 / mo`) — Cloudflare Pages Free + Render Free (sleeps 15m) + Neon Free + R2 Free + API free tier / TinyLM.
+   - **Scenario B (Recommended Practical Team Setup)**: `$9 – $29 / mo` (`₹835 – ₹2,690 / mo`) — Cloudflare Pages Free + Render Starter Always-On (`$7/mo`) + Neon Launch (`~$5–$12/mo` w/ automated backups) + R2 Free + pay-as-you-go LLM API (`~$2–$10/mo`). *(+$20/mo if choosing Vercel Pro).*
+   - **Scenario C (Self-Hosted 2 GB Always-On)**: `$45 – $72 / mo` (`₹4,175 – ₹6,680 / mo`) with Render Standard (`$25/mo`) + Neon Launch + Cloudflare Pages (`+$20/mo` for Vercel Pro).
+
+---
+
+## 4. Major Risks Summary
+
+1. **RAG Answer Quality Risk**: Relying blindly on TinyStories TinyLM for HR/company policy questions risks hallucinations and ignored instructions -> Mitigated by **Phase 20 controlled benchmark gate** and `ModelProvider` abstraction.
+2. **Render 512 MB OOM Risk**: Loading PyTorch + local embedding weights + PDF parsing in one 512 MB container -> Mitigated by memory profiling in Phase 20, single Uvicorn worker, streaming PDF extraction, or lightweight API inference.
+3. **Neon Free-Tier Backup Gap**: Neon Free lacks automated scheduled backups (only 6h PITR + 1 manual snapshot) -> Mitigated by automated encrypted `pg_dump` to Cloudflare R2 on Free tier or upgrading to Neon Launch (`$0.09/GB-mo` snapshots).
+4. **Company Data Privacy**: Confidential policies sent to third-party LLM APIs if External API is chosen -> Mitigated by paid/zero-data-retention API tier OR Scenario C self-hosted open-weight model if strict no-external-API compliance applies.
+5. **Prompt Injection Inside Docs**: Malicious text in uploaded PDFs attempting to override instructions -> Mitigated by untrusted-excerpt XML delimiters, strict grounding prompt, similarity cutoffs, and automated injection test cases.
+
+---
+
+## 5. Unresolved Product Decisions Needed Before Implementation
+
+Please confirm before starting **Phase 20**:
+1. **Frontend Hosting Choice**: Confirm **Cloudflare Pages Free** (commercial-compliant `$0/mo`) vs. **Vercel Pro** (`$20/seat/mo`, since Vercel Hobby prohibits commercial/company use).
+2. **Data Privacy Policy for External LLM APIs**: If Phase 20 confirms 940K TinyLM cannot reliably answer company policy questions from RAG context, may WarpDrive Assistant use a **zero-retention commercial LLM API** (`$9–$29/mo` Scenario B), or is **strict zero-external-API self-hosting** required (Scenario C, `$45+/mo`)?
+3. **Availability vs. Budget Tier**: Confirm starting with **Scenario A** (free, 30–60s cold starts after 15m idle) vs. **Scenario B** (`$7/mo` Render Starter always-on backend + Neon Launch backups).
+4. **Initial Admin Account Email Strategy & Email Delivery (SMTP)**: Confirm whether Phase 21–24 invitations should use **copyable one-time invite links generated in Admin UI** initially (zero email service cost) or integrate transactional email (e.g., Resend/Postmark/SMTP) for automated invite & password-reset emails.
+5. **Document Retention & Max File Size**: Confirm default max upload size (`15 MB` recommended) and whether "Clear Conversation" in Employee Portal performs **hard delete** or **soft delete** (`deleted_at`) for admin audit history.
+
+---
+
+## 6. Recommended Implementation Order
+
+**Phase 20** (RAG & Model Benchmark Gate) -> **Phase 21** (Neon PostgreSQL + Auth/Invitations/RBAC) -> **Phase 22** (Cloudflare R2 + Document Ingestion + pgvector Retrieval) -> **Phase 23** (RAG Chat + Feedback + Admin Analytics API) -> **Phase 24** (React UI/UX Implementation) -> **Phase 25** (Security Audit & E2E Testing) -> **Phase 26** (Cloud Deployment & Backups).

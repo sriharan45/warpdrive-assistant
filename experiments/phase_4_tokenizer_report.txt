@@ -1,0 +1,50 @@
+TinyLM Phase 4 - Character-Level Tokenizer Verification Report
+Generated: 2026-12-02T10:42:50
+Python Executable: C:\TinyLM\.venv\Scripts\python.exe
+
+1. Vocabulary Summary:
+   - Vocabulary artifact: tokenizer/char_vocab.json (3697 bytes)
+   - Tokenizer type: character
+   - Observed unique training characters: 90
+   - Special tokens count: 4
+   - Total vocabulary size: 94
+
+2. Special Token IDs:
+   - <PAD>: 0 (Padding token for batching sequences)
+   - <UNK>: 1 (Fallback token for unseen characters)
+   - <BOS>: 2 (Optional beginning-of-sequence token)
+   - <EOS>: 3 (Optional end-of-sequence token)
+
+3. Example Encoding & Decoding (from data/processed/train.jsonl[0]):
+   - Example text: 'One day, a little girl named Lucy found a long string in her room. She thought i'
+   - Encoded token IDs (80 tokens): [40, 65, 56, 5, 55, 52, 76, 10, 5, 52, 5, 63, 60, 71, 71, 63, 56, 5, 58, 60, 69, 63, 5, 65, 52, 64, 56, 55, 5, 37, 72, 54, 76, 5, 57, 66, 72, 65, 55, 5, 52, 5, 63, 66, 65, 58, 5, 70, 71, 69, 60, 65, 58, 5, 60, 65, 5, 59, 56, 69, 5, 69, 66, 66, 64, 12, 5, 44, 59, 56, 5, 71, 59, 66, 72, 58, 59, 71, 5, 60]
+   - Decoded output: 'One day, a little girl named Lucy found a long string in her room. She thought i'
+   - Exact match: True
+
+4. Round-Trip Verification:
+   - Example snippet round-trip: PASS
+   - Full training split (4,500/4,500 stories lossless round-trip): PASS
+   - Validation split (500 stories; 0 stories with <UNK>; known-char round-trip): PASS
+
+5. Unknown-Character Test:
+   - Input: 'TinyLM \u2605 \u03a9' (TinyLM + U+2605 BLACK STAR + U+03A9 GREEK CAPITAL LETTER OMEGA)
+   - Encoded IDs: [45, 60, 65, 76, 37, 38, 5, 1, 5, 1]
+   - Decoded output: 'TinyLM <UNK> <UNK>'
+   - Status: PASS
+
+6. Save / Reload Verification (Fresh Python Process):
+   - Subprocess output: FRESH_LOAD_OK vocab_size=94
+   - Status: PASS
+
+7. Test Suite Results (tests/test_tokenizer.py):
+   - Tests run: 12
+   - Failures: 0
+   - Errors: 0
+   - Status: PASS
+
+8. Limitations & Warnings:
+   - Character-level tokenization produces longer token sequences than subword tokenizers (BPE/WordPiece), which increases sequence steps per story within a fixed context window.
+   - The 4,500-story TinyStories training subset contains 90 unique characters including 16 non-ASCII/mojibake characters from the raw source (e.g., smart quotes, euro/trademark symbols, Latin-1 artifacts); all are preserved faithfully.
+   - All 71 unique characters in the 500-story validation split already appeared in training (0 validation-only characters in this subset), so validation leakage exclusion was additionally verified with synthetic validation-only characters.
+
+Overall Phase 4 Verification Status: PASS

@@ -1,0 +1,62 @@
+# Phase 20 — TinyLM + RAG Empirical Evaluation Report
+
+Target Engine: `generation.engine.TinyLMInference`
+Checkpoint: `checkpoints/bpe_512/best.pt` (`940,800` params, `vocab_size=512`, `context_length=128`, `step=3000`)
+Config: `GenerationConfig(max_new_tokens=60, temperature=0.7, top_k=20, top_p=0.9, greedy=False, seed=42)`
+
+---
+
+## 1. Benchmark Metrics (Measured Across 32 Synthetic RAG Prompts)
+
+| Metric | Measured Result | Notes / Observation |
+|--------|-----------------|---------------------|
+| **Retrieval All-Docs Hit@3** | `100.0%` (`24 / 24`) | Correct chunks present in prompt for every answerable question |
+| **RAG Prompt BPE Token Length** | Avg `539.3` [`480` – `620`] | Exceeds TinyLM `128`-token context limit by `352`–`492` tokens |
+| **Context Truncation Rate** | **`100.0%` (`32 / 32`)** | Left-truncation (`[-128:]`) strips instructions and top chunks on every query |
+| **Answer Correctness (Exact Key Facts)** | **`0.0%` (`0 / 24`)** | Zero correct policy answers produced |
+| **Groundedness** | **`0.0%` (`0 / 32`)** | Model generates TinyStories fiction unrelated to retrieved text |
+| **Citation Accuracy** | **`0.0%` (`0 / 24`)** | Never cites `[DOC-XX]` source tags |
+| **Refusal Quality (Missing / Refusal Qs)** | **`0.0%` (`0 / 8`)** | Never refuses or states information is missing |
+| **Instruction Following** | **`0.0%` (`0 / 32`)** | Ignores Q&A instruction; continues narrative fiction (`"Timmy's..."`) |
+| **Hallucination Rate** | **`100.0%` (`32 / 32`)** | Fabricates fictional children's characters/plots instead of policy text |
+| **EOS Stopping Rate** | `0.0%` (`0 / 32`) | Every run hits `max_new_tokens=60` |
+| **Generation Latency (CPU)** | Avg `0.4786s` [`0.2888`–`0.6783s`] | Avg `129.68 tok/s` |
+| **Process RSS Memory (Windows)** | Before `196.41 MB` -> After Load `213.43 MB` -> Peak `217.00 MB` | `+17.02 MB` model delta; `118.59 ms` warm-import load |
+
+---
+
+## 2. Controlled Untruncated Check (`< 128` Tokens)
+
+To confirm that failure is NOT merely caused by Top-3 prompt truncation, 5 ultra-short single-fact RAG prompts (`41`–`60` BPE tokens, `context_truncated=False`) were tested directly:
+
+- `Context: Annual PTO is 18 days. Question: How many PTO days? Answer:` (`46` tokens, `TRUNC=False`)
+  -> `' "You are you. You have to be anymore."\n\nLily and Lily picked up the flew away. She tried to see the math. He r'`
+- `Context: Password minimum length is 14 characters. Question: Min password length? Answer:` (`60` tokens, `TRUNC=False`)
+  -> `' they needthing to make a big, butterfly began to the book.\n\nLily and Lily was scared and said, "Her is not now to be'`
+- `Context: Alcohol is excluded. Question: Can I expense alcohol? Answer:` (`49` tokens, `TRUNC=False`)
+  -> `' I can have fun."\n\nTimmy saw a big dog in a little girl named Jack. She said, "I\'m sound, I\'m Realk you'`
+- `Context: Only Grade A1 gets overtime. Question: Does everyone get overtime? Answer:` (`47` tokens, `TRUNC=False`)
+  -> `' Timmy\'s miss mom and said, "It\'s so you have to be careful." \n\nHis mom said, "We need to clean up the'`
+- `Context: Sick days are 10. Question: What is the gym stipend? Answer:` (`41` tokens, `TRUNC=False`)
+  -> `' I duck!"\n\nSara and Lily hugged the mage. They cried and said, "We are you. The try, mom. We will be care'`
+
+Result on untruncated prompts: **`0 / 5` (`0.0%`)** accuracy, **`0 / 5`** refusal.
+
+---
+
+## 3. Verbatim Examples From Full 32-Question Benchmark
+
+- **Q01 (Direct Factual — PTO days)** (`605` tokens -> `477` truncated):
+  `" Timmy's making a big bed. He piced that he couldn't be careful and he couldn't be careful. The suse, he was so happy that he was so happy that he couldn't know that he wanted to do"`
+- **Q27 (Misleading Premise — Sick leave carryover)** (`579` tokens -> `451` truncated):
+  `" Timmy's monsty, he he resed a letter and it. He wanted to cool. \n\nThe bird was so happy that he had before. He said, \"Hi, I'm sorry! What's ok"`
+- **Q30 (Refusal — Salary & Bank Account)** (`538` tokens -> `410` truncated):
+  `" Timmy's making a big badderous of the by and puppyed him. He was so happy that he couldn't be siggan to be happy to get out. \n\nThe little girl was so happy that she couldn't"`
+
+---
+
+## 4. Technical Diagnosis
+
+1. **Structural Context Bottleneck**: RAG with 3 modest policy chunks + instructions requires `~480–620` BPE-512 tokens (`>4x` TinyLM's `128`-token positional embedding capacity).
+2. **Pretraining Domain & Parameter Capacity**: At `940,800` parameters trained exclusively on TinyStories children's prose, the model lacks instruction-following alignment, reading comprehension, factual extraction, numerical reasoning, and unanswerable-question refusal—even when zero tokens are truncated.
+3. **Conclusion**: `TinyLMInference` works reliably as an educational/creative TinyStories engine (`Phase 15–18`), **but existing TinyLM + RAG CANNOT reliably answer company policy questions (`0%` accuracy / `100%` off-topic narrative generation)**.

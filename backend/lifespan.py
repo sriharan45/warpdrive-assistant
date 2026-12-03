@@ -1,0 +1,221 @@
+"""FastAPI lifespan management and bounded concurrency guard for TinyLM (Phase 18)."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+import logging
+import threading
+from typing import Any
+
+from fastapi import FastAPI
+
+from backend.config import BackendSettings, load_backend_settings
+from backend.database import check_db_health, create_db_engine, create_session_factory
+from backend.email_service import DevelopmentInvitationDelivery
+from backend.embeddings import create_embedding_provider
+from backend.llm_provider import create_llm_provider
+from backend.security import LoginRateLimiter, SlidingWindowRateLimiter
+from backend.storage import CloudflareR2Storage, LocalDocumentStorage, NeonDocumentStorage
+
+
+logger = logging.getLogger("tinylm.backend")
+
+
+class RequestCapacityGuard:
+    """Bounded active-plus-queued request gate preventing unbounded CPU queue buildup."""
+
+    def __init__(self, max_in_flight: int) -> None:
+        if not isinstance(max_in_flight, int) or isinstance(max_in_flight, bool) or max_in_flight < 1:
+            raise ValueError(f"'max_in_flight' must be >= 1, got {max_in_flight!r}.")
+        self.max_in_flight = max_in_flight
+        self._lock = threading.Lock()
+        self._in_flight = 0
+
+    @property
+    def in_flight(self) -> int:
+        with self._lock:
+            return self._in_flight
+
+    def try_acquire(self) -> bool:
+        with self._lock:
+            if self._in_flight >= self.max_in_flight:
+                return False
+            self._in_flight += 1
+            return True
+
+    def release(self) -> None:
+        with self._lock:
+            if self._in_flight > 0:
+                self._in_flight -= 1
+
+
+def default_engine_factory(settings: BackendSettings) -> Any:
+    """Lazily import and create CPU TinyLMInference engine only when legacy mode is active."""
+    from generation.engine import TinyLMInference
+
+    return TinyLMInference(
+        checkpoint_path=settings.checkpoint_path,
+        vocab_path=settings.vocab_path,
+        merges_path=settings.merges_path,
+        tokenizer_type=settings.tokenizer_type,
+        device=settings.device,
+        max_allowed_tokens=settings.max_allowed_tokens,
+    )
+
+
+def create_lifespan(
+    settings: BackendSettings | None = None,
+    engine_factory: Callable[[BackendSettings], Any] | None = None,
+):
+    """Build FastAPI lifespan context manager loading/unloading TinyLMInference once."""
+    resolved_settings = settings or load_backend_settings()
+    factory = engine_factory or default_engine_factory
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        app.state.settings = resolved_settings
+        app.state.capacity_guard = RequestCapacityGuard(resolved_settings.max_concurrent_requests)
+        app.state.engine = None
+        app.state.tinylm_disabled = False
+        app.state.load_error = None
+        app.state.db_engine = None
+        app.state.db_session_factory = None
+        app.state.db_error = None
+        app.state.login_rate_limiter = LoginRateLimiter(
+            max_attempts=resolved_settings.login_max_attempts,
+            window_seconds=resolved_settings.login_window_seconds,
+        )
+        app.state.chat_rate_limiter = SlidingWindowRateLimiter(
+            max_requests=resolved_settings.chat_rate_limit_max_requests,
+            window_seconds=resolved_settings.chat_rate_limit_window_seconds,
+        )
+        app.state.employee_check_rate_limiter = SlidingWindowRateLimiter(
+            max_requests=30,
+            window_seconds=60,
+        )
+        app.state.invitation_delivery = DevelopmentInvitationDelivery(
+            expose_url=resolved_settings.expose_dev_invite_url
+        )
+        app.state.document_storage = None
+        app.state.storage_error = None
+        app.state.embedding_provider = None
+        app.state.embedding_error = None
+        app.state.llm_provider = None
+        app.state.llm_error = None
+
+        if resolved_settings.database_url:
+            try:
+                db_engine = create_db_engine(resolved_settings.database_url)
+                if not check_db_health(db_engine):
+                    raise RuntimeError("Database connectivity check failed.")
+                app.state.db_engine = db_engine
+                app.state.db_session_factory = create_session_factory(db_engine)
+            except Exception as exc:
+                logger.exception("Failed to initialize database during startup: %s", type(exc).__name__)
+                app.state.db_error = "Database connection failed."
+                if resolved_settings.fail_fast_on_startup:
+                    raise
+
+        try:
+            if resolved_settings.document_storage_provider == "cloudflare_r2":
+                app.state.document_storage = CloudflareR2Storage(
+                    endpoint_url=resolved_settings.r2_endpoint_url,
+                    bucket_name=resolved_settings.r2_bucket_name,
+                    access_key_id=resolved_settings.r2_access_key_id,
+                    secret_access_key=resolved_settings.r2_secret_access_key,
+                )
+            elif resolved_settings.document_storage_provider == "neon_db":
+                app.state.document_storage = NeonDocumentStorage(
+                    session_factory=app.state.db_session_factory,
+                    max_bytes=resolved_settings.max_upload_file_bytes,
+                )
+            elif resolved_settings.document_storage_provider == "local":
+                app.state.document_storage = LocalDocumentStorage(
+                    base_dir=resolved_settings.local_document_storage_dir
+                )
+            else:
+                raise ValueError(
+                    f"Unsupported document_storage_provider: {resolved_settings.document_storage_provider!r}"
+                )
+        except Exception as exc:
+            logger.exception("Failed to initialize document storage: %s", type(exc).__name__)
+            app.state.storage_error = "Document storage initialization failed."
+            if resolved_settings.fail_fast_on_startup:
+                raise
+
+        try:
+            app.state.embedding_provider = create_embedding_provider(
+                provider_name=resolved_settings.embedding_provider,
+                dimensions=resolved_settings.embedding_dimension,
+                api_key=resolved_settings.gemini_api_key,
+                model_name=resolved_settings.gemini_embedding_model,
+            )
+        except Exception as exc:
+            logger.exception("Failed to initialize embedding provider: %s", type(exc).__name__)
+            app.state.embedding_error = "Embedding provider initialization failed."
+
+        if engine_factory is not None or resolved_settings.is_legacy_tinylm_enabled():
+            engine = factory(resolved_settings)
+            try:
+                engine.load()
+                app.state.engine = engine
+                st = engine.status()
+                logger.info(
+                    "Loaded TinyLM inference engine: tokenizer=%s vocab=%s step=%s params=%s",
+                    st.get("tokenizer_type"),
+                    st.get("vocab_size"),
+                    st.get("checkpoint_step"),
+                    st.get("parameter_count"),
+                )
+            except Exception as exc:
+                logger.exception("Failed to load TinyLM inference model during startup: %s", type(exc).__name__)
+                try:
+                    engine.unload()
+                except Exception:
+                    pass
+                app.state.engine = None
+                app.state.load_error = "Model checkpoint failed to load."
+                if resolved_settings.fail_fast_on_startup:
+                    raise
+        else:
+            app.state.tinylm_disabled = True
+            logger.info(
+                "Skipped TinyLM/PyTorch startup load (Gemini mode active; legacy /api/generate disabled)."
+            )
+
+        try:
+            app.state.llm_provider = create_llm_provider(
+                provider_name=resolved_settings.llm_provider,
+                gemini_api_key=resolved_settings.gemini_api_key,
+                gemini_model=resolved_settings.gemini_model,
+                gemini_timeout_seconds=resolved_settings.gemini_timeout_seconds,
+                tinylm_engine=app.state.engine,
+            )
+        except Exception as exc:
+            logger.warning("LLM provider %r not active at startup: %s", resolved_settings.llm_provider, type(exc).__name__)
+            app.state.llm_provider = None
+            app.state.llm_error = "LLM provider is not configured."
+
+        try:
+            yield
+        finally:
+            active_engine = getattr(app.state, "engine", None)
+            app.state.engine = None
+            if active_engine is not None:
+                try:
+                    active_engine.unload()
+                    logger.info("Unloaded TinyLM inference engine during shutdown.")
+                except Exception as exc:
+                    logger.warning("Error unloading engine during shutdown: %s", type(exc).__name__)
+
+            active_db_engine = getattr(app.state, "db_engine", None)
+            app.state.db_engine = None
+            app.state.db_session_factory = None
+            if active_db_engine is not None:
+                try:
+                    active_db_engine.dispose()
+                except Exception as exc:
+                    logger.warning("Error disposing database engine during shutdown: %s", type(exc).__name__)
+
+    return lifespan

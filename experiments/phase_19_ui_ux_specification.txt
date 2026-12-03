@@ -1,0 +1,141 @@
+# WarpDrive Assistant — Phase 19: UI/UX & Product Design Specification
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+Mode: Specification Only (do NOT create React files or install UI libraries in Phase 19)
+
+---
+
+## 1. Visual Identity & Design System
+
+### Aesthetic Direction
+Modern, high-trust enterprise knowledge assistant — restrained, crisp, and intentional (inspired by Linear, Vercel/Raycast dark polish, and Notion/Perplexity workspace clarity rather than generic colored admin templates).
+
+### Theme Palette
+1. **Dark Theme ("Midnight Navy")**:
+   - App canvas: `#070B14` (deep midnight navy)
+   - Elevated surfaces / sidebar / cards: `#0E1525` & `#131C31`
+   - Subtle borders: `rgba(148, 163, 184, 0.14)` (`1px solid`)
+   - Primary text: `#F8FAFC`, secondary muted text: `#94A3B8`
+   - Primary accent (restrained Indigo/Violet): `#6366F1` (hover `#818CF8`), subtle accent wash `rgba(99, 102, 241, 0.12)`
+   - Semantic status: Success `#10B981`, Warning `#F59E0B`, Error `#EF4444`
+2. **Light Theme ("Porcelain Slate")**:
+   - App canvas: `#F8FAFC`
+   - Cards / chat surface: `#FFFFFF`
+   - Secondary panels / sidebar: `#F1F5F9`
+   - Borders: `#E2E8F0`
+   - Primary text: `#0F172A`, secondary text: `#475569`
+   - Primary accent: `#4F46E5` (hover `#4338CA`)
+3. **Persistence**: Theme preference (`light` / `dark` / `system`) toggled cleanly via header control, persisted in `localStorage` and CSS `class="dark"` on `<html>` with zero flash on load.
+
+### Typography, Spacing & Surface Tokens
+- **UI Font**: `Inter` (clean geometric sans, crisp tabular numerals `font-variant-numeric: tabular-nums` for analytics/latencies).
+- **Monospace**: `JetBrains Mono` (document hashes, citation tags, model status specs).
+- **Spacing & Radius**: `4px` base grid; cards `rounded-xl` (`12px`), inputs/buttons `rounded-lg` (`8px`), subtle shadows (`0 1px 2px rgba(0,0,0,0.06)` light, border-defined depth + faint indigo glow on active focus in dark mode).
+- **Motion**: `150ms–200ms cubic-bezier(0.16, 1, 0.3, 1)` transitions for sidebar collapse/expand, modal open, theme switch, and button hover/focus rings (respecting `prefers-reduced-motion`).
+
+### Recommended Frontend Stack (To Install in Future Frontend Phase Only)
+- **Core**: React 18+ + TypeScript + Vite (`strict` mode).
+- **Styling & Primitives**: Tailwind CSS + **shadcn/ui** (Radix UI accessible primitives with full ownership of markup/keyboard focus traps) + `lucide-react` crisp line icons.
+- **Data & Charts**: `@tanstack/react-router` or `react-router-dom` v6+, `@tanstack/react-query` (cache/retry/optimistic feedback state), `recharts` (minimal clean area/bar charts for Admin analytics), `@tanstack/react-table` (sortable/filterable Question History & Documents tables).
+
+---
+
+## 2. Page-by-Page Product & UX Specification
+
+### 2.1 Public Routes (`/`, `/login`, `/invite/:token`, `/forgot-password`, `/reset-password`)
+
+1. **Public Landing Page (`/`)**:
+   - **Header**: WarpDrive logo mark (geometric chevron/spark + wordmark), Light/Dark theme toggle, concise "Admin Login" and "Employee Login" buttons.
+   - **Hero Section**: Headline (*"Instant, grounded answers from your company's approved knowledge base."*), brief 2-line explanation of WarpDrive Assistant (document-grounded internal Q&A with citation traceability and role-based governance), and two clear entry cards/CTAs:
+     - **Employee Portal Login** (Primary indigo CTA) -> `/login?role=employee`
+     - **Admin Console Login** (Secondary bordered CTA) -> `/login?role=admin`
+   - **Security / Governance Highlights**: 3 restrained feature tiles ("Invitation-Only Access", "Cited Company Sources", "Audit & Feedback Analytics"). Subtle radial navy/indigo ambient gradient in hero background; zero marketing bloat.
+
+2. **Sign-In Page (`/login`)**:
+   - Pre-selects contextual header cue ("Employee Sign In" vs "Administrator Sign In" based on entry link, while backend verifies actual user role strictly regardless of UI tab).
+   - Email + password fields with show/hide toggle, inline validation, rate-limit countdown/error banner, "Forgot password?" link, and explicit notice: *"Access is invitation-only. Contact your administrator for an account."* (Zero self-registration link.)
+
+3. **Invitation Acceptance (`/invite/:token`)**:
+   - Validates token via backend on mount (displays expired/revoked state cleanly if invalid).
+   - Shows invited employee's masked/confirmed email and invites them to set a strong password (real-time password strength checklist: >=10 chars, mixed classes) + confirm password, then auto-redirects to login or authenticates into `/app`.
+
+---
+
+### 2.2 Employee Portal (`/app`, `/app/c/:conversationId`, `/app/settings`)
+
+**Desktop Layout**: Two-column shell (`260px` collapsible left sidebar + main chat workspace); **Mobile Layout (`<768px`)**: slide-over drawer triggered by top bar menu button.
+
+- **Left Sidebar**:
+  - Top: WarpDrive branding + prominent **"+ New Conversation"** button.
+  - Search bar (`Search conversations...`, client/server debounced filter).
+  - Chronological **Conversation History** list grouped cleanly (*Today*, *Yesterday*, *Previous 7 Days*), showing active highlight, hover rename/delete icon, and empty-state prompt.
+  - Bottom footer: User avatar/initials badge, **Profile & Settings** link, **Theme Toggle**, and **Sign Out**.
+
+- **Main Chat Workspace**:
+  - **Top Context Bar**: Conversation title, mobile menu toggle, model status indicator dot (only green when backend `/health` ready), and **"Clear Conversation"** icon button (opens Radix confirmation dialog before deleting).
+  - **Empty / Welcome State (New Chat)**:
+    - Centered WarpDrive emblem, greeting (*"Welcome back, {FirstName}"*), short subtitle (*"Ask questions about approved company policies, onboarding guides, and SOPs."*), and 3–4 clickable starter prompt chips (e.g., *"What is our remote work reimbursement policy?"*, *"How do I request annual leave?"*).
+  - **Message Stream**:
+    - User bubbles right-aligned subtle slate/indigo pill; Assistant responses left-aligned full-width clean editorial card with WarpDrive avatar, formatted Markdown body, and **Source Citations** strip below the answer: clickable pill badges (`[Doc Title · p.4]`) expanding a drawer/popover showing the retrieved chunk excerpt and relevance score.
+    - **Action Toolbar under each Assistant message**:
+      - **Copy Response** button (switches briefly to checkmark `"Copied"`).
+      - **Thumbs Up** / **Thumbs Down** toggle buttons.
+      - Clicking **Thumbs Down** opens a compact inline popover/chips for optional **Feedback Reason** (`Inaccurate`, `Missing information`, `Unclear`, `Outdated`, `Other`) + optional short comment + Submit.
+    - **Loading & Generation States**: Animated pulsing status indicator (*"Searching company documents..."* -> *"Generating answer..."*) with disabled duplicate send, and graceful error/retry card on `429`/`503` without losing the user's typed question.
+  - **Composer Footer**: Auto-growing multiline `<textarea>` (`Enter` sends, `Shift+Enter` inserts newline), character counter approaching `4,000` limit, Send button, and subtle disclaimer: *"Answers are generated from approved WarpDrive documents — verify critical policy details via attached sources."*
+
+- **Employee Profile & Settings (`/app/settings`)**:
+  - Displays Name, Email, Role (`Employee`), Theme preference, and Change Password form (`current_password`, `new_password`).
+
+---
+
+### 2.3 Admin Portal (`/admin/*`)
+
+**Desktop Layout**: Persistent `248px` collapsible left sidebar + scrollable main workspace (`max-w-[1440px]`) + top breadcrumb/theme bar; **Mobile**: responsive drawer sidebar + stacked cards / horizontally scrollable data tables.
+
+#### Sidebar Navigation (Exact 9 Required Sections)
+1. **Overview** (`/admin`)
+2. **Document Management** (`/admin/documents`)
+3. **Add Documents** (`/admin/documents/new`)
+4. **Employee Management** (`/admin/employees`)
+5. **Invitations** (`/admin/invitations`)
+6. **Question History** (`/admin/questions`)
+7. **Feedback Review** (`/admin/feedback`)
+8. **Analytics** (`/admin/analytics`)
+9. **Settings** (`/admin/settings`)
+
+#### View Specifications
+1. **Overview (`/admin`)**:
+   - **4 KPI Stat Cards**: Total Questions, Active Employees, Total Indexed Documents, Negative Feedback Count (with period delta & click-through links).
+   - **2 Charts**: Daily Question Activity (bar/area chart, selectable 7d/30d) and Positive vs. Negative Feedback Ratio chart.
+   - **2 Operational Tables**: Recent Activity feed and Unanswered / Poorly Rated Questions queue with quick "Inspect" action.
+2. **Document Management (`/admin/documents`)**:
+   - Search & status filter (`All`, `Indexed`, `Processing`, `Failed`).
+   - Table columns: Title, Type badge (`PDF`/`DOCX`/`TXT`), Size, Version, Status pill (with hover/expand tooltip showing sanitized `error_message` on `Failed`), Chunk Count, Uploaded By, Updated At.
+   - Row actions: **Re-index**, **Replace File** (modal preserving document identity while bumping version), **Delete** (confirmation modal warning that chunks/vectors are permanently removed).
+3. **Add Documents (`/admin/documents/new`)**:
+   - Drag-and-drop + file-picker upload zone supporting `.pdf`, `.docx`, `.txt` (displaying max file size limit, e.g., 10–25 MB).
+   - Editable Document Title, Access Scope selector (`All Employees` / `Admin Only`), live upload progress bar, duplicate SHA-256 detection prompt ("File already uploaded — replace existing or cancel?"), and live transition from `Pending` -> `Processing` -> `Indexed` (or actionable error display).
+4. **Employee Management (`/admin/employees`)**:
+   - Search & status/role filter.
+   - Columns: Name, Email, Role badge (`Admin`/`Employee`), Account Status (`Active`/`Disabled`), Last Login, Total Questions.
+   - Actions: **Disable / Enable Account** (with confirmation; backend immediately revokes active tokens), **Change Role** (guarded so Admin cannot demote/disable the last active Admin).
+5. **Invitations (`/admin/invitations`)**:
+   - "Invite Employee" form (Full Name, Email, Role selector) + Copy Invite Link modal displayed once upon creation (never stored raw afterward; also allows optional SMTP email send if configured later).
+   - Invitations table showing Status (`Pending`, `Accepted`, `Revoked`, `Expired`), Invited By, Expires At, and **Revoke** / **Resend (re-issue new token)** actions.
+6. **Question History (`/admin/questions`)**:
+   - Filter by Employee, Date Range, Document Citation, and Feedback (`All`, `Thumbs Up`, `Thumbs Down`, `None`).
+   - Table rows: Date/Time, Employee, Question preview, Answer preview, Source Documents pills, Feedback badge. Clicking any row opens a side sheet displaying full Question, full Answer, and exact cited chunk snippets.
+7. **Feedback Review (`/admin/feedback`)**:
+   - Queue focused on Thumbs-Down (with filter toggle for All/Thumbs-Up).
+   - Shows Rating, Reason Category, Employee Comment, Question & Answer context, Source Docs, Review Status (`Open`, `Reviewed`, `Resolved`, `Dismissed`), editable **Admin Notes**, and Save action.
+8. **Analytics (`/admin/analytics`)**:
+   - Expanded metrics: Queries per day, Avg retrieval & generation latency (`ms`), Top Cited Documents leaderboard, Most Active Employees summary, Zero-Context / Missing-Info Question rate, Feedback Satisfaction % trend.
+9. **Settings (`/admin/settings`)**:
+   - Read-only Model & Retrieval Health summary (Model name, Tokenizer, Context length, Vector DB health), configurable workspace defaults (e.g., default answer token cap within system max, citation display toggle), and Admin Change Password / Theme preference.
+
+---
+
+## 3. Accessibility & Keyboard Standards
+- WCAG AA contrast ratio (`>= 4.5:1` body text, `>= 3:1` UI borders/icons) verified in both Midnight Navy and Light themes.
+- Full keyboard navigation (`Tab` order, `Esc` closes modals/drawers, focus-visible outlines, ARIA landmarks/labels on sidebar, chat stream `aria-live="polite"`, and icon-only buttons).

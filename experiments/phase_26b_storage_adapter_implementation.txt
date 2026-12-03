@@ -1,0 +1,57 @@
+PHASE 26B — STORAGE ADAPTER IMPLEMENTATION REPORT
+===============================================
+Project: WarpDrive Assistant (C:\TinyLM)
+Date: 2026-12-03
+Status: Implemented & Verified Locally
+
+1. Overview
+-----------
+Implemented `NeonDocumentStorage` inside `backend/storage.py` (lines 271-397) conforming to
+the existing `DocumentStorageProvider` protocol while preserving `LocalDocumentStorage` and
+`CloudflareR2Storage` without removing either option.
+
+2. Configuration & Provider Selection (`backend/config.py`, `.env.example`, `backend/lifespan.py`)
+------------------------------------------------------------------------------------------------
+- `BackendSettings.document_storage_provider` (`DOCUMENT_STORAGE_PROVIDER`) now permits:
+  `{"local", "cloudflare_r2", "neon_db"}`.
+- `.env.example` documents `# --- Phase 22 / 26B: Document Storage & Embeddings (local / neon_db / cloudflare_r2) ---`
+  with safe local default `DOCUMENT_STORAGE_PROVIDER=local` and no credentials.
+- Startup ordering in `backend/lifespan.py`:
+  - Database initialization (`app.state.db_engine`, `app.state.db_session_factory`) runs BEFORE
+    storage provider instantiation.
+  - When `document_storage_provider == "neon_db"`, `NeonDocumentStorage` receives
+    `app.state.db_session_factory` and `max_bytes=resolved_settings.max_upload_file_bytes`.
+  - If `db_session_factory` is `None`, `NeonDocumentStorage.__init__` raises `StorageConfigError`.
+    `lifespan` records `app.state.storage_error = "Document storage initialization failed."`,
+    leaves `app.state.document_storage = None`, and re-raises when `fail_fast_on_startup=True`.
+    There is NO silent fallback to `LocalDocumentStorage` or `CloudflareR2Storage`.
+
+3. `NeonDocumentStorage` Methods & Safeguards
+---------------------------------------------
+- `provider_name = "neon_db"`
+- `__init__(session_factory, *, max_bytes=MAX_UPLOAD_FILE_BYTES, max_concurrent_transfers=2)`:
+  Rejects missing `session_factory` (`StorageConfigError`) and invalid concurrency limits.
+  Uses `threading.BoundedSemaphore(max_concurrent_transfers)` to bound concurrent large binary
+  writes/reads over the shared SQLAlchemy connection pool (`pool_size=5, max_overflow=5`).
+- `put_bytes(storage_key, data, content_type=None) -> str`:
+  - Validates safe `storage_key` via `validate_storage_key` (rejects `..`, leading `/`, `\`, `:`).
+  - Rejects non-bytes, 0-byte payloads (`InvalidUploadError`), and payloads `> max_bytes`
+    (`UploadTooLargeError`).
+  - Computes SHA-256 hex digest and inserts a `DocumentBlob` row in an isolated session.
+  - Translates duplicate `storage_key` `IntegrityError` and other `SQLAlchemyError` failures into
+    `StorageError` with rollback.
+- `get_bytes(storage_key) -> bytes`:
+  - Selects `(DocumentBlob.content_bytes, DocumentBlob.checksum_sha256)` bounded by semaphore.
+  - Raises `FileNotFoundError` if key is absent.
+  - Verifies SHA-256 integrity with `hmac.compare_digest`; raises `StorageError` if stored
+    bytes do not match `checksum_sha256`.
+- `delete_object(storage_key, *, session=None) -> bool`:
+  - Removes `DocumentBlob` by key.
+  - Supports an optional caller `session` so `DELETE /api/admin/documents/{id}` removes the
+    binary blob inside the same ACID database transaction as `DocumentChunk` deletion,
+    `Document.status='deleted'` update, and `AuditLog` insert.
+- `exists(storage_key) -> bool`:
+  - Executes `SELECT 1 FROM document_blobs WHERE storage_key = :key` without reading or
+    transferring `content_bytes`. Verified via SQLAlchemy `before_cursor_execute` inspection.
+- `link_document(storage_key, document_id) -> None`:
+  - Updates `DocumentBlob.document_id = document_id` after `Document` row commits.

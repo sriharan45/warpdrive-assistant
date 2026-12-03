@@ -1,0 +1,30 @@
+# Phase 23 — Existing System Audit Report
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+Phase Scope: Pre-implementation audit of existing model, inference engine, auth, RBAC, storage, retrieval, and database schema before integrating RAG chat and LLM answer generation.
+
+---
+
+## 1. Existing Modules Audited & Reused
+
+1. **TinyLM Legacy Core (Preserved Unmodified)**:
+   - `checkpoints/`: All 6 `.pt` checkpoints verified unchanged via SHA-256 (`checkpoints/bpe_512/best.pt`: `A77D03C19F858E161B6D6CC1F5B61BE375F4AC682662F7B6E3F6AE15BCD91EDA`).
+   - `generation/engine.py`: `TinyLMInference` & `GenerationConfig` wrapped via `TinyLMProvider` inside `backend/llm_provider.py` without modifying inference weights or model code.
+2. **Phase 18 FastAPI Core & Settings**:
+   - `backend/config.py`: Extended cleanly with validated Phase 23 settings (`llm_provider`, `gemini_model`, `gemini_timeout_seconds`, `max_output_tokens`, `rag_top_k`, `rag_min_similarity`, `rag_max_context_chars`, `chat_max_question_chars`, `chat_rate_limit_max_requests`, `chat_rate_limit_window_seconds`).
+   - `backend/app.py` & `backend/lifespan.py`: Extended to wire `llm_provider` (post TinyLM engine load), `chat_rate_limiter`, `"PATCH"` CORS method, `401`/`403`/`409`/`504` error code mappings, `chat_router`, and `admin_chat_router`.
+3. **Phase 21 Auth, RBAC, & Security**:
+   - `backend/auth_dependencies.py`: Reused `get_current_user` across `/api/chat/*` and `require_admin` across `/api/admin/*`.
+   - `backend/security.py`: Reused `sanitize_audit_metadata` & `ensure_utc`, and added `SlidingWindowRateLimiter` for per-employee chat request throttling.
+   - `backend/database.py`: Reused SQLAlchemy 2.x PostgreSQL (`psycopg`) + SQLite FK test engine & session dependencies without duplication.
+4. **Phase 22 Ingestion, Embeddings, Retrieval & Context Builder**:
+   - `backend/retrieval.py` (`VectorRetriever`) & `backend/rag_context.py` (`build_rag_context`, `CitationItem`): Reused directly by `backend/rag_answer.py` without duplicating vector math, XML injection escaping, or chunk metadata extraction.
+   - Identified critical FK traceability requirement in `backend/document_routes.py`: document deletion (`DELETE /api/admin/documents/{id}`) soft-deletes `Document` (`status='deleted'`) while hard-deleting `DocumentChunk` rows. Phase 23 `MessageCitation` handles this cleanly via `chunk_id REFERENCES document_chunks(id) ON DELETE SET NULL` paired with immutable snapshot columns (`source_chunk_id`, `document_title_snapshot`, `original_filename_snapshot`).
+
+---
+
+## 2. Environment & Credential Audit
+
+- Python environment: `.venv\Scripts\python.exe` (Python `3.12.10`).
+- Local environment status: `GEMINI_API_KEY=False`, `DATABASE_URL=False`.
+- Consequence: Runtime DB/API tests execute against isolated SQLite temp databases paired with PostgreSQL DDL compilation assertions, and Gemini API behavior is verified with `httpx.MockTransport`. Live Gemini free-tier calls and live Neon execution remain explicitly pending owner credentials.

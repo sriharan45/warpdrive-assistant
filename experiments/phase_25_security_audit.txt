@@ -1,0 +1,47 @@
+# Phase 25 — Security Audit Report
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+
+---
+
+## Security & Privacy Verification Matrix
+
+- **Test ID**: `SEC-01`
+  - **Description**: Authentication, JWT expiry/versioning, suspension invalidation, and Admin RBAC enforcement.
+  - **Expected Result**: Unauthenticated requests rejected (`401`); employees blocked (`403`) on all Admin routes; suspended employees immediately get `401` via `token_version` + refresh revocation.
+  - **Actual Result**: Passed across all Phase 21–25 tests.
+  - **Status**: **PASS**
+  - **Evidence**: `test_phase24_backend_apis.py`, `test_phase22_documents_and_rag.py`, `test_phase23_rag_chat.py`.
+  - **Related Defect**: None.
+
+- **Test ID**: `SEC-02`
+  - **Description**: Cross-employee isolation on conversations, citations, feedback, and soft-delete privacy disclosure.
+  - **Expected Result**: Employee 2 receives `404` across all Employee 1 chat resources; soft-delete UI explicitly discloses Admin audit retention rather than promising permanent erasure.
+  - **Actual Result**: Passed in API integration (`test_phase25_full_integration.py`) and UI/DOM modal checks (`App.test.tsx`).
+  - **Status**: **PASS**
+  - **Evidence**: `test_phase25_full_integration.py::test_01`, `App.test.tsx`.
+  - **Related Defect**: None.
+
+- **Test ID**: `SEC-03`
+  - **Description**: Refresh-token rotation and replay detection (`DEF-25-01`).
+  - **Expected Result**: Submitting an old rotated refresh token in JSON body fails (`401`) and revokes all user refresh tokens, even if client cookie jar holds the newer token.
+  - **Actual Result**: Initial run failed (`200`) due to cookie precedence over explicit request body in `auth_routes.py`; fixed in `backend/auth_routes.py` (`(body.refresh_token ...) or request.cookies.get(...)`); verified pass (`401` on both `r1` and `r2`).
+  - **Status**: **PASS** (after fix)
+  - **Evidence**: `test_phase25_full_integration.py::test_02`.
+  - **Related Defect**: `DEF-25-01` (Fixed).
+
+- **Test ID**: `SEC-04`
+  - **Description**: SQL Injection, Path Traversal, XSS, Prompt Injection, CORS Origin Policy, and Size Limits.
+  - **Expected Result**: SQLi payloads safe via SQLAlchemy bound parameters; `../../` upload filenames stripped; XML markers escaped inside prompts; zero `dangerouslySetInnerHTML` in React source; untrusted CORS origins denied; `> 16 KB` chat / `> 15 MB` uploads return `413`.
+  - **Actual Result**: All adversarial checks passed.
+  - **Status**: **PASS**
+  - **Evidence**: `test_phase25_full_integration.py::test_02`, bundle & AST source scan (`forbidden_hits` zero keys/XSS in `frontend/src`).
+  - **Related Defect**: None.
+
+- **Test ID**: `SEC-05`
+  - **Description**: Frontend compiled bundle (`frontend/dist`) and backend response/log secret leakage scan.
+  - **Expected Result**: Zero occurrences of `GEMINI_API_KEY`, `JWT_SECRET`, `R2_*`, `postgresql+psycopg`, or local host paths inside `frontend/dist` or API responses.
+  - **Actual Result**: Zero secret matches across `2` dist artifacts and `32` TS/TSX source files; mocked 401/429 Gemini errors & `/api/admin/settings` verified clean.
+  - **Status**: **PASS**
+  - **Evidence**: Python bundle scan, `test_phase24_backend_apis.py::test_02`.
+  - **Related Defect**: None.

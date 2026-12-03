@@ -1,0 +1,802 @@
+"""Authentication and invitation onboarding routes for WarpDrive Assistant (Phase 21)."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from urllib.parse import urlsplit
+import uuid
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from backend.auth_dependencies import get_current_user, require_admin
+from backend.auth_schemas import (
+    EmployeeActivateRequest,
+    EmployeeCheckEmailRequest,
+    EmployeeCheckEmailResponse,
+    InvitationAcceptRequest,
+    InvitationAcceptResponse,
+    InvitationCreateRequest,
+    InvitationCreateResponse,
+    InvitationSummary,
+    InvitationValidateResponse,
+    LoginRequest,
+    LoginResponse,
+    LogoutResponse,
+    RefreshRequest,
+    RefreshResponse,
+    UserSummary,
+)
+from backend.config import BackendSettings
+from backend.database import get_db_session
+from backend.email_service import InvitationDeliveryMessage, InvitationDeliveryProvider
+from backend.models import AuditLog, Invitation, RefreshToken, User, utcnow
+from backend.security import (
+    LoginRateLimiter,
+    SlidingWindowRateLimiter,
+    constant_time_equals,
+    create_access_token,
+    ensure_utc,
+    extract_client_ip,
+    generate_secure_token,
+    hash_activation_code,
+    hash_password,
+    hash_token,
+    sanitize_audit_metadata,
+    verify_password,
+)
+
+
+REFRESH_COOKIE_NAME = "warpdrive_refresh_token"
+REFRESH_COOKIE_PATH = "/api/auth"
+
+auth_router = APIRouter(prefix="/api/auth", tags=["authentication"])
+
+
+def _client_ip(request: Request) -> str:
+    remote_host = str(request.client.host) if (request.client and request.client.host) else None
+    settings: BackendSettings | None = getattr(request.app.state, "settings", None)
+    trusted = settings.trusted_proxy_ips if settings is not None else ()
+    return extract_client_ip(
+        remote_host=remote_host,
+        x_forwarded_for=request.headers.get("x-forwarded-for"),
+        trusted_proxy_cidrs=trusted,
+    )
+
+
+def _validate_refresh_logout_csrf(
+    request: Request,
+    settings: BackendSettings,
+    *,
+    using_cookie: bool,
+) -> None:
+    """Validate Origin/Referer against allowed CORS origins and require custom header on cross-site/HTTPS cookie calls."""
+    allowed = set(settings.allowed_origins)
+    req_with = (request.headers.get("x-requested-with") or "").strip().lower()
+    sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+
+    raw_origin = request.headers.get("origin")
+    raw_referer = request.headers.get("referer")
+    if raw_origin is not None:
+        cleaned_origin = raw_origin.strip().rstrip("/")
+        if cleaned_origin not in allowed:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Cross-origin cookie request rejected by CSRF policy.",
+            )
+    elif raw_referer is not None:
+        parsed = urlsplit(raw_referer.strip())
+        referer_origin = f"{parsed.scheme}://{parsed.netloc}".rstrip("/") if parsed.scheme and parsed.netloc else ""
+        if referer_origin not in allowed:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Cross-origin cookie request rejected by CSRF policy.",
+            )
+    elif using_cookie and (sec_fetch_site or settings.cookie_secure):
+        if req_with not in {"warpdrive", "xmlhttprequest"}:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Missing trusted Origin or CSRF confirmation header.",
+            )
+
+    if using_cookie and sec_fetch_site == "cross-site" and req_with not in {"warpdrive", "xmlhttprequest"}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cross-site cookie request requires X-Requested-With confirmation header.",
+        )
+
+
+def _set_refresh_cookie(response: Response, raw_token: str, settings: BackendSettings) -> None:
+    response.set_cookie(
+        key=REFRESH_COOKIE_NAME,
+        value=raw_token,
+        max_age=settings.refresh_token_expire_days * 86_400,
+        path=REFRESH_COOKIE_PATH,
+        httponly=True,
+        secure=settings.cookie_secure,
+        samesite="none" if settings.cookie_secure else "lax",
+    )
+
+
+def _clear_refresh_cookie(response: Response, settings: BackendSettings) -> None:
+    response.delete_cookie(
+        key=REFRESH_COOKIE_NAME,
+        path=REFRESH_COOKIE_PATH,
+        httponly=True,
+        secure=settings.cookie_secure,
+        samesite="none" if settings.cookie_secure else "lax",
+    )
+
+
+def _require_jwt_secret(request: Request) -> str:
+    settings: BackendSettings = request.app.state.settings
+    if not settings.jwt_secret:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Authentication service is not configured.",
+        )
+    return settings.jwt_secret
+
+
+def _record_audit(
+    session: Session,
+    action: str,
+    actor_user_id: uuid.UUID | None = None,
+    target_type: str | None = None,
+    target_id: str | None = None,
+    metadata: dict | None = None,
+) -> None:
+    session.add(
+        AuditLog(
+            actor_user_id=actor_user_id,
+            action=action,
+            target_type=target_type,
+            target_id=target_id,
+            metadata_json=sanitize_audit_metadata(metadata),
+        )
+    )
+
+
+def _find_valid_invitation_by_raw_token(session: Session, raw_token: str) -> Invitation | None:
+    try:
+        token_hash = hash_token(raw_token)
+    except ValueError:
+        return None
+    inv = session.scalar(select(Invitation).where(Invitation.token_hash == token_hash))
+    if inv is None:
+        return None
+    if inv.revoked_at is not None or inv.accepted_at is not None:
+        return None
+    if ensure_utc(inv.expires_at) <= utcnow():
+        return None
+    return inv
+
+
+@auth_router.post("/login", response_model=LoginResponse)
+def login(
+    request: Request,
+    response: Response,
+    body: LoginRequest,
+    session: Session = Depends(get_db_session),
+) -> LoginResponse:
+    """Authenticate an active user with Argon2id verification, rate limiting, and token issuance."""
+    settings: BackendSettings = request.app.state.settings
+    jwt_secret = _require_jwt_secret(request)
+    limiter: LoginRateLimiter = request.app.state.login_rate_limiter
+
+    ip = _client_ip(request)
+    rate_key = f"{ip}|{body.email}"
+    if limiter.is_blocked(rate_key):
+        _record_audit(
+            session,
+            action="auth.login_rate_limited",
+            target_type="user",
+            target_id=body.email,
+            metadata={"ip": ip},
+        )
+        session.commit()
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed login attempts. Please wait before retrying.",
+        )
+
+    user = session.scalar(select(User).where(User.email == body.email))
+    password_ok = user is not None and verify_password(body.password, user.password_hash)
+
+    if user is None or not password_ok or not user.is_active:
+        limiter.record_failure(rate_key)
+        reason = "inactive_account" if (user is not None and password_ok and not user.is_active) else "bad_credentials"
+        _record_audit(
+            session,
+            action="auth.login_failed",
+            actor_user_id=user.id if user is not None else None,
+            target_type="user",
+            target_id=body.email,
+            metadata={"reason": reason, "ip": ip},
+        )
+        session.commit()
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password.",
+        )
+
+    limiter.reset(rate_key)
+    now = utcnow()
+    user.last_login_at = now
+
+    raw_refresh, refresh_hash = generate_secure_token(32)
+    refresh_row = RefreshToken(
+        user_id=user.id,
+        token_hash=refresh_hash,
+        expires_at=now + timedelta(days=settings.refresh_token_expire_days),
+    )
+    session.add(refresh_row)
+    session.flush()
+
+    access_token, expires_in = create_access_token(
+        user_id=user.id,
+        role=user.role,
+        token_version=user.token_version,
+        jwt_secret=jwt_secret,
+        expires_minutes=settings.access_token_expire_minutes,
+    )
+    _record_audit(
+        session,
+        action="auth.login_success",
+        actor_user_id=user.id,
+        target_type="user",
+        target_id=str(user.id),
+        metadata={"role": user.role, "ip": ip},
+    )
+    session.commit()
+
+    _set_refresh_cookie(response, raw_refresh, settings)
+    return LoginResponse(
+        access_token=access_token,
+        refresh_token=raw_refresh,
+        expires_in=expires_in,
+        user=UserSummary.model_validate(user),
+    )
+
+
+@auth_router.post("/refresh", response_model=RefreshResponse)
+def refresh_tokens(
+    request: Request,
+    response: Response,
+    body: RefreshRequest | None = None,
+    session: Session = Depends(get_db_session),
+) -> RefreshResponse:
+    """Rotate a valid refresh token; reuse of a previously rotated token revokes the user's tokens."""
+    settings: BackendSettings = request.app.state.settings
+    jwt_secret = _require_jwt_secret(request)
+
+    body_token = body.refresh_token if body and body.refresh_token else None
+    cookie_token = request.cookies.get(REFRESH_COOKIE_NAME)
+    _validate_refresh_logout_csrf(
+        request,
+        settings,
+        using_cookie=bool(cookie_token and not body_token),
+    )
+
+    raw_token = body_token or cookie_token
+    if not raw_token:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired refresh token.")
+
+    token_hash = hash_token(raw_token)
+    existing = session.scalar(select(RefreshToken).where(RefreshToken.token_hash == token_hash))
+    if existing is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired refresh token.")
+
+    now = utcnow()
+    if existing.revoked_at is not None or existing.replaced_by_token_id is not None:
+        # Refresh-token reuse detected: revoke all active sessions for this user immediately.
+        session.execute(
+            update(RefreshToken)
+            .where(RefreshToken.user_id == existing.user_id, RefreshToken.revoked_at.is_(None))
+            .values(revoked_at=now)
+        )
+        _record_audit(
+            session,
+            action="auth.refresh_reuse_detected",
+            actor_user_id=existing.user_id,
+            target_type="refresh_token",
+            target_id=str(existing.id),
+            metadata={"revoked_all_active_tokens": True},
+        )
+        session.commit()
+        _clear_refresh_cookie(response, settings)
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired refresh token.")
+
+    if ensure_utc(existing.expires_at) <= now:
+        existing.revoked_at = now
+        _record_audit(
+            session,
+            action="auth.refresh_expired",
+            actor_user_id=existing.user_id,
+            target_type="refresh_token",
+            target_id=str(existing.id),
+        )
+        session.commit()
+        _clear_refresh_cookie(response, settings)
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired refresh token.")
+
+    user = session.scalar(select(User).where(User.id == existing.user_id))
+    if user is None or not user.is_active:
+        existing.revoked_at = now
+        session.commit()
+        _clear_refresh_cookie(response, settings)
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired refresh token.")
+
+    new_raw, new_hash = generate_secure_token(32)
+    new_row = RefreshToken(
+        user_id=user.id,
+        token_hash=new_hash,
+        expires_at=now + timedelta(days=settings.refresh_token_expire_days),
+    )
+    session.add(new_row)
+    session.flush()
+
+    existing.revoked_at = now
+    existing.replaced_by_token_id = new_row.id
+
+    access_token, expires_in = create_access_token(
+        user_id=user.id,
+        role=user.role,
+        token_version=user.token_version,
+        jwt_secret=jwt_secret,
+        expires_minutes=settings.access_token_expire_minutes,
+    )
+    _record_audit(
+        session,
+        action="auth.refresh_rotated",
+        actor_user_id=user.id,
+        target_type="refresh_token",
+        target_id=str(new_row.id),
+    )
+    session.commit()
+
+    _set_refresh_cookie(response, new_raw, settings)
+    return RefreshResponse(
+        access_token=access_token,
+        refresh_token=new_raw,
+        expires_in=expires_in,
+    )
+
+
+@auth_router.post("/logout", response_model=LogoutResponse)
+def logout(
+    request: Request,
+    response: Response,
+    body: RefreshRequest | None = None,
+    session: Session = Depends(get_db_session),
+) -> LogoutResponse:
+    """Revoke the presented refresh token and clear browser refresh cookie."""
+    settings: BackendSettings = request.app.state.settings
+    body_token = body.refresh_token if body and body.refresh_token else None
+    cookie_token = request.cookies.get(REFRESH_COOKIE_NAME)
+    _validate_refresh_logout_csrf(
+        request,
+        settings,
+        using_cookie=bool(cookie_token and not body_token),
+    )
+    raw_token = body_token or cookie_token
+
+    if raw_token:
+        token_hash = hash_token(raw_token)
+        existing = session.scalar(select(RefreshToken).where(RefreshToken.token_hash == token_hash))
+        if existing is not None and existing.revoked_at is None:
+            existing.revoked_at = utcnow()
+            _record_audit(
+                session,
+                action="auth.logout",
+                actor_user_id=existing.user_id,
+                target_type="refresh_token",
+                target_id=str(existing.id),
+            )
+            session.commit()
+
+    _clear_refresh_cookie(response, settings)
+    return LogoutResponse(logged_out=True)
+
+
+@auth_router.get("/me", response_model=UserSummary)
+def get_me(current_user: User = Depends(get_current_user)) -> UserSummary:
+    """Return authenticated active user's profile."""
+    return UserSummary.model_validate(current_user)
+
+
+@auth_router.post(
+    "/invitations",
+    response_model=InvitationCreateResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_invitation(
+    request: Request,
+    body: InvitationCreateRequest,
+    admin_user: User = Depends(require_admin),
+    session: Session = Depends(get_db_session),
+) -> InvitationCreateResponse:
+    """Admin-only endpoint creating a single-use employee invitation with SHA-256 hashed token."""
+    settings: BackendSettings = request.app.state.settings
+    delivery: InvitationDeliveryProvider = request.app.state.invitation_delivery
+
+    existing_user = session.scalar(select(User).where(User.email == body.email))
+    if existing_user is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Unable to create invitation for this email.",
+        )
+
+    now = utcnow()
+    existing_pending = session.scalar(
+        select(Invitation).where(
+            Invitation.email == body.email,
+            Invitation.accepted_at.is_(None),
+            Invitation.revoked_at.is_(None),
+        )
+    )
+    if existing_pending is not None:
+        if ensure_utc(existing_pending.expires_at) > now:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="An active pending invitation already exists for this email.",
+            )
+        # Auto-revoke stale expired invitation so admin can issue a fresh one cleanly.
+        existing_pending.revoked_at = now
+        session.flush()
+
+    raw_token, token_hash = generate_secure_token(32)
+    expires_at = now + timedelta(hours=settings.invitation_token_expire_hours)
+
+    invitation = Invitation(
+        email=body.email,
+        token_hash=token_hash,
+        invited_by=admin_user.id,
+        expires_at=expires_at,
+    )
+    session.add(invitation)
+    try:
+        session.flush()
+    except IntegrityError as exc:
+        session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An active pending invitation already exists for this email.",
+        ) from exc
+
+    invite_url = f"{settings.frontend_base_url}/invite?token={raw_token}"
+    delivery_result = delivery.send_invitation(
+        InvitationDeliveryMessage(
+            recipient_email=invitation.email,
+            invitation_url=invite_url,
+            expires_at=expires_at,
+            invited_by_email=admin_user.email,
+        )
+    )
+
+    _record_audit(
+        session,
+        action="invitation.created",
+        actor_user_id=admin_user.id,
+        target_type="invitation",
+        target_id=str(invitation.id),
+        metadata={"recipient_email": invitation.email, "delivery_provider": delivery_result.provider_name},
+    )
+    session.commit()
+
+    return InvitationCreateResponse(
+        invitation=InvitationSummary.model_validate(invitation),
+        invitation_url=delivery_result.development_url,
+    )
+
+
+@auth_router.post("/invitations/{invitation_id}/revoke", response_model=InvitationSummary)
+def revoke_invitation(
+    invitation_id: uuid.UUID,
+    admin_user: User = Depends(require_admin),
+    session: Session = Depends(get_db_session),
+) -> InvitationSummary:
+    """Admin-only endpoint revoking a pending employee invitation."""
+    inv = session.scalar(select(Invitation).where(Invitation.id == invitation_id))
+    if inv is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invitation not found.")
+    if inv.accepted_at is not None or inv.revoked_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Invitation is no longer pending.",
+        )
+
+    inv.revoked_at = utcnow()
+    _record_audit(
+        session,
+        action="invitation.revoked",
+        actor_user_id=admin_user.id,
+        target_type="invitation",
+        target_id=str(inv.id),
+        metadata={"recipient_email": inv.email},
+    )
+    session.commit()
+    return InvitationSummary.model_validate(inv)
+
+
+@auth_router.get("/invitations/validate", response_model=InvitationValidateResponse)
+def validate_invitation(
+    token: str = Query(..., min_length=16, max_length=512),
+    session: Session = Depends(get_db_session),
+) -> InvitationValidateResponse:
+    """Validate an invitation token before rendering the password setup UI."""
+    inv = _find_valid_invitation_by_raw_token(session, token)
+    if inv is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invitation is invalid or has expired.",
+        )
+
+    existing_user = session.scalar(select(User).where(User.email == inv.email))
+    if existing_user is not None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invitation is invalid or has expired.",
+        )
+
+    return InvitationValidateResponse(
+        valid=True,
+        email=inv.email,
+        expires_at=ensure_utc(inv.expires_at),
+    )
+
+
+@auth_router.post("/invitations/accept", response_model=InvitationAcceptResponse)
+def accept_invitation(
+    body: InvitationAcceptRequest,
+    session: Session = Depends(get_db_session),
+) -> InvitationAcceptResponse:
+    """Activate an invited employee account once and mark the invitation accepted."""
+    inv = _find_valid_invitation_by_raw_token(session, body.token)
+    if inv is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invitation is invalid or has expired.",
+        )
+
+    existing_user = session.scalar(select(User).where(User.email == inv.email))
+    if existing_user is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Invitation cannot be activated for this email.",
+        )
+
+    employee = User(
+        email=inv.email,
+        password_hash=hash_password(body.password, enforce_policy=True),
+        full_name=body.full_name,
+        role="employee",
+        is_active=True,
+        token_version=1,
+    )
+    session.add(employee)
+    try:
+        session.flush()
+    except IntegrityError as exc:
+        session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Invitation cannot be activated for this email.",
+        ) from exc
+
+    inv.accepted_at = utcnow()
+    _record_audit(
+        session,
+        action="invitation.accepted",
+        actor_user_id=employee.id,
+        target_type="invitation",
+        target_id=str(inv.id),
+        metadata={"email": employee.email, "role": employee.role},
+    )
+    session.commit()
+
+    return InvitationAcceptResponse(
+        activated=True,
+        user=UserSummary.model_validate(employee),
+    )
+
+
+MAX_ACTIVATION_FAILED_ATTEMPTS = 5
+
+
+@auth_router.post("/employee/check-email", response_model=EmployeeCheckEmailResponse)
+def employee_check_email(
+    request: Request,
+    body: EmployeeCheckEmailRequest,
+    session: Session = Depends(get_db_session),
+) -> EmployeeCheckEmailResponse:
+    """Verify whether an email is approved, pending activation, or already active."""
+    ip = _client_ip(request)
+    check_limiter: SlidingWindowRateLimiter | None = getattr(request.app.state, "employee_check_rate_limiter", None)
+    if check_limiter is not None:
+        allowed, retry_after = check_limiter.allow_request(f"emp_check:{ip}")
+        if not allowed:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many email verification checks. Please wait before trying again.",
+                headers={"Retry-After": str(retry_after)},
+            )
+
+    user = session.scalar(select(User).where(User.email == body.email))
+    if user is not None:
+        if user.role != "employee":
+            return EmployeeCheckEmailResponse(email=body.email, status="not_approved")
+        return EmployeeCheckEmailResponse(
+            email=body.email,
+            status="activated" if user.is_active else "suspended",
+        )
+
+    now = utcnow()
+    inv = session.scalar(
+        select(Invitation)
+        .where(
+            Invitation.email == body.email,
+            Invitation.accepted_at.is_(None),
+            Invitation.revoked_at.is_(None),
+        )
+        .order_by(Invitation.created_at.desc())
+    )
+    if (
+        inv is not None
+        and inv.activation_code_hash is not None
+        and inv.locked_at is None
+        and inv.failed_attempts < MAX_ACTIVATION_FAILED_ATTEMPTS
+        and ensure_utc(inv.expires_at) > now
+    ):
+        return EmployeeCheckEmailResponse(
+            email=body.email,
+            status="pending_activation",
+            expires_at=ensure_utc(inv.expires_at),
+        )
+
+    return EmployeeCheckEmailResponse(email=body.email, status="not_approved")
+
+
+@auth_router.post("/employee/activate", response_model=LoginResponse)
+def employee_activate(
+    request: Request,
+    response: Response,
+    body: EmployeeActivateRequest,
+    session: Session = Depends(get_db_session),
+) -> LoginResponse:
+    """Activate an approved employee account using email + one-time activation code and establish session."""
+    settings: BackendSettings = request.app.state.settings
+    jwt_secret = _require_jwt_secret(request)
+    limiter: LoginRateLimiter = request.app.state.login_rate_limiter
+    ip = _client_ip(request)
+    rate_key = f"activate|{ip}|{body.email}"
+
+    if limiter.is_blocked(rate_key):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many invalid activation attempts. Please wait before retrying.",
+        )
+
+    existing_user = session.scalar(select(User).where(User.email == body.email))
+    if existing_user is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Account is already registered. Sign in with your password.",
+        )
+
+    inv = session.scalar(
+        select(Invitation)
+        .where(
+            Invitation.email == body.email,
+            Invitation.accepted_at.is_(None),
+            Invitation.revoked_at.is_(None),
+        )
+        .order_by(Invitation.created_at.desc())
+    )
+    now = utcnow()
+    if inv is None or inv.activation_code_hash is None:
+        limiter.record_failure(rate_key)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid activation code or email address.",
+        )
+
+    if inv.locked_at is not None or inv.failed_attempts >= MAX_ACTIVATION_FAILED_ATTEMPTS:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="This activation code has been locked due to too many failed attempts. Request a new code from an administrator.",
+        )
+
+    if ensure_utc(inv.expires_at) <= now:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Activation code has expired. Request a new code from an administrator.",
+        )
+
+    try:
+        presented_hash = hash_activation_code(body.email, body.activation_code)
+    except ValueError as exc:
+        limiter.record_failure(rate_key)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid activation code format.",
+        ) from exc
+
+    if not constant_time_equals(inv.activation_code_hash, presented_hash):
+        limiter.record_failure(rate_key)
+        inv.failed_attempts = int(inv.failed_attempts) + 1
+        if inv.failed_attempts >= MAX_ACTIVATION_FAILED_ATTEMPTS:
+            inv.locked_at = now
+        _record_audit(
+            session,
+            action="employee.activation_failed",
+            target_type="invitation",
+            target_id=str(inv.id),
+            metadata={"email": body.email, "failed_attempts": inv.failed_attempts, "ip": ip},
+        )
+        session.commit()
+        if inv.locked_at is not None:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="This activation code has been locked due to too many failed attempts. Request a new code from an administrator.",
+            )
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid activation code or email address.",
+        )
+
+    limiter.reset(rate_key)
+    employee = User(
+        email=inv.email,
+        password_hash=hash_password(body.password, enforce_policy=True),
+        full_name=body.full_name,
+        role="employee",
+        is_active=True,
+        token_version=1,
+        last_login_at=now,
+    )
+    session.add(employee)
+    try:
+        session.flush()
+    except IntegrityError as exc:
+        session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Unable to activate account for this email.",
+        ) from exc
+
+    inv.accepted_at = now
+    raw_refresh, refresh_hash = generate_secure_token(32)
+    session.add(
+        RefreshToken(
+            user_id=employee.id,
+            token_hash=refresh_hash,
+            expires_at=now + timedelta(days=settings.refresh_token_expire_days),
+        )
+    )
+    access_token, expires_in = create_access_token(
+        user_id=employee.id,
+        role=employee.role,
+        token_version=employee.token_version,
+        jwt_secret=jwt_secret,
+        expires_minutes=settings.access_token_expire_minutes,
+    )
+    _record_audit(
+        session,
+        action="employee.activated",
+        actor_user_id=employee.id,
+        target_type="user",
+        target_id=str(employee.id),
+        metadata={"email": employee.email, "invitation_id": str(inv.id), "ip": ip},
+    )
+    session.commit()
+
+    _set_refresh_cookie(response, raw_refresh, settings)
+    return LoginResponse(
+        access_token=access_token,
+        refresh_token=raw_refresh,
+        expires_in=expires_in,
+        user=UserSummary.model_validate(employee),
+    )

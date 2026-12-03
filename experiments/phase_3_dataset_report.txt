@@ -1,0 +1,48 @@
+TinyLM Phase 3 - Dataset Acquisition & Verification Report
+Generated: 2026-12-02T10:33:05
+Python Executable: C:\TinyLM\.venv\Scripts\python.exe
+
+1. Expected Files Check: PASS
+   - data/raw/tinystories_subset.jsonl (4482451 bytes)
+   - data/processed/train.jsonl (4035405 bytes)
+   - data/processed/validation.jsonl (447046 bytes)
+   - data/processed/dataset_manifest.json (1523 bytes)
+   - data/processed/dataset_statistics.json (2030 bytes)
+   - data/prepare_dataset.py (11979 bytes)
+   - data/README.md (2478 bytes)
+
+2. JSONL Readability & Record Schema Check: PASS
+   - Every record has exact keys {"id", "text"}, non-empty string text, and stable ID (tinystories_train_XXXXXX).
+
+3. Split Counts Check: PASS
+   - Raw subset: 5000 stories
+   - Training: 4500 stories
+   - Validation: 500 stories
+
+4. Deduplication & Overlap Check: PASS
+   - Unique texts in training: 4500 / 4500
+   - Unique texts in validation: 500 / 500
+   - Unique IDs across all 5000 stories: 5000 / 5000
+   - Train/validation text & ID overlap: 0
+
+5. Manifest Integrity Check: PASS
+   - raw_subset sha256: 8c5c6260c1aa5e09fa6899e0e5851b853afb780d7917a6b872d2c6a877200723
+   - train sha256:      45489a68ccbf7d416f65d98bdb6de5012d76a35a416046ef4c98c524bc7c4a41
+   - validation sha256: 4bf3a41270a0a82a7ba62e696c182f5cef2bad5c4f9f841459d9b4aa297851b9
+
+6. Reproducibility Check (seed=42): PASS
+   - Second independent run produced identical SHA-256 hashes for raw, train, and validation JSONL files.
+
+7. Streaming / Partial Download Check: PASS
+   - Full dataset download size (HF metadata): 1000775442 bytes (~1.00 GB)
+   - Streamed raw text bytes read: 4187330 bytes
+   - Output dataset size on disk (raw + processed): 8964902 bytes
+   - HF Hub local cache for roneneldan/TinyStories: 1101 bytes (metadata/README only; no full Parquet shards cached).
+
+8. Dataset Statistics Summary:
+   - Inspected: 5000 | Valid unique: 5000 | Invalid/empty removed: 0 | Duplicates removed: 0
+   - Training chars: total=3760352, avg=835.63, min=253, max=4123
+   - Validation chars: total=416388, avg=832.78, min=254, max=2643
+   - Processing duration: 15.733s
+
+Overall Phase 3 Verification Status: PASS

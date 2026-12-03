@@ -1,0 +1,404 @@
+# WarpDrive Assistant (`C:\TinyLM`) — Complete Project Knowledge Base
+
+> Permanent technical handover and maintenance reference for **WarpDrive Assistant**, an enterprise Retrieval-Augmented Generation (RAG) knowledge assistant evolved from the TinyLM BPE-512 language model workspace.
+> **Target Environment:** Non-commercial personal learning & synthetic-data staging/demo (`₹0/month`: Vercel Hobby / Render Free / Neon PostgreSQL Free / Gemini Developer Free Tier).
+> **Strict Secret Hygiene:** Zero credentials, connection strings, API keys, passwords, or JWT secrets appear in this document.
+
+---
+
+## 1. Repository Directory Tree
+
+```text
+C:\TinyLM\
+├── .env                         # Runtime secrets & config (Git-ignored; NEVER commit)
+├── .env.example                 # Safe placeholder-only backend env template
+├── .gitignore                   # Excludes .env, .env.*, checkpoints/*, .venv/, node_modules/, dist/
+├── README.md                    # Top-level project overview
+├── alembic.ini                  # Alembic configuration pointing to alembic/
+├── requirements.txt             # Python dependencies (FastAPI, SQLAlchemy, psycopg, PyTorch CPU, RAG)
+├── PROJECT_KNOWLEDGE_BASE.md    # This handover reference document
+├── PHASE_28_REMEDIATION_SUMMARY.md # Phase 28 pre-deploy fixes, test verification & next steps
+├── alembic/
+│   ├── env.py                   # Alembic migration runner; loads .env via load_project_dotenv()
+│   ├── script.py.mako           # Template for new revisions
+│   └── versions/
+│       ├── 20261202_0001_phase21_auth_core.py          # users, invitations, refresh_tokens, audit_logs
+│       ├── 20261202_0002_phase22_rag_documents.py      # pgvector extension, documents, document_chunks + HNSW
+│       ├── 20261202_0003_phase23_rag_chat.py           # conversations, messages, message_citations, feedback, usage_events
+│       ├── 20261202_0004_phase24_activation_codes.py   # activation_code_hash, failed_attempts, locked_at
+│       └── 20261203_0005_phase26b_document_blobs.py    # document_blobs (PostgreSQL BYTEA / SQLite LargeBinary)
+├── backend/
+│   ├── __init__.py
+│   ├── main.py                  # Uvicorn CLI runner (`python -m backend.main`)
+│   ├── app.py                   # FastAPI factory (`create_app`), CORS, RequestSizeLimitMiddleware, error handlers
+│   ├── config.py                # `BackendSettings`, `load_project_dotenv`, `load_backend_settings`
+│   ├── lifespan.py              # Startup/shutdown orchestration (DB -> Storage -> Embedder -> TinyLM -> LLM)
+│   ├── database.py              # `normalize_database_url`, `create_db_engine`, `session_scope`, `get_db_session`
+│   ├── models.py                # SQLAlchemy 2.x ORM models (`12` app tables + `EmbeddingVector` TypeDecorator)
+│   ├── security.py              # Argon2id, HS256 JWT, SHA-256 tokens/codes, rate limiters, audit sanitizer
+│   ├── bootstrap_admin.py       # CLI to create the single initial Admin account once
+│   ├── auth_dependencies.py     # `get_current_user` & `require_admin` FastAPI dependencies
+│   ├── auth_routes.py           # `/api/auth/*` login, refresh, logout, invitations, employee activation
+│   ├── auth_schemas.py          # Auth/Employee Pydantic v2 request/response models
+│   ├── email_service.py         # Pluggable `InvitationDeliveryProvider` + dev stub
+│   ├── document_routes.py       # `/api/admin/documents/*` upload, list, detail, status, reindex, delete
+│   ├── document_schemas.py      # Document Pydantic v2 schemas
+│   ├── storage.py               # `DocumentStorageProvider`, `LocalDocumentStorage`, `CloudflareR2Storage`, `NeonDocumentStorage`
+│   ├── ingestion.py             # PDF (PyMuPDF/pypdf), DOCX (python-docx), TXT extraction & chunking
+│   ├── embeddings.py            # `EmbeddingProvider`, `GeminiEmbeddingProvider`, `DeterministicHashEmbeddingProvider`
+│   ├── retrieval.py             # `VectorRetriever` (`pgvector` cosine distance `<=>` & SQLite fallback)
+│   ├── rag_context.py           # XML-escaped prompt context assembly, dedup, truncation, citations
+│   ├── rag_answer.py            # `RAG_SYSTEM_PROMPT`, no-evidence guard, `run_rag_answer_pipeline`
+│   ├── llm_provider.py          # `ModelProvider`, `GeminiProvider`, `TinyLMProvider`
+│   ├── chat_routes.py           # `/api/chat/*` ask, conversations, citations, feedback
+│   ├── chat_schemas.py          # Chat/Citation/Feedback/Usage Pydantic v2 schemas
+│   ├── admin_employee_routes.py # `/api/admin/employees/*` list, approve w/ code, revoke, suspend, reactivate
+│   ├── admin_chat_routes.py     # `/api/admin/{conversations,feedback,usage}` inspection endpoints
+│   ├── admin_analytics_routes.py# `/api/admin/{overview,analytics,settings}` dashboards & safe settings
+│   ├── routes.py                # Legacy Phase 18 routes: `/health`, `/api/model/status`, `/api/generate`
+│   └── schemas.py               # Phase 18 generation/health schemas & `ErrorResponse`
+├── frontend/
+│   ├── .env.example             # `VITE_API_BASE_URL` placeholder
+│   ├── vercel.json                # SPA fallback rewrite + CSP/X-Frame-Options/nosniff/Referrer/Permissions headers
+│   ├── index.html               # HTML root mounting `/src/main.tsx`
+│   ├── package.json             # React 19, Vite, React Router 7, Tailwind CSS, Zod (>=4.6.6), Recharts, Vitest
+│   ├── package-lock.json
+│   ├── postcss.config.js & tailwind.config.ts
+│   ├── tsconfig.json, tsconfig.app.json, tsconfig.node.json
+│   ├── vite.config.ts           # Dev server `/api` & `/health` proxy -> `127.0.0.1:8000`, Vitest config
+│   └── src/
+│       ├── main.tsx & App.tsx   # React root + `BrowserRouter` routes (`AppRoutes`)
+│       ├── app/                 # `AuthContext.tsx`, `ThemeContext.tsx`
+│       ├── components/          # `BrandMark`, `ProtectedRoute`, `StateFeedback`, `ThemeToggle`, `ui.tsx`
+│       ├── features/chat/       # `CitationModal.tsx`
+│       ├── layouts/             # `AdminLayout.tsx`
+│       ├── pages/               # Landing, AdminLogin, EmployeeLogin, EmployeeChat, + 7 `admin/` pages
+│       ├── services/            # `apiClient.ts`, `authService.ts`, `adminService.ts`, `chatService.ts`
+│       ├── styles/globals.css   # Tailwind theme tokens
+│       ├── types/api.ts         # TypeScript API interfaces
+│       ├── utils/               # `cn.ts`, `format.ts`
+│       └── test/                # `setup.ts`, `App.test.tsx` (Vitest UI tests)
+├── checkpoints/                 # Pretrained TinyLM `.pt` weights (Git-ignored; DO NOT modify/retrain)
+├── configs/                     # JSON configs (`backend.json`, `training*.json`, `bpe_512.json`, `baseline.json`)
+├── data/                        # Dataset artifacts + local dev `document_store/` (Git-ignored uploads)
+├── model/, generation/, tokenizer/, training/  # Original TinyLM BPE-512 transformer & inference engine
+├── tests/                       # 16 unittest files (`test_phase21..26b`, `test_phase28_remediation`, `test_backend`, model/tokenizer tests)
+└── experiments/                 # Phase 3–27 technical reports, audits, and training logs
+```
+
+---
+
+## 2. File-by-File Inventory & Impact Map
+
+### 2.1 Root, Configuration & Migrations
+
+| File Path | Category | Purpose & Key Symbols | Dependents | Change Impact |
+|---|---|---|---|---|
+| `backend/config.py` | Configuration | `BackendSettings`, `DefaultGenerationSettings`, `load_project_dotenv()`, `load_backend_settings()` | `app.py`, `lifespan.py`, `alembic/env.py`, all route modules | **Critical** — validates all startup settings; breaking names/defaults affects API startup & tests. |
+| `backend/database.py` | Infrastructure / Config | `normalize_database_url()`, `create_db_engine()` (`QueuePool`, `pool_pre_ping`, `pool_recycle=300`), `create_session_factory()`, `check_db_health()`, `get_db_session()`, `session_scope()` | `lifespan.py`, `bootstrap_admin.py`, all DB routes | **High** — pool/driver changes affect every DB query across Neon & SQLite tests. |
+| `alembic/env.py` | Migration Runner | Runs `_resolve_sqlalchemy_url()` with `load_project_dotenv()` and `Base.metadata` | Alembic CLI & migration unit tests | **Medium** — must stay aligned with `models.py` and `config.py`. |
+| `alembic/versions/20261202_0001..20261203_0005` | Migrations | Schema evolution chain (`0001`..`0005`) | Neon & test DB schemas | **Critical** — never edit historical applied revisions; add new revisions forward. |
+| `configs/backend.json` | Configuration | Default host, port, TinyLM checkpoint paths, CORS origins, generation defaults | `config.py` | **Low** — overridden by env vars. |
+| `.env.example` / `frontend/.env.example` | Config Templates | Placeholder-only environment templates | Developer setup | **Low** — must never hold real credentials. |
+| `requirements.txt` | Dependencies | Python packages (`fastapi`, `sqlalchemy`, `psycopg[binary]`, `pgvector`, `pymupdf`, `python-docx`, `torch==2.15.0+cpu`, `argon2-cffi`, `PyJWT`) | Virtual environment & Render build | **High** — mixing training deps increases container RAM/build time. |
+
+### 2.2 Backend Core, Auth & Routes
+
+| File Path | Category | Purpose & Key Symbols | Dependents | Change Impact |
+|---|---|---|---|---|
+| `backend/app.py` | API Core | `create_app()`, `RequestSizeLimitMiddleware` (`16 KB` JSON vs `15 MB + 64 KB` upload), `CORSMiddleware`, error handlers | `main.py`, all tests, ASGI servers | **Critical** — middleware order ensures CORS headers on errors; changes affect all HTTP traffic. |
+| `backend/lifespan.py` | Runtime Lifecycle | `create_lifespan()`, `RequestCapacityGuard`; initializes DB -> DocumentStorage -> EmbeddingProvider -> TinyLMInference -> LLMProvider cleanly | `app.py` | **Critical** — DB must initialize before `NeonDocumentStorage`; resource disposal on shutdown. |
+| `backend/models.py` | Data Model | `Base`, `EmbeddingVector`, `User`, `Invitation`, `RefreshToken`, `AuditLog`, `Document`, `DocumentChunk`, `DocumentBlob`, `Conversation`, `Message`, `MessageCitation`, `Feedback`, `UsageEvent` | Alembic, all backend routes & services | **Critical** — ORM changes require matching Alembic migration and schema verification. |
+| `backend/security.py` | Security Utility | Argon2id `hash_password`/`verify_password`, `create_access_token`/`decode_access_token` (`HS256`), `extract_client_ip` (trusted-proxy aware), `generate_activation_code`/`hash_activation_code`, `LoginRateLimiter`, `SlidingWindowRateLimiter`, `sanitize_audit_metadata` | `auth_routes.py`, `auth_dependencies.py`, `admin_employee_routes.py`, `chat_routes.py` | **Critical** — changes impact password policy, client IP attribution, and brute-force guards. |
+| `backend/auth_dependencies.py` | Security / API | `_bearer_scheme`, `get_current_user` (checks DB `is_active` & `token_version`), `require_admin` | Protected `/api/chat/*` & `/api/admin/*` routers | **Critical** — RBAC enforcement boundary. |
+| `backend/auth_routes.py` | API / Auth | `/api/auth/*`: `login`, `refresh_tokens`, `logout`, `get_me`, invitation & `employee_check_email`/`employee_activate`, `_validate_refresh_logout_csrf`, `_set_refresh_cookie` | Frontend auth flow | **Critical** — cookie attributes, CSRF validation, token rotation, and lockout logic. |
+| `backend/bootstrap_admin.py` | Admin CLI Utility | `bootstrap_initial_admin()` (`python -m backend.bootstrap_admin`); creates initial active admin strictly when `0` admins exist | Initial DB setup | **Low** — standalone CLI. |
+| `backend/email_service.py` | Utility | `InvitationDeliveryProvider` protocol & `DevelopmentInvitationDelivery` | `lifespan.py`, `auth_routes.py` | **Low** — legacy token-invite stub (v1 uses Admin-revealed activation codes). |
+| `backend/admin_employee_routes.py` | API / Admin | `/api/admin/employees/*`: `list_employees`, `approve_employee`, `revoke_employee_activation`, `suspend_employee`, `reactivate_employee` | Admin Employees UI | **High** — `suspend_employee` bumps `token_version` and revokes refresh tokens immediately. |
+| `backend/document_routes.py` | API / Admin | `/api/admin/documents/*`: `upload_document`, `list_documents`, `get_document`, `get_document_status`, `reindex_document`, `delete_document` | Admin Documents UI | **Critical** — orchestrates storage + extraction + chunking + embedding + blob cleanup. |
+| `backend/storage.py` | Business Logic / Infra | `validate_upload_file`, `build_safe_storage_key`, `LocalDocumentStorage`, `CloudflareR2Storage`, `NeonDocumentStorage` (`BYTEA`, semaphore=2, SHA-256 check, `select(1)` `exists`) | `lifespan.py`, `document_routes.py` | **Critical** — binary durability and upload security guards. |
+| `backend/ingestion.py` | Business Logic | `extract_pdf_pages`, `extract_docx_pages`, `extract_txt_pages`, `chunk_extracted_pages` | `document_routes.py` | **Medium** — determines chunk quality, page/heading metadata, and token counts. |
+| `backend/embeddings.py` | AI Integration | `GeminiEmbeddingProvider` (`gemini-embedding-001`, 768 dims), `DeterministicHashEmbeddingProvider` (tests only), `l2_normalize` | `lifespan.py`, `document_routes.py`, `retrieval.py` | **Critical** — changing embedding model/dim invalidates stored `document_chunks` vectors until re-indexed. |
+| `backend/retrieval.py` | Business Logic | `VectorRetriever.retrieve()` using PostgreSQL `Vector.cosine_distance()` (`<=>`) or Python cosine fallback for SQLite | `rag_answer.py` | **High** — controls top-k candidate retrieval & filters deleted/failed docs. |
+| `backend/rag_context.py` | Business Logic | `build_rag_context()`, `_escape_untrusted_xml()`, dedup, truncation, `CitationItem` generation | `rag_answer.py` | **High** — enforces untrusted document delimiters & char caps. |
+| `backend/rag_answer.py` | Business Logic | `RAG_SYSTEM_PROMPT`, `NO_EVIDENCE_RESPONSE`, `run_rag_answer_pipeline()` | `chat_routes.py` | **Critical** — orchestrates retrieval + no-evidence guard + LLM prompt/response. |
+| `backend/llm_provider.py` | AI Integration | `ModelProvider`, `GeminiProvider` (`gemini-3.5-flash-lite`), `TinyLMProvider`, `create_llm_provider()` | `lifespan.py`, `chat_routes.py`, `rag_answer.py` | **Critical** — external LLM HTTP transport, error translation, token telemetry. |
+| `backend/chat_routes.py` | API / Employee | `/api/chat/*`: `ask_question`, conversations CRUD (soft-delete), feedback submit, message citations | Employee Chat UI | **High** — enforces strict `employee_id == current_user.id` data isolation. |
+| `backend/admin_chat_routes.py` | API / Admin | `/api/admin/{conversations,feedback,usage}` audit views including soft-deleted employee chats | Admin Conversations & Feedback UI | **Medium** — read-only admin governance APIs. |
+| `backend/admin_analytics_routes.py` | API / Admin | `/api/admin/{overview,analytics,settings}` counts, Recharts time series, non-secret config summary | Admin Overview, Analytics, Settings UI | **Medium** — `get_admin_settings` must never expose secret env vars. |
+| `backend/routes.py` & `schemas.py` | Legacy API | Phase 18 routes: `/health`, `/api/model/status`, `/api/generate` | Render/health monitors, `test_backend.py` | **Medium** — `/health` readiness governs uptime checks. |
+
+### 2.3 Frontend (`frontend/src/`)
+
+| File/Directory | Category | Purpose | Key Symbols / Components |
+|---|---|---|---|
+| `src/App.tsx`, `main.tsx` | UI Routing | React Query client, providers, `<Routes>` with `ProtectedRoute` | `AppRoutes`, `App` |
+| `src/app/AuthContext.tsx` | State | Restores session on load via `/api/auth/refresh` + `/api/auth/me`, manages `logout` | `AuthProvider`, `useAuth` |
+| `src/app/ThemeContext.tsx` | State | Dark/light toggle persisted in `localStorage` (`warpdrive_ui_theme` only) | `ThemeProvider`, `useTheme` |
+| `src/services/apiClient.ts` | API Client | Holds short-lived JWT strictly in JS memory (`inMemoryAccessToken`), auto-refreshes once on `401`, friendly error mapper (`503/504/429`) | `apiRequest`, `refreshAccessToken`, `ApiError` |
+| `src/services/{auth,admin,chat}Service.ts` | Services | Typed wrappers over FastAPI auth, admin, and chat endpoints | `authService`, `adminService`, `chatService` |
+| `src/pages/LandingPage.tsx` | Public UI | Marketing/entry page linking to Admin & Employee sign-in | `LandingPage` |
+| `src/pages/AdminLoginPage.tsx` | Auth UI | Admin email/password login form -> `/admin/overview` | `AdminLoginPage` |
+| `src/pages/EmployeeLoginPage.tsx` | Auth UI | Step 1 check-email -> conditional Password login OR Activation Code setup | `EmployeeLoginPage` |
+| `src/pages/EmployeeChatPage.tsx` | Employee UI | Responsive conversation sidebar, grounded AI chat, citation badges, feedback buttons, rename/delete | `EmployeeChatPage` |
+| `src/features/chat/CitationModal.tsx` | UI Component | Modal showing document title, filename, page number, score, excerpt | `CitationModal` |
+| `src/layouts/AdminLayout.tsx` | Admin Shell | Sidebar navigation across 7 admin panels + responsive drawer | `AdminLayout` |
+| `src/pages/admin/*` | Admin UI | `AdminOverviewPage`, `AdminDocumentsPage` (upload/reindex/delete/replace), `AdminEmployeesPage` (approve/copy code/suspend/reactivate), `AdminConversationsPage`, `AdminFeedbackPage`, `AdminAnalyticsPage` (Recharts), `AdminSettingsPage` | 7 modular page components |
+
+### 2.4 TinyLM Heritage & Test Suite
+
+- **`model/`, `generation/`, `tokenizer/`, `training/`**: Pretrained BPE-512 TinyLM causal transformer (`940,800` params, `vocab_size=512`, `context_length=128`, `checkpoints/bpe_512/best.pt`). Preserved untouched; powers legacy `/api/generate` and offline `TinyLMProvider` comparisons.
+- **`tests/`**: `16` `unittest` modules (`189` total tests covering Phases 1–28: `test_model`, `test_tokenizer`, `test_bpe_tokenizer`, `test_bpe_integration`, `test_dataset_expanded`, `test_training`, `test_generation`, `test_inference_engine`, `test_backend`, `test_phase21_auth_and_db`, `test_phase22_documents_and_rag`, `test_phase23_rag_chat`, `test_phase24_backend_apis`, `test_phase25_full_integration`, `test_phase26b_neon_storage`, `test_phase28_remediation`).
+
+---
+
+## 3. Application Architecture & Workflows
+
+### 3.1 System Architecture Diagram
+
+```mermaid
+flowchart LR
+    U["Employee / Admin Browser"] -->|"HTTPS SPA + Fetch (Bearer JWT + HttpOnly Cookie)"| FE["React SPA (Vite / Vercel)"]
+    FE -->|"REST API (/api/*)"| MW["FastAPI Middleware (CORS + Size Limit)"]
+    MW --> AUTH["Auth & RBAC (Argon2id + HS256 JWT + Refresh Rotation)"]
+    MW --> DOCAPI["Admin Document API (/api/admin/documents)"]
+    MW --> CHATAPI["Employee Chat & Admin Review APIs"]
+
+    DOCAPI -->|"1. Extract PDF/DOCX/TXT + Chunk"| ING["Ingestion & Chunking"]
+    DOCAPI -->|"2. Store Raw Binary (<=15MB)"| BLOB[("Neon Postgres: document_blobs BYTEA")]
+    ING -->|"3. Embed Chunks (768-dim)"| GEMEMB["Gemini API: gemini-embedding-001"]
+    GEMEMB -->|"4. Store Vectors"| VEC[("Neon Postgres: pgvector HNSW")]
+
+    CHATAPI -->|"5. Embed Question"| GEMEMB
+    CHATAPI -->|"6. Cosine Search (<=>)"| VEC
+    VEC -->|"7. Top-K Excerpts"| CTX["RAG Context Builder (XML-Escaped)"]
+    CTX -->|"8. Grounded Prompt"| GEMLLM["Gemini API: gemini-3.5-flash-lite"]
+    GEMLLM -->|"9. Answer + Telemetry"| CHATAPI
+    CHATAPI -->|"10. Persist Messages, Citations, UsageEvent"| DB[("Neon Postgres Core Tables")]
+    CHATAPI -->|"11. Cited Answer"| FE
+```
+
+### 3.2 End-to-End Request & Workflow Breakdown
+
+1. **Employee Chat & RAG Request Flow (`/api/chat/ask`)**:
+   - Browser attaches `Authorization: Bearer <access_token>` from JS memory (`apiClient.ts`).
+   - `get_current_user` verifies HS256 JWT signature, expiry (`15 min`), `User.is_active == True`, and `User.token_version == jwt.ver`.
+   - `SlidingWindowRateLimiter` checks `20` req / `60s` per user; `body.question` validated (`<= 2000` chars).
+   - `VectorRetriever` calls `GeminiEmbeddingProvider.embed_query()` (`gemini-embedding-001`, 768 dims, `RETRIEVAL_QUERY`) and runs PostgreSQL `cosine_distance` (`<=>`) against `document_chunks` joined to `documents.status == 'indexed'`.
+   - `build_rag_context()` deduplicates chunk text by SHA-256, wraps up to `max_chunks=5` excerpts inside HTML-escaped `<document_excerpt>` tags within `max_context_chars=3000`.
+   - If zero chunks qualify (`built.has_evidence == False`), returns `NO_EVIDENCE_RESPONSE` immediately with `0` LLM tokens (`usage_status='no_evidence'`).
+   - Otherwise calls `GeminiProvider.generate_answer()` (`gemini-3.5-flash-lite`, `RAG_SYSTEM_PROMPT`, last 6 conversation turns).
+   - Persists `Message` (user + assistant), immutable `MessageCitation` snapshots, and `UsageEvent` (tokens, latency, status) and returns `ChatAskResponse`.
+2. **Authentication & Refresh Token Rotation (`/api/auth/*`)**:
+   - Login checks Argon2id password hash + per-(`IP|email`) `LoginRateLimiter` (`5` attempts / `300s`).
+   - Issues short-lived HS256 JWT in JSON + sets random `warpdrive_refresh_token` in an `HttpOnly` cookie scoped to `path=/api/auth` (`SameSite=Lax` when `COOKIE_SECURE=false`; `SameSite=None; Secure` when `COOKIE_SECURE=true`), storing only its SHA-256 hash in `refresh_tokens`.
+   - Refresh creates a new `RefreshToken`, marks old token `revoked_at` & `replaced_by_token_id`, and issues a fresh access JWT. Presenting an already-rotated/revoked token triggers replay protection (`auth.refresh_reuse_detected`), revoking ALL active refresh tokens for that user.
+3. **Employee Approval & Activation Flow**:
+   - No public self-registration exists. Admin calls `POST /api/admin/employees/approve` -> generates `WD-XXXX-XXXX` code, stores `SHA256(email|code)` in `invitations`, shows plaintext code ONCE.
+   - Employee enters email on `/login/employee` (`POST /api/auth/employee/check-email`) -> `pending_activation` -> enters code, full name, and >=10-char password (`POST /api/auth/employee/activate`). `5` failed attempts lock the invitation (`locked_at`).
+4. **Document Upload, Storage (`NeonDocumentStorage`), Re-Index & Deletion**:
+   - `validate_upload_file` checks `.pdf`/`.docx`/`.txt`, `<= 15 MB`, binary headers (`%PDF-`, DOCX ZIP structure + `50 MB` zip-bomb cap, UTF-8/CP1252 text), and computes SHA-256 checksum.
+   - Duplicate active checksums return `409` unless `replace_existing=true`.
+   - `NeonDocumentStorage.put_bytes` (bounded by `BoundedSemaphore(2)`) stores original bytes in `document_blobs.content_bytes` (`BYTEA`), followed by text extraction, chunking, `gemini-embedding-001` batch embedding (`RETRIEVAL_DOCUMENT`), atomic DB commit, and `link_document()`.
+   - Re-index (`POST /api/admin/documents/{id}/reindex`) reloads raw bytes via `get_bytes` (verifying SHA-256 integrity via `hmac.compare_digest`) and atomically replaces `document_chunks`.
+   - Permanent delete (`DELETE /api/admin/documents/{id}`) removes `document_chunks`, deletes `document_blobs` in the same DB transaction (`neon_db`), sets `documents.status = 'deleted'`, and leaves historical `MessageCitation` snapshots intact.
+5. **Admin Analytics, Audit & Soft-Delete Governance**:
+   - Employee conversation deletion sets `conversations.deleted_at` (hiding from `/api/chat/*`), while `/api/admin/conversations` continues surfacing records for compliance audit.
+   - `/api/admin/overview` and `/api/admin/analytics` compute real counts, daily question charts, feedback ratios, document status counts, and Gemini token/latency rollups.
+
+---
+
+## 4. Complete API Reference
+
+| Method | Path | Purpose | Auth | Role | Key Request Fields / Params | Response Summary | Source File |
+|---|---|---|---|---|---|---|---|
+| `GET` | `/health` | Readiness & DB/engine health check | No | Public | — | `200`/`503` `{status, model_loaded, ready, detail}` | `backend/routes.py` |
+| `GET` | `/api/model/status` | Legacy TinyLM BPE-512 metadata | No | Public | — | Model vocab/step/params (no paths) | `backend/routes.py` |
+| `POST` | `/api/generate` | Legacy CPU TinyLM text generation | No *(harden in prod)* | Public | `{prompt, max_new_tokens, temperature, top_k, top_p, greedy, seed}` | `GenerateResponse` or `429`/`503` | `backend/routes.py` |
+| `POST` | `/api/auth/login` | User login + JWT + refresh cookie | No | Any active user | `{email, password}` | `LoginResponse` + `Set-Cookie` | `backend/auth_routes.py` |
+| `POST` | `/api/auth/refresh` | Rotate refresh token -> new access JWT | Refresh token/cookie | Active user | `{refresh_token?}` or cookie | `RefreshResponse` + `Set-Cookie` | `backend/auth_routes.py` |
+| `POST` | `/api/auth/logout` | Revoke refresh token & clear cookie | Optional token/cookie | Any | `{refresh_token?}` or cookie | `{logged_out: true}` | `backend/auth_routes.py` |
+| `GET` | `/api/auth/me` | Current user profile | Bearer JWT | Any active | — | `UserSummary` | `backend/auth_routes.py` |
+| `POST` | `/api/auth/employee/check-email` | Check employee onboarding status | No (rate-limited) | Public | `{email}` | `{email, status, expires_at?}` | `backend/auth_routes.py` |
+| `POST` | `/api/auth/employee/activate` | Activate approved employee via `WD-...` code | No (rate-limited + locked) | Approved email | `{email, activation_code, full_name, password}` | `LoginResponse` + `Set-Cookie` | `backend/auth_routes.py` |
+| `POST` | `/api/auth/invitations` | Legacy email-link invitation create | Bearer JWT | Admin | `{email}` | `{invitation, invitation_url}` | `backend/auth_routes.py` |
+| `POST` | `/api/auth/invitations/{invitation_id}/revoke` | Revoke pending link invitation | Bearer JWT | Admin | `invitation_id` (UUID) | `InvitationSummary` | `backend/auth_routes.py` |
+| `GET` | `/api/auth/invitations/validate` | Validate legacy invite token | No | Public | `?token=...` | `{valid, email, expires_at}` | `backend/auth_routes.py` |
+| `POST` | `/api/auth/invitations/accept` | Accept legacy invite token | No | Invited email | `{token, full_name, password}` | `{activated, user}` | `backend/auth_routes.py` |
+| `GET` | `/api/admin/employees` | List employees + invitation states | Bearer JWT | Admin | `?status, ?search, ?limit, ?offset` | `{items, total}` | `backend/admin_employee_routes.py` |
+| `POST` | `/api/admin/employees/approve` | Approve email & return one-time code | Bearer JWT | Admin | `{email}` | `{employee, activation_code, expires_at, notice}` | `backend/admin_employee_routes.py` |
+| `POST` | `/api/admin/employees/invitations/{invitation_id}/revoke` | Revoke pending activation code | Bearer JWT | Admin | `invitation_id` (UUID) | `AdminEmployeeRecord` | `backend/admin_employee_routes.py` |
+| `POST` | `/api/admin/employees/{user_id}/suspend` | Deactivate employee & kill sessions | Bearer JWT | Admin | `user_id` (UUID) | `AdminEmployeeRecord` | `backend/admin_employee_routes.py` |
+| `POST` | `/api/admin/employees/{user_id}/reactivate` | Reactivate suspended employee | Bearer JWT | Admin | `user_id` (UUID) | `AdminEmployeeRecord` | `backend/admin_employee_routes.py` |
+| `POST` | `/api/admin/documents/upload` | Upload PDF/DOCX/TXT, store, chunk, embed | Bearer JWT | Admin | Multipart `file`, `title?`, `replace_existing?` | `DocumentSummary` (`201`) | `backend/document_routes.py` |
+| `GET` | `/api/admin/documents` | List documents with filters | Bearer JWT | Admin | `?status, ?file_type, ?include_deleted, ?search, ?limit, ?offset` | `DocumentListResponse` | `backend/document_routes.py` |
+| `GET` | `/api/admin/documents/{document_id}` | Get document metadata | Bearer JWT | Admin | `document_id` (UUID) | `DocumentSummary` | `backend/document_routes.py` |
+| `GET` | `/api/admin/documents/{document_id}/status` | Lightweight document status check | Bearer JWT | Admin | `document_id` (UUID) | `DocumentStatusResponse` | `backend/document_routes.py` |
+| `POST` | `/api/admin/documents/{document_id}/reindex` | Re-extract/re-embed from stored blob | Bearer JWT | Admin | `document_id` (UUID) | `DocumentSummary` | `backend/document_routes.py` |
+| `DELETE` | `/api/admin/documents/{document_id}` | Delete chunks + blob; mark `deleted` | Bearer JWT | Admin | `document_id` (UUID) | `DocumentDeleteResponse` | `backend/document_routes.py` |
+| `GET` | `/api/admin/conversations` | Audit all employee conversations | Bearer JWT | Admin | `?employee_id, ?search, ?date_from, ?date_to, ?include_deleted, ?limit, ?offset` | `AdminConversationListResponse` | `backend/admin_chat_routes.py` |
+| `GET` | `/api/admin/conversations/{conversation_id}` | Full conversation + citations + feedback | Bearer JWT | Admin | `conversation_id` (UUID) | `AdminConversationDetailResponse` | `backend/admin_chat_routes.py` |
+| `GET` | `/api/admin/feedback` | List employee answer feedback | Bearer JWT | Admin | `?rating, ?employee_id, ?date_from, ?date_to, ?limit, ?offset` | `AdminFeedbackListResponse` | `backend/admin_chat_routes.py` |
+| `GET` | `/api/admin/usage` | Token & latency telemetry breakdown | Bearer JWT | Admin | `?employee_id, ?provider, ?status, ?date_from, ?date_to, ?limit, ?offset` | `AdminUsageResponse` | `backend/admin_chat_routes.py` |
+| `GET` | `/api/admin/overview` | Dashboard KPIs + recent 12 audit events | Bearer JWT | Admin | — | `AdminOverviewResponse` | `backend/admin_analytics_routes.py` |
+| `GET` | `/api/admin/analytics` | Daily questions, feedback, docs, providers | Bearer JWT | Admin | — | `AdminAnalyticsResponse` | `backend/admin_analytics_routes.py` |
+| `GET` | `/api/admin/settings` | Sanitized non-secret runtime settings | Bearer JWT | Admin | — | `AdminSafeSettingsResponse` | `backend/admin_analytics_routes.py` |
+| `POST` | `/api/chat/ask` | Grounded RAG question & answer turn | Bearer JWT | Any active | `{question, conversation_id?}` | `ChatAskResponse` | `backend/chat_routes.py` |
+| `GET` | `/api/chat/conversations` | List caller's active conversations | Bearer JWT | Any active | `?limit, ?offset` | `ConversationListResponse` | `backend/chat_routes.py` |
+| `GET` | `/api/chat/conversations/{conversation_id}` | Caller's conversation messages | Bearer JWT | Owner | `conversation_id` (UUID) | `ConversationDetailResponse` | `backend/chat_routes.py` |
+| `PATCH` | `/api/chat/conversations/{conversation_id}` | Rename caller's conversation | Bearer JWT | Owner | `{title}` | `ConversationSummary` | `backend/chat_routes.py` |
+| `DELETE` | `/api/chat/conversations/{conversation_id}` | Soft-delete from caller's view | Bearer JWT | Owner | `conversation_id` (UUID) | `ConversationDeleteResponse` | `backend/chat_routes.py` |
+| `POST` | `/api/chat/messages/{message_id}/feedback` | Submit 1 helpful/unhelpful rating | Bearer JWT | Owner | `{rating, reason?}` | `FeedbackOut` (`201`) | `backend/chat_routes.py` |
+| `GET` | `/api/chat/messages/{message_id}/citations` | Read citations for owned message | Bearer JWT | Owner | `message_id` (UUID) | `MessageCitationsResponse` | `backend/chat_routes.py` |
+
+---
+
+## 5. Complete Database Reference (Neon PostgreSQL 18.7 + `pgvector 0.8.7`)
+
+### 5.1 Alembic Revision Chain
+
+| Revision | Parent | Summary |
+|---|---|---|
+| `20261202_0001` | `<base>` | Creates `users`, `invitations`, `refresh_tokens`, `audit_logs` |
+| `20261202_0002` | `20261202_0001` | Runs `CREATE EXTENSION IF NOT EXISTS vector`; creates `documents`, `document_chunks` (`vector(768)` + `ix_document_chunks_embedding_hnsw USING hnsw (embedding vector_cosine_ops)`) |
+| `20261202_0003` | `20261202_0002` | Creates `conversations`, `messages`, `message_citations`, `feedback`, `usage_events` |
+| `20261202_0004` | `20261202_0003` | Adds `activation_code_hash`, `failed_attempts`, `locked_at` to `invitations` |
+| `20261203_0005` (`head`) | `20261202_0004` | Creates isolated `document_blobs` (`BYTEA` on Postgres, `LargeBinary` on SQLite) |
+
+### 5.2 Tables, Columns, Keys & Constraints (`backend/models.py`)
+
+1. **`users`**: `id` (UUID PK), `email` (`VARCHAR(320)` unique, indexed), `password_hash` (`VARCHAR(512)`), `full_name` (`VARCHAR(200)`), `role` (`CHECK role IN ('admin','employee')`), `is_active` (bool), `token_version` (int, incremented on suspension), `created_at`, `updated_at`, `last_login_at`. Index: `(role, is_active)`.
+2. **`invitations`**: `id` (UUID PK), `email`, `token_hash` (unique `CHAR(64)`), `activation_code_hash` (indexed), `failed_attempts` (`int`), `locked_at`, `invited_by` (`FK users.id ON DELETE RESTRICT`), `expires_at`, `accepted_at`, `revoked_at`, `created_at`. Partial unique index `uq_invitations_pending_email` on `(email) WHERE accepted_at IS NULL AND revoked_at IS NULL`.
+3. **`refresh_tokens`**: `id` (UUID PK), `user_id` (`FK users.id ON DELETE CASCADE`), `token_hash` (unique `VARCHAR(64)`), `expires_at`, `revoked_at`, `created_at`, `replaced_by_token_id` (`FK refresh_tokens.id ON DELETE SET NULL`).
+4. **`audit_logs`**: `id` (UUID PK), `actor_user_id` (`FK users.id ON DELETE SET NULL`), `action` (`VARCHAR(100)`), `target_type`, `target_id`, `created_at`, `metadata` (`JSONB` / `JSON`).
+5. **`documents`**: `id` (UUID PK), `title`, `original_filename`, `storage_key` (unique), `file_type` (`pdf/docx/txt`), `file_size` (`>0`), `checksum`, `status` (`uploaded/processing/indexed/failed/deleted`), `uploaded_by` (`FK users.id ON DELETE RESTRICT`), `created_at`, `updated_at`, `indexed_at`, `error_message`. Partial unique index `uq_documents_active_checksum` (`status != 'deleted'`).
+6. **`document_chunks`**: `id` (UUID PK), `document_id` (`FK documents.id ON DELETE CASCADE`), `chunk_index` (`>=0`), `content` (`Text`), `embedding` (`vector(768)`), `token_count` (`>0`), `metadata` (`JSONB` page/heading), `created_at`. Unique `(document_id, chunk_index)`; HNSW index `ix_document_chunks_embedding_hnsw` (`vector_cosine_ops`).
+7. **`document_blobs`**: `id` (UUID PK), `storage_key` (unique `VARCHAR(512)`), `document_id` (nullable `FK documents.id ON DELETE CASCADE`), `content_bytes` (`BYTEA`), `content_type`, `file_size` (`>0`), `checksum_sha256` (`VARCHAR(64)`), `created_at`. Partial unique index `uq_document_blobs_document_id` (`document_id IS NOT NULL`). Isolated so normal `documents`/`document_chunks` queries never scan binary payloads.
+8. **`conversations`**: `id` (UUID PK), `employee_id` (`FK users.id ON DELETE RESTRICT`), `title`, `created_at`, `updated_at`, `deleted_at` (soft delete).
+9. **`messages`**: `id` (UUID PK), `conversation_id` (`FK conversations.id ON DELETE RESTRICT`), `role` (`user/assistant`), `content`, `provider`, `model_name`, `latency_ms` (`>=0`), `token_usage` (`JSONB`), `created_at`.
+10. **`message_citations`**: `id` (UUID PK), `message_id` (`FK messages.id ON DELETE RESTRICT`), `document_id` (`FK documents.id ON DELETE RESTRICT`), `chunk_id` (`FK document_chunks.id ON DELETE SET NULL`), `source_chunk_id`, `document_title_snapshot`, `original_filename_snapshot`, `page_number`, `supporting_excerpt`, `relevance_score` (`-1..1`), `citation_rank` (`>=0`). *(Snapshots preserve citation text cleanly even after `DocumentBlob` and `DocumentChunk` deletion!)*
+11. **`feedback`**: `id` (UUID PK), `message_id` (`FK messages.id ON DELETE RESTRICT`), `employee_id` (`FK users.id ON DELETE RESTRICT`), `rating` (`helpful/unhelpful`), `reason`, `created_at`, `updated_at`. Unique `(message_id, employee_id)`.
+12. **`usage_events`**: `id` (UUID PK), `employee_id` (`FK users.id ON DELETE RESTRICT`), `conversation_id` (`FK conversations.id ON DELETE SET NULL`), `message_id` (`FK messages.id ON DELETE SET NULL`), `provider`, `model_name`, `input_tokens`, `output_tokens`, `latency_ms`, `status` (`success/no_evidence/error/rate_limited/timeout`), `created_at`.
+
+---
+
+## 6. Complete Configuration & Environment Reference
+
+Root `.env` sits at `C:\TinyLM\.env` (Git-ignored by `.gitignore`). `load_project_dotenv()` loads keys cleanly in non-test runs without overriding explicitly exported process env vars.
+
+| Variable | Purpose | Req / Opt | Used By | Safe Placeholder Example |
+|---|---|---|---|---|
+| `DATABASE_URL` | PostgreSQL/SQLite DSN (normalized to `+psycopg`) | Required (DB) | `database.py`, `alembic/env.py`, `config.py` | `postgresql+psycopg://USER:PASS@HOST-pooler.neon.tech/neondb?sslmode=require` |
+| `JWT_SECRET` | HS256 signing secret (`>= 32` chars) | Required (Auth) | `config.py`, `auth_routes.py`, `auth_dependencies.py` | `REPLACE_WITH_64_CHAR_HEX_SECRET` |
+| `GEMINI_API_KEY` | Google Gemini Developer API key (`x-goog-api-key`) | Required (Gemini) | `config.py`, `llm_provider.py`, `embeddings.py` | `REPLACE_WITH_GEMINI_KEY` |
+| `DOCUMENT_STORAGE_PROVIDER` | `local`, `neon_db`, or `cloudflare_r2` | Optional (`local` default) | `config.py`, `lifespan.py`, `storage.py` | `neon_db` |
+| `EMBEDDING_PROVIDER` | `deterministic` or `gemini` | Optional (`deterministic` default) | `config.py`, `lifespan.py`, `embeddings.py` | `gemini` |
+| `LLM_PROVIDER` | `gemini` or `tinylm` | Optional (`gemini` default) | `config.py`, `lifespan.py`, `llm_provider.py` | `gemini` |
+| `GEMINI_MODEL` | Generation model ID | Optional (`gemini-3.5-flash-lite`) | `config.py`, `GeminiProvider` | `gemini-3.5-flash-lite` |
+| `GEMINI_EMBEDDING_MODEL` | Embedding model ID | Optional (`gemini-embedding-001`) | `config.py`, `GeminiEmbeddingProvider` | `gemini-embedding-001` |
+| `EMBEDDING_DIMENSION` | Vector length (`64..3072`) | Optional (`768`) | `config.py`, `embeddings.py`, `models.py` | `768` |
+| `GEMINI_TIMEOUT_SECONDS` | Generation HTTP timeout (`1..120`) | Optional (`20.0`) | `config.py`, `GeminiProvider` | `20` |
+| `COOKIE_SECURE` | `false` (HTTP `SameSite=Lax`) / `true` (HTTPS `SameSite=None; Secure`) | Optional (`false`) | `config.py`, `auth_routes.py` | `false` (local) / `true` (HTTPS prod) |
+| `TINYLM_ALLOWED_ORIGINS` | Comma-list or JSON CORS origins (`CORS_ALLOWED_ORIGINS` alias; `*` forbidden) | Optional (`localhost` defaults) | `config.py`, `app.py` | `https://your-app.vercel.app` |
+| `FRONTEND_BASE_URL` | Base origin for legacy invite links | Optional (`http://localhost:5173`) | `config.py`, `auth_routes.py` | `https://your-app.vercel.app` |
+| `TINYLM_HOST` / `TINYLM_PORT` | Uvicorn bind host/port | Optional (`127.0.0.1:8000`) | `config.py`, `main.py` | `127.0.0.1` / `8000` |
+| `TINYLM_FAIL_FAST_ON_STARTUP` | Re-raise DB/storage/model startup errors | Optional (`false`) | `config.py`, `lifespan.py` | `true` (cloud prod) |
+| `ACCESS_TOKEN_EXPIRE_MINUTES` | Access JWT TTL (`15`) | Optional | `config.py`, `auth_routes.py` | `15` |
+| `REFRESH_TOKEN_EXPIRE_DAYS` | Refresh session TTL (`7`) | Optional | `config.py`, `auth_routes.py` | `7` |
+| `INVITATION_TOKEN_EXPIRE_HOURS` | Invite/activation expiry (`72`) | Optional | `config.py`, `admin_employee_routes.py` | `72` |
+| `EXPOSE_DEV_INVITE_URL` | Return dev invite URL on legacy `/invitations` | Optional (`true`) | `config.py`, `lifespan.py` | `false` |
+| `LOGIN_MAX_ATTEMPTS` / `LOGIN_WINDOW_SECONDS` | Brute-force lockout (`5` / `300s`) | Optional | `config.py`, `auth_routes.py` | `5` / `300` |
+| `LOCAL_DOCUMENT_STORAGE_DIR` | Local store dir when `DOCUMENT_STORAGE_PROVIDER=local` | Optional (`data/document_store`) | `config.py`, `LocalDocumentStorage` | `data/document_store` |
+| `MAX_UPLOAD_FILE_BYTES` | Upload size cap (`15728640` = 15 MB) | Optional | `config.py`, `app.py`, `storage.py` | `15728640` |
+| `R2_ENDPOINT_URL`, `R2_BUCKET_NAME`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | Cloudflare R2 S3 credentials | Only if `cloudflare_r2` | `lifespan.py`, `CloudflareR2Storage` | *(unused with `neon_db`)* |
+| `CHUNK_SIZE` / `CHUNK_OVERLAP` | Chunk chars (`500` / `100`) | Optional | `config.py`, `document_routes.py` | `500` / `100` |
+| `RAG_TOP_K`, `RAG_MIN_SIMILARITY`, `RAG_SEMANTIC_MIN_SIMILARITY`, `RAG_MAX_CONTEXT_CHARS`, `MAX_OUTPUT_TOKENS` | RAG retrieval & generation bounds (`5`, `0.15`, `0.58` semantic floor, `3000`, `512`) | Optional | `config.py`, `chat_routes.py`, `rag_answer.py` | `5`, `0.15`, `0.58`, `3000`, `512` |
+| `TRUSTED_PROXY_IPS` | Comma-list or `render` preset of trusted proxy CIDRs for `X-Forwarded-For` | Optional (`""` = ignore header) | `config.py`, `security.py`, `auth_routes.py` | `render` (Render deploy) |
+| `TINYLM_ENABLE_LEGACY_GENERATE` | Override legacy PyTorch `/api/generate` activation (`None` = disabled in Gemini mode) | Optional (`None`) | `config.py`, `lifespan.py`, `routes.py` | `false` / unset (Gemini mode) |
+| `CHAT_MAX_QUESTION_CHARS`, `CHAT_RATE_LIMIT_MAX_REQUESTS`, `CHAT_RATE_LIMIT_WINDOW_SECONDS` | Chat input & rate limits (`2000`, `20`, `60s`) | Optional | `config.py`, `chat_routes.py` | `2000`, `20`, `60` |
+| `TINYLM_CHECKPOINT_PATH`, `TINYLM_VOCAB_PATH`, `TINYLM_MERGES_PATH`, `TINYLM_TOKENIZER_TYPE`, `TINYLM_DEVICE` | Legacy TinyLM BPE-512 paths | Optional | `config.py`, `lifespan.py` | `checkpoints/bpe_512/best.pt` |
+| `TINYLM_LOAD_DOTENV` / `TINYLM_DISABLE_DOTENV` | Force/disable `.env` loading inside Python | Optional | `config.py` | *(unset normally)* |
+| `BOOTSTRAP_ADMIN_EMAIL`, `BOOTSTRAP_ADMIN_FULL_NAME`, `BOOTSTRAP_ADMIN_PASSWORD` | One-time CLI admin setup inputs (transient only) | Optional (CLI) | `bootstrap_admin.py` | *(supply via temporary env)* |
+| `VITE_API_BASE_URL` | Frontend build-time backend origin (`""` uses Vite dev proxy) | Optional (`""`) | `frontend/src/services/apiClient.ts` | `https://your-api.onrender.com` |
+
+*Current local/staging `.env` sets*: `DATABASE_URL`, `GEMINI_API_KEY`, `JWT_SECRET`, `DOCUMENT_STORAGE_PROVIDER=neon_db`, `EMBEDDING_PROVIDER=gemini`, `LLM_PROVIDER=gemini`, with `COOKIE_SECURE=false` for local HTTP testing. Never edit `.env` to commit or share, and never set `COOKIE_SECURE=true` unless both frontend and backend are served over HTTPS.
+
+---
+
+## 7. Local Development, Testing & Maintenance Guide (Windows PowerShell)
+
+*Note: Commands that write/migrate the database are explicitly marked `[DB WRITE / MIGRATION]` — do NOT execute blindly.*
+
+1. **Activate Python virtual environment**:
+   ```powershell
+   C:\TinyLM\.venv\Scripts\Activate.ps1
+   ```
+2. **Install backend dependencies** *(adds/updates packages in `.venv`)*:
+   ```powershell
+   .venv\Scripts\python.exe -m pip install -r requirements.txt
+   ```
+3. **Start FastAPI backend**:
+   ```powershell
+   .venv\Scripts\python.exe -m backend.main
+   # Or with reload / explicit proxy headers:
+   .venv\Scripts\python.exe -m uvicorn backend.app:create_app --factory --host 127.0.0.1 --port 8000 --reload
+   ```
+4. **Start React frontend dev server** *(proxies `/api` & `/health` -> `127.0.0.1:8000`)*:
+   ```powershell
+   npm.cmd --prefix C:\TinyLM\frontend run dev
+   ```
+5. **Build frontend production bundle**:
+   ```powershell
+   npm.cmd --prefix C:\TinyLM\frontend run build
+   ```
+6. **Run full backend test suite** *(isolated from `.env` automatically)*:
+   ```powershell
+   .venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py" -v
+   ```
+7. **Run frontend unit tests (Vitest)**:
+   ```powershell
+   npm.cmd --prefix C:\TinyLM\frontend run test
+   ```
+8. **Check current live Alembic revision** *(read-only)*:
+   ```powershell
+   .venv\Scripts\python.exe -m alembic current
+   ```
+9. **Inspect Alembic migration history** *(read-only)*:
+   ```powershell
+   .venv\Scripts\python.exe -m alembic history -v
+   ```
+10. **Create / apply a new migration safely**:
+    - Autogenerate revision script `[LOCAL FILE WRITE]`: `.venv\Scripts\python.exe -m alembic revision --autogenerate -m "describe change"`
+    - Preview SQL without executing `[READ-ONLY]`: `.venv\Scripts\python.exe -m alembic upgrade head --sql`
+    - Apply forward migration `[DB WRITE / MIGRATION]`: `.venv\Scripts\python.exe -m alembic upgrade head`
+11. **Inspect backend health** *(while backend is running on port 8000)*:
+    ```powershell
+    Invoke-RestMethod -Uri http://127.0.0.1:8000/health
+    ```
+12. **Troubleshoot database connection**:
+    - Check `.env` `DATABASE_URL` includes `?sslmode=require` and uses Neon `-pooler` hostname.
+    - Verify `psycopg` is installed (`.venv\Scripts\python.exe -c "import psycopg; print(psycopg.__version__)"`).
+    - Allow ~1–3 seconds if Neon serverless compute auto-suspended after 5 min idle.
+13. **Troubleshoot Gemini API connection**:
+    - Verify `GEMINI_API_KEY` in `.env` has no stray spaces/quotes and Free Tier quota (`RPM`/`RPD`) was not hit (`429`).
+    - Confirm `GEMINI_MODEL` (`gemini-3.5-flash-lite`) and `GEMINI_EMBEDDING_MODEL` (`gemini-embedding-001`) are valid API model IDs.
+14. **Troubleshoot frontend/backend CORS**:
+    - Local Vite dev uses `vite.config.ts` proxy (`VITE_API_BASE_URL=` empty -> same origin `http://localhost:5173`).
+    - Cross-origin deployments require exact scheme + host + port (no trailing slash) in `TINYLM_ALLOWED_ORIGINS`, plus `COOKIE_SECURE=true` only over HTTPS.
+15. **Troubleshoot document ingestion**:
+    - Uploads fail with `413` above `15 MB`; `422` if file signature spoofs extension or TXT contains null bytes; `status='failed'` in DB with sanitized `error_message` if PDF is encrypted or scanned image-only without OCR text layer.
+
+---
+
+## 8. Deployment Configuration Reference & Known Limitations
+
+- **Recommended Hosting Stack (`₹0/month` Personal Learning / Synthetic Demo ONLY)**:
+  - **Frontend**: Vercel Hobby (`frontend/` root, `npm run build` -> `dist/`, build env `VITE_API_BASE_URL=https://<api>`, configured with `frontend/vercel.json` for SPA fallback + security headers). **Ineligible for commercial company production** per Vercel Hobby ToS.
+  - **Backend**: Render Free (`512 MB RAM`, `0.1 vCPU`, `15-min` sleep, `--workers 1 --proxy-headers`; Gemini mode skips eager PyTorch/TinyLM loading to conserve RAM and returns HTTP `403` on `/api/generate`).
+  - **Database & Blobs**: Neon Free PostgreSQL (`1 GB` storage, `100 CU-hours/month`, `5-min` auto-suspend).
+  - **AI**: Gemini Developer Free Tier (**Permits Google human review & training on unpaid inputs — NEVER upload real confidential company documents without upgrading to Paid/DPA tier!**).
+- **Known Architectural Limitations & Pending Improvements**:
+  - Single-worker in-memory rate limiters reset on container restart/sleep.
+  - Legacy `get_admin_analytics` aggregates `UsageEvent`/`Document` in Python rather than SQL `GROUP BY`; `admin_list_conversations` performs per-row message count queries.
+  - Very large dense text PDFs/TXTs run chunk embeddings synchronously during the HTTP upload request.
+  - No automated off-site `pg_dump` schedule or DB quota alert webhook is configured yet.

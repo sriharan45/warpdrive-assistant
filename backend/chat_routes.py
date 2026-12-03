@@ -1,0 +1,619 @@
+"""Authenticated Employee Chat, Conversation, Citation, and Feedback APIs (Phase 23)."""
+
+from __future__ import annotations
+
+import logging
+import uuid
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, selectinload
+
+from backend.auth_dependencies import get_current_user
+from backend.config import BackendSettings
+from backend.database import get_db_session
+from backend.embeddings import EmbeddingProvider
+from backend.llm_provider import (
+    ConversationTurn,
+    LLMProviderAuthError,
+    LLMProviderConfigError,
+    LLMProviderError,
+    LLMProviderRateLimitError,
+    LLMProviderTimeoutError,
+    LLMProviderUnavailableError,
+    ModelProvider,
+)
+from backend.models import AuditLog, Conversation, Feedback, Message, MessageCitation, UsageEvent, User, utcnow
+from backend.rag_answer import run_rag_answer_pipeline
+from backend.security import SlidingWindowRateLimiter, sanitize_audit_metadata
+from backend.chat_schemas import (
+    ChatAskRequest,
+    ChatAskResponse,
+    ChatMessageOut,
+    CitationOut,
+    ConversationDeleteResponse,
+    ConversationDetailResponse,
+    ConversationListResponse,
+    ConversationSummary,
+    ConversationUpdateRequest,
+    FeedbackOut,
+    FeedbackSubmitRequest,
+    MessageCitationsResponse,
+)
+
+
+logger = logging.getLogger("tinylm.chat")
+
+chat_router = APIRouter(prefix="/api/chat", tags=["chat"])
+
+
+def to_citation_out(row: MessageCitation) -> CitationOut:
+    """Convert MessageCitation ORM row into sanitized API response schema."""
+    return CitationOut(
+        id=row.id,
+        document_id=row.document_id,
+        document_title=row.document_title_snapshot,
+        chunk_id=row.source_chunk_id,
+        original_filename=row.original_filename_snapshot,
+        page_number=row.page_number,
+        supporting_excerpt=row.supporting_excerpt,
+        source_relevance_score=round(float(row.relevance_score), 4),
+    )
+
+
+def to_feedback_out(row: Feedback) -> FeedbackOut:
+    """Convert Feedback ORM row into API response schema."""
+    return FeedbackOut(
+        id=row.id,
+        message_id=row.message_id,
+        employee_id=row.employee_id,
+        rating=row.rating,  # type: ignore[arg-type]
+        reason=row.reason,
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+    )
+
+
+def build_chat_messages_out(
+    messages: list[Message],
+    *,
+    owner_user_id: uuid.UUID | None = None,
+) -> list[ChatMessageOut]:
+    """Serialize ordered messages along with nested citations and feedback."""
+    out: list[ChatMessageOut] = []
+    for msg in messages:
+        fb_row: Feedback | None = None
+        if msg.feedback_items:
+            if owner_user_id is not None:
+                fb_row = next((f for f in msg.feedback_items if f.employee_id == owner_user_id), None)
+            else:
+                fb_row = msg.feedback_items[0]
+        out.append(
+            ChatMessageOut(
+                id=msg.id,
+                role=msg.role,  # type: ignore[arg-type]
+                content=msg.content,
+                provider=msg.provider,
+                model_name=msg.model_name,
+                latency_ms=msg.latency_ms,
+                token_usage=msg.token_usage,
+                citations=[to_citation_out(c) for c in msg.citations],
+                feedback=to_feedback_out(fb_row) if fb_row is not None else None,
+                created_at=msg.created_at,
+            )
+        )
+    return out
+
+
+def _get_embedder_or_503(request: Request) -> EmbeddingProvider:
+    embedder = getattr(request.app.state, "embedding_provider", None)
+    emb_err = getattr(request.app.state, "embedding_error", None)
+    if embedder is None or emb_err is not None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Embedding service is unavailable.",
+        )
+    return embedder
+
+
+def _get_llm_provider_or_none(request: Request) -> ModelProvider | None:
+    provider = getattr(request.app.state, "llm_provider", None)
+    err = getattr(request.app.state, "llm_error", None)
+    if err is not None:
+        return None
+    return provider
+
+
+def _record_usage_event_isolated(
+    request: Request,
+    *,
+    employee_id: uuid.UUID,
+    conversation_id: uuid.UUID | None,
+    provider: str,
+    model_name: str,
+    latency_ms: int,
+    status_label: str,
+) -> None:
+    factory = getattr(request.app.state, "db_session_factory", None)
+    if factory is None:
+        return
+    try:
+        with factory() as s:
+            s.add(
+                UsageEvent(
+                    employee_id=employee_id,
+                    conversation_id=conversation_id,
+                    message_id=None,
+                    provider=provider,
+                    model_name=model_name,
+                    input_tokens=None,
+                    output_tokens=None,
+                    latency_ms=max(0, int(latency_ms)),
+                    status=status_label,
+                )
+            )
+            s.commit()
+    except Exception:
+        logger.warning("Failed to record failed chat usage event cleanly.")
+
+
+def _derive_conversation_title(question: str) -> str:
+    compact = " ".join(question.split())
+    if len(compact) <= 120:
+        return compact
+    return compact[:117].rstrip() + "..."
+
+
+def _get_owned_active_conversation(
+    session: Session,
+    conversation_id: uuid.UUID,
+    employee_id: uuid.UUID,
+    *,
+    with_messages: bool = False,
+) -> Conversation:
+    stmt = select(Conversation).where(
+        Conversation.id == conversation_id,
+        Conversation.employee_id == employee_id,
+        Conversation.deleted_at.is_(None),
+    )
+    if with_messages:
+        stmt = stmt.options(
+            selectinload(Conversation.messages).selectinload(Message.citations),
+            selectinload(Conversation.messages).selectinload(Message.feedback_items),
+        )
+    conv = session.scalar(stmt)
+    if conv is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Conversation not found.",
+        )
+    return conv
+
+
+@chat_router.post("/ask", response_model=ChatAskResponse)
+def ask_question(
+    request: Request,
+    body: ChatAskRequest,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_db_session),
+) -> ChatAskResponse:
+    """Authenticate employee, retrieve relevant doc chunks, and generate cited grounded answer."""
+    settings: BackendSettings = request.app.state.settings
+
+    limiter: SlidingWindowRateLimiter | None = getattr(request.app.state, "chat_rate_limiter", None)
+    if limiter is not None:
+        allowed, retry_after = limiter.allow_request(f"chat:{current_user.id}")
+        if not allowed:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many chat requests. Please wait before asking another question.",
+                headers={"Retry-After": str(retry_after)},
+            )
+
+    if len(body.question) > settings.chat_max_question_chars:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"Question exceeds maximum length of {settings.chat_max_question_chars} characters.",
+        )
+
+    embedder = _get_embedder_or_503(request)
+    llm_provider = _get_llm_provider_or_none(request)
+
+    existing_conv_id: uuid.UUID | None = None
+    history_turns: list[ConversationTurn] = []
+    if body.conversation_id is not None:
+        conv = _get_owned_active_conversation(
+            session,
+            body.conversation_id,
+            current_user.id,
+            with_messages=True,
+        )
+        existing_conv_id = conv.id
+        prior_msgs = conv.messages[-6:]
+        history_turns = [
+            ConversationTurn(role=m.role, content=m.content)  # type: ignore[arg-type]
+            for m in prior_msgs
+            if m.role in {"user", "assistant"}
+        ]
+    else:
+        conv = Conversation(
+            employee_id=current_user.id,
+            title=_derive_conversation_title(body.question),
+        )
+        session.add(conv)
+        session.flush()
+
+    configured_provider = settings.llm_provider
+    configured_model = (
+        settings.gemini_model if configured_provider == "gemini" else "tinylm-bpe-512"
+    )
+
+    try:
+        rag_res = run_rag_answer_pipeline(
+            session=session,
+            question=body.question,
+            embedding_provider=embedder,
+            llm_provider=llm_provider,
+            history=history_turns,
+            top_k=settings.rag_top_k,
+            min_similarity=settings.rag_min_similarity,
+            semantic_min_similarity=settings.rag_semantic_min_similarity,
+            max_context_chars=settings.rag_max_context_chars,
+            max_output_tokens=settings.max_output_tokens,
+        )
+    except LLMProviderRateLimitError as exc:
+        session.rollback()
+        _record_usage_event_isolated(
+            request,
+            employee_id=current_user.id,
+            conversation_id=existing_conv_id,
+            provider=configured_provider,
+            model_name=configured_model,
+            latency_ms=0,
+            status_label="rate_limited",
+        )
+        headers = {"Retry-After": str(exc.retry_after_seconds)} if exc.retry_after_seconds else None
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Answer generation quota or rate limit exceeded. Please try again later.",
+            headers=headers,
+        ) from exc
+    except LLMProviderTimeoutError as exc:
+        session.rollback()
+        _record_usage_event_isolated(
+            request,
+            employee_id=current_user.id,
+            conversation_id=existing_conv_id,
+            provider=configured_provider,
+            model_name=configured_model,
+            latency_ms=int(settings.gemini_timeout_seconds * 1000),
+            status_label="timeout",
+        )
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail="Answer generation timed out. Please retry.",
+        ) from exc
+    except (LLMProviderConfigError, LLMProviderAuthError, LLMProviderUnavailableError, LLMProviderError) as exc:
+        session.rollback()
+        _record_usage_event_isolated(
+            request,
+            employee_id=current_user.id,
+            conversation_id=existing_conv_id,
+            provider=configured_provider,
+            model_name=configured_model,
+            latency_ms=0,
+            status_label="error",
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Configured answer generation provider is currently unavailable.",
+        ) from exc
+
+    now = utcnow()
+    conv.updated_at = now
+
+    user_msg = Message(
+        conversation_id=conv.id,
+        role="user",
+        content=body.question,
+    )
+    session.add(user_msg)
+    session.flush()
+
+    token_usage_payload = {
+        "input_tokens": rag_res.input_tokens,
+        "output_tokens": rag_res.output_tokens,
+        "finish_reason": rag_res.finish_reason,
+        "context_truncated": rag_res.context_truncated,
+        "has_evidence": rag_res.has_evidence,
+    }
+    assistant_msg = Message(
+        conversation_id=conv.id,
+        role="assistant",
+        content=rag_res.answer_text,
+        provider=rag_res.provider_name,
+        model_name=rag_res.model_name,
+        latency_ms=rag_res.latency_ms,
+        token_usage=token_usage_payload,
+    )
+    session.add(assistant_msg)
+    session.flush()
+
+    persisted_citations: list[MessageCitation] = []
+    for idx, cit in enumerate(rag_res.citations):
+        row = MessageCitation(
+            message_id=assistant_msg.id,
+            document_id=uuid.UUID(cit.document_id),
+            chunk_id=uuid.UUID(cit.chunk_id),
+            source_chunk_id=cit.chunk_id,
+            document_title_snapshot=cit.title,
+            original_filename_snapshot=cit.original_filename,
+            page_number=cit.page_number,
+            supporting_excerpt=cit.snippet,
+            relevance_score=float(cit.similarity_score),
+            citation_rank=idx,
+        )
+        session.add(row)
+        persisted_citations.append(row)
+
+    session.add(
+        UsageEvent(
+            employee_id=current_user.id,
+            conversation_id=conv.id,
+            message_id=assistant_msg.id,
+            provider=rag_res.provider_name,
+            model_name=rag_res.model_name,
+            input_tokens=rag_res.input_tokens,
+            output_tokens=rag_res.output_tokens,
+            latency_ms=rag_res.latency_ms,
+            status=rag_res.usage_status,
+        )
+    )
+    session.flush()
+    session.commit()
+
+    return ChatAskResponse(
+        conversation_id=conv.id,
+        conversation_title=conv.title,
+        user_message_id=user_msg.id,
+        assistant_message_id=assistant_msg.id,
+        answer=assistant_msg.content,
+        grounded=rag_res.has_evidence,
+        citations=[to_citation_out(c) for c in persisted_citations],
+        provider=rag_res.provider_name,
+        model_name=rag_res.model_name,
+        latency_ms=rag_res.latency_ms,
+        input_tokens=rag_res.input_tokens,
+        output_tokens=rag_res.output_tokens,
+        context_truncated=rag_res.context_truncated,
+        created_at=assistant_msg.created_at,
+    )
+
+
+@chat_router.get("/conversations", response_model=ConversationListResponse)
+def list_my_conversations(
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_db_session),
+) -> ConversationListResponse:
+    """List paginated active (non-deleted) conversations owned by the authenticated employee."""
+    base_filter = (
+        Conversation.employee_id == current_user.id,
+        Conversation.deleted_at.is_(None),
+    )
+    total = int(session.scalar(select(func.count()).select_from(Conversation).where(*base_filter)) or 0)
+    rows = session.scalars(
+        select(Conversation)
+        .where(*base_filter)
+        .order_by(Conversation.updated_at.desc(), Conversation.id.asc())
+        .limit(limit)
+        .offset(offset)
+    ).all()
+
+    items: list[ConversationSummary] = []
+    for conv in rows:
+        msg_count = int(
+            session.scalar(
+                select(func.count()).select_from(Message).where(Message.conversation_id == conv.id)
+            )
+            or 0
+        )
+        items.append(
+            ConversationSummary(
+                id=conv.id,
+                title=conv.title,
+                message_count=msg_count,
+                created_at=conv.created_at,
+                updated_at=conv.updated_at,
+            )
+        )
+    return ConversationListResponse(items=items, total=total)
+
+
+@chat_router.get("/conversations/{conversation_id}", response_model=ConversationDetailResponse)
+def get_my_conversation(
+    conversation_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_db_session),
+) -> ConversationDetailResponse:
+    """Return an owned active conversation and its chronological messages/citations."""
+    conv = _get_owned_active_conversation(
+        session,
+        conversation_id,
+        current_user.id,
+        with_messages=True,
+    )
+    return ConversationDetailResponse(
+        id=conv.id,
+        title=conv.title,
+        created_at=conv.created_at,
+        updated_at=conv.updated_at,
+        messages=build_chat_messages_out(conv.messages, owner_user_id=current_user.id),
+    )
+
+
+@chat_router.patch("/conversations/{conversation_id}", response_model=ConversationSummary)
+def update_my_conversation(
+    conversation_id: uuid.UUID,
+    body: ConversationUpdateRequest,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_db_session),
+) -> ConversationSummary:
+    """Allow an employee to rename their own non-deleted conversation."""
+    conv = _get_owned_active_conversation(session, conversation_id, current_user.id)
+    conv.title = body.title
+    conv.updated_at = utcnow()
+    session.commit()
+    msg_count = int(
+        session.scalar(
+            select(func.count()).select_from(Message).where(Message.conversation_id == conv.id)
+        )
+        or 0
+    )
+    return ConversationSummary(
+        id=conv.id,
+        title=conv.title,
+        message_count=msg_count,
+        created_at=conv.created_at,
+        updated_at=conv.updated_at,
+    )
+
+
+@chat_router.delete("/conversations/{conversation_id}", response_model=ConversationDeleteResponse)
+def soft_delete_my_conversation(
+    conversation_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_db_session),
+) -> ConversationDeleteResponse:
+    """Soft-delete conversation from employee view while preserving admin audit records."""
+    conv = _get_owned_active_conversation(session, conversation_id, current_user.id)
+    now = utcnow()
+    conv.deleted_at = now
+    conv.updated_at = now
+    session.add(
+        AuditLog(
+            actor_user_id=current_user.id,
+            action="conversation.soft_deleted",
+            target_type="conversation",
+            target_id=str(conv.id),
+            metadata_json=sanitize_audit_metadata({"employee_id": str(current_user.id)}),
+        )
+    )
+    session.commit()
+
+    return ConversationDeleteResponse(
+        deleted=True,
+        id=conv.id,
+        deleted_at=now,
+        retained_for_admin_audit=True,
+        detail=(
+            "Conversation removed from your view. Messages and citations remain retained for "
+            "authorized administrative audit."
+        ),
+    )
+
+
+@chat_router.post(
+    "/messages/{message_id}/feedback",
+    response_model=FeedbackOut,
+    status_code=status.HTTP_201_CREATED,
+)
+def submit_message_feedback(
+    message_id: uuid.UUID,
+    body: FeedbackSubmitRequest,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_db_session),
+) -> FeedbackOut:
+    """Submit single helpful/unhelpful feedback on an owned assistant message."""
+    row = session.execute(
+        select(Message, Conversation)
+        .join(Conversation, Message.conversation_id == Conversation.id)
+        .where(
+            Message.id == message_id,
+            Conversation.employee_id == current_user.id,
+            Conversation.deleted_at.is_(None),
+        )
+    ).first()
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Message not found.",
+        )
+    msg, conv = row
+    if msg.role != "assistant":
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Feedback can only be submitted for assistant responses.",
+        )
+
+    existing = session.scalar(
+        select(Feedback).where(
+            Feedback.message_id == msg.id,
+            Feedback.employee_id == current_user.id,
+        )
+    )
+    if existing is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Feedback has already been submitted for this response.",
+        )
+
+    fb = Feedback(
+        message_id=msg.id,
+        employee_id=current_user.id,
+        rating=body.rating,
+        reason=body.reason,
+    )
+    session.add(fb)
+    try:
+        session.flush()
+    except IntegrityError as exc:
+        session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Feedback has already been submitted for this response.",
+        ) from exc
+
+    session.add(
+        AuditLog(
+            actor_user_id=current_user.id,
+            action="feedback.submitted",
+            target_type="message",
+            target_id=str(msg.id),
+            metadata_json=sanitize_audit_metadata(
+                {"conversation_id": str(conv.id), "rating": body.rating}
+            ),
+        )
+    )
+    session.commit()
+    return to_feedback_out(fb)
+
+
+@chat_router.get("/messages/{message_id}/citations", response_model=MessageCitationsResponse)
+def get_message_citations(
+    message_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_db_session),
+) -> MessageCitationsResponse:
+    """Return citations for a specific message belonging to the authenticated employee."""
+    msg = session.scalar(
+        select(Message)
+        .join(Conversation, Message.conversation_id == Conversation.id)
+        .options(selectinload(Message.citations))
+        .where(
+            Message.id == message_id,
+            Conversation.employee_id == current_user.id,
+            Conversation.deleted_at.is_(None),
+        )
+    )
+    if msg is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Message not found.",
+        )
+    return MessageCitationsResponse(
+        message_id=msg.id,
+        citations=[to_citation_out(c) for c in msg.citations],
+    )

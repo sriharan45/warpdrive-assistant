@@ -1,0 +1,46 @@
+# Phase 21 — Final Review & Gate Verification
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+Phase Scope: Neon PostgreSQL / SQLAlchemy / Alembic infrastructure, Invitation Authentication, RBAC & Bootstrap Core
+
+---
+
+## 1. Summary of Files Created and Modified
+
+### Created
+- `C:\TinyLM\.env.example`: Placeholder-only environment template (`DATABASE_URL`, `JWT_SECRET`, expirations, CORS, frontend URL, server bounds).
+- `C:\TinyLM\alembic.ini`, `C:\TinyLM\alembic\env.py`, `C:\TinyLM\alembic\script.py.mako`, `C:\TinyLM\alembic\versions\20261202_0001_phase21_auth_core.py`: Alembic migration setup and reversible initial schema revision creating `users`, `invitations`, `refresh_tokens`, and `audit_logs`.
+- `C:\TinyLM\backend\database.py`: SQLAlchemy 2.x engine normalization (`psycopg 3`), Neon-ready pooling, SQLite FK support for isolated tests, transactional session scope, and `SELECT 1` health helper.
+- `C:\TinyLM\backend\models.py`: SQLAlchemy 2.x declarative models (`User`, `Invitation`, `RefreshToken`, `AuditLog`) with UUID PKs, UTC `TIMESTAMPTZ`, PostgreSQL `JSONB` variant, and constraints/indexes.
+- `C:\TinyLM\backend\security.py`: Argon2id password hashing, strength policy, SHA-256 token hashing, HS256 JWT issue/verify, `LoginRateLimiter`, and `sanitize_audit_metadata`.
+- `C:\TinyLM\backend\email_service.py`: `InvitationDeliveryProvider` protocol + `DevelopmentInvitationDelivery`.
+- `C:\TinyLM\backend\bootstrap_admin.py`: Secure one-time CLI bootstrap (`python -m backend.bootstrap_admin`) refusing repeat initialization.
+- `C:\TinyLM\backend\auth_schemas.py`, `C:\TinyLM\backend\auth_dependencies.py`, `C:\TinyLM\backend\auth_routes.py`: Pydantic auth/invitation schemas, `get_current_user` / `require_admin`, and endpoints (`/api/auth/login`, `/refresh`, `/logout`, `/me`, `/invitations`, `/invitations/{id}/revoke`, `/invitations/validate`, `/invitations/accept`).
+- `C:\TinyLM\tests\test_phase21_auth_and_db.py`: 12 comprehensive DB, migration, security, bootstrap, and auth/invitation API tests.
+- `C:\TinyLM\experiments\phase_21_*.txt`: All 8 required Phase 21 reports.
+
+### Modified
+- `C:\TinyLM\requirements.txt`: Appended Phase 21 libraries (`sqlalchemy>=2.0.0,<3.0.0`, `alembic>=1.13.0,<2.0.0`, `psycopg[binary]>=3.2.0,<4.0.0`, `argon2-cffi>=23.1.0,<26.0.0`, `PyJWT>=2.9.0,<3.0.0`) preserving `torch==2.15.0+cpu` and `datasets`.
+- `C:\TinyLM\backend\config.py`: Added validated DB, JWT, TTL, cookie, CORS, invitation, and rate-limiter settings while keeping Phase 18 defaults intact.
+- `C:\TinyLM\backend\lifespan.py`: Added optional DB initialization/health tracking, rate limiter, invitation delivery provider, and shutdown `db_engine.dispose()`.
+- `C:\TinyLM\backend\routes.py`: Updated `GET /health` to check `SELECT 1` DB readiness whenever `DATABASE_URL` is configured.
+- `C:\TinyLM\backend\app.py`: Enabled CORS credentials + `Authorization` header for explicit allow-listed origins and mounted `auth_router`.
+
+---
+
+## 2. Acceptance Criteria Checklist
+- [x] Alembic upgrade/downgrade migrations work cleanly (`20261202_0001`).
+- [x] Argon2id + JWT + rotating refresh token authentication works end-to-end.
+- [x] Invitation-only employee registration works (`validate`, `accept`, `revoke`, `expire`, `reuse` blocked, no self-registration).
+- [x] Admin vs Employee permissions enforced cleanly by backend (`401`/`403`).
+- [x] Security tests pass (SQLi, rate limit, reuse revocation, active deactivation, audit scrubbing).
+- [x] Existing `141` tests + `12` Phase 21 tests pass (`153 / 153 OK` in `40.914s`).
+- [x] All 6 checkpoints remain byte-for-byte unchanged (`SHA256` verified).
+- [x] No secrets exposed or committed; zero Git commits made.
+
+---
+
+## 3. Limitations & Pending Items
+1. **Live Neon PostgreSQL Execution Pending**: Because `DATABASE_URL` and local PostgreSQL binaries were absent in this environment, runtime execution was verified against isolated SQLite temp DBs (`PRAGMA foreign_keys=ON`) alongside explicit PostgreSQL dialect DDL compilation checks. Running `alembic upgrade head` and `python -m backend.bootstrap_admin` against a live Neon branch remains pending owner `DATABASE_URL` setup.
+2. **Email Provider Integration**: Invitations currently return the signed invite URL through `DevelopmentInvitationDelivery`; Phase 22+ / production will swap in an SMTP/transactional email provider when desired.
+3. **Next Phase**: Awaiting approval before beginning **Phase 22** (Cloudflare R2 Object Storage, Document Ingestion, Embeddings & pgvector Retrieval).

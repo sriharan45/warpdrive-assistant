@@ -1,0 +1,28 @@
+# Phase 24 — Frontend Architecture & Directory Structure Report
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+Frontend Root: `C:\TinyLM\frontend`
+
+---
+
+## 1. Technology Stack & Tooling
+
+- **Core Runtime**: React `19.2`, TypeScript `5.9` (strict mode), Vite `vite.config.ts` (with dev `/api` + `/health` proxy to `http://127.0.0.1:8000`).
+- **Styling & UI Primitives**: Tailwind CSS `3.4`, `class-variance-authority`, `clsx`, `tailwind-merge`, Lucide React icons, custom accessible `shadcn/ui`-patterned primitives (`Button`, `Input`, `Textarea`, `Label`, `Card`, `Badge`, `Skeleton`, `Dialog`).
+- **Routing & Data Fetching**: React Router DOM `v7` (`BrowserRouter` + role-gated `<ProtectedRoute>`), TanStack Query `v5`, Recharts `v2` (`BarChart`, `PieChart`, `ResponsiveContainer`), React Hook Form + Zod + `@hookform/resolvers`.
+- **Testing**: Vitest `3.2.7`, React Testing Library, `@testing-library/jest-dom`, `@testing-library/user-event`, `jsdom`.
+
+---
+
+## 2. Directory Organization (`C:\TinyLM\frontend\src`)
+
+- `src/app/`: Global application providers (`AuthContext.tsx`, `ThemeContext.tsx`).
+- `src/components/`: Reusable design primitives & guards (`ui.tsx`, `BrandMark.tsx`, `ThemeToggle.tsx`, `StateFeedback.tsx`, `ProtectedRoute.tsx`).
+- `src/layouts/`: Responsive application shell (`AdminLayout.tsx` desktop sidebar + mobile drawer).
+- `src/features/chat/`: Domain subcomponents (`CitationModal.tsx`).
+- `src/pages/`: Public & Employee routes (`LandingPage.tsx`, `AdminLoginPage.tsx`, `EmployeeLoginPage.tsx`, `EmployeeChatPage.tsx`) and Admin console routes (`src/pages/admin/AdminOverviewPage.tsx`, `AdminDocumentsPage.tsx`, `AdminEmployeesPage.tsx`, `AdminConversationsPage.tsx`, `AdminFeedbackPage.tsx`, `AdminAnalyticsPage.tsx`, `AdminSettingsPage.tsx`).
+- `src/services/`: Centralized API layer (`apiClient.ts`, `authService.ts`, `chatService.ts`, `adminService.ts`).
+- `src/types/`: Strict TypeScript API contracts (`api.ts`).
+- `src/utils/`: Utility helpers (`cn.ts`, `format.ts`).
+- `src/styles/`: Theme design tokens & base styles (`globals.css`).
+- `src/test/`: Vitest setup and end-to-end mocked UI test suite (`setup.ts`, `App.test.tsx`).

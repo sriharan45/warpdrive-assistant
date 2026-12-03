@@ -1,0 +1,62 @@
+TinyLM Phase 7 - Controlled Full Training Report
+Generated: 2026-12-02T11:02:25
+Python Executable: C:\TinyLM\.venv\Scripts\python.exe
+PyTorch Version: 2.15.0+cpu
+
+1. Pre-Training Audit Summary:
+   - Project root: C:\TinyLM
+   - Model config: configs/baseline.json (4 layers, hidden_dim=128, 4 heads, head_dim=32, context=128, ffn=512, dropout=0.1, FP32, CPU)
+   - Tokenizer vocabulary size: 94 tokens (tokenizer/char_vocab.json)
+   - Training dataset: 4,500 stories (data/processed/train.jsonl)
+   - Validation dataset: 500 stories (data/processed/validation.jsonl)
+   - Existing unit tests before training: 45/45 PASS (9.807s)
+   - Initialization: Random from-scratch initialization verified (833,792 trainable params)
+   - Pre-training checkpoints/ & training_log.jsonl: empty / absent (no overwrite)
+   - Pre-training system memory: 2.48 GB available of 15.71 GB total RAM (84% load), 8 logical CPUs / 4 PyTorch threads, CUDA=False
+
+2. Training Loss Progression:
+   - Initial training loss (step 1): 4.572179 (grad_norm=6.183903)
+   - Final training loss (step 1000):   2.122741 (grad_norm=1.776076)
+   - All logged metrics finite: True | grad_norm range: [0.7224, 6.1839]
+
+3. Validation Loss at Each Evaluation Interval:
+   - Step  100: val_loss=2.503085 | best_val_loss=2.503085 | train_loss=2.547666 | elapsed=21.281s
+   - Step  200: val_loss=2.394496 | best_val_loss=2.394496 | train_loss=2.346571 | elapsed=42.783s
+   - Step  300: val_loss=2.346259 | best_val_loss=2.346259 | train_loss=2.270066 | elapsed=65.178s
+   - Step  400: val_loss=2.321948 | best_val_loss=2.321948 | train_loss=2.367028 | elapsed=92.249s
+   - Step  500: val_loss=2.300593 | best_val_loss=2.300593 | train_loss=2.355040 | elapsed=114.944s
+   - Step  600: val_loss=2.258410 | best_val_loss=2.258410 | train_loss=2.265300 | elapsed=136.111s
+   - Step  700: val_loss=2.213248 | best_val_loss=2.213248 | train_loss=2.248060 | elapsed=164.152s
+   - Step  800: val_loss=2.147348 | best_val_loss=2.147348 | train_loss=2.205206 | elapsed=190.125s
+   - Step  900: val_loss=2.117671 | best_val_loss=2.117671 | train_loss=2.182016 | elapsed=214.155s
+   - Step 1000: val_loss=2.075402 | best_val_loss=2.075402 | train_loss=2.122741 | elapsed=236.056s
+
+4. Best Validation Loss:
+   - Best validation loss: 2.075402 (full precision in checkpoint: 2.075402)
+   - Achieved at step: 1000 (verified in best.pt step=1000)
+
+5. Total Training Duration:
+   - Total training duration (1,000 steps + 10 validation passes): 236.449s (3.94 min)
+
+6. Average Time per Training Step:
+   - Average wall-clock time per step (incl. periodic eval/checkpoint I/O): 0.2364s/step
+
+7. CPU and Memory Observations:
+   - Execution device: CPU only, FP32 (no CUDA calls)
+   - Post-training RAM: 1.93 GB available of 15.71 GB total (87% load)
+   - No memory pressure, OOMs, or thermal/CPU instability observed.
+
+8. Checkpoint Names, Sizes, and Reload Verification:
+   - checkpoints/best.pt:   10,072,073 bytes | step=1000 | best_val_loss=2.075402 | vocab_size=94 | seed=42
+   - checkpoints/latest.pt: 10,080,125 bytes | step=1000 | best_val_loss=2.075402 | vocab_size=94 | seed=42
+   - Reloaded best.pt recomputed validation loss: 2.075402 (matches saved 2.075402)
+   - Training log file: experiments/training_log.jsonl (16,054 bytes, 101 entries)
+
+9. Errors or Safety Stops:
+   - None. No NaN/Inf losses, no exploding gradients, no early-stopping trigger, no safety stops.
+
+10. Completion Status:
+   - Completed all 1,000 steps: True (final step=1000).
+   - No additional training runs launched.
+
+Overall Phase 7 Status: PASS

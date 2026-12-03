@@ -1,0 +1,118 @@
+# WarpDrive Assistant — Phase 19: Document Ingestion, RAG & Controlled Model Evaluation Plan
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+Mode: Evaluation & Architecture Plan Only (no retraining, weight changes, or document uploads in Phase 19)
+
+---
+
+## 1. Document Ingestion & Processing Workflow
+
+```text
+[Admin Uploads PDF/DOCX/TXT]
+        │
+        ▼
+[1. Validate Request & File]
+   - Extension whitelist (.pdf, .docx, .txt) + Magic-byte MIME verification
+   - File size cap (e.g., <= 15 MB) + non-empty check
+   - Compute content SHA-256 -> detect duplicate active documents
+        │
+        ▼
+[2. Store Raw Binary in Cloudflare R2]
+   - Key: docs/{doc_id}/v{version}_{sha256}.{ext}
+   - Insert `documents` row (`status='pending'`)
+        │
+        ▼
+[3. Extract & Clean Text (Bounded Worker)]
+   - TXT: UTF-8 strict/fallback decode + normalize whitespace
+   - DOCX: `python-docx` paragraphs + tables (ignore embedded macros/images)
+   - PDF: `pypdf` / `pymupdf` page-by-page extraction retaining `page_number`
+   - Strip control characters, collapse excessive newlines, fail cleanly on encrypted/empty PDFs
+        │
+        ▼
+[4. Chunk Text]
+   - Target chunk size: ~350–450 tokens (~1,400–1,800 chars), ~50-token (~200 char) overlap
+   - Preserve paragraph boundaries, section headings, and source `page_number`
+        │
+        ▼
+[5. Generate Embeddings (Batched)]
+   - Batch chunks (e.g., 32/batch) -> normalized unit vectors (`dim=D`)
+        │
+        ▼
+[6. Atomic DB Persistence (`pgvector`)]
+   - Single PostgreSQL transaction: delete stale chunks (if re-index/replace),
+     insert `document_chunks` + embeddings, update `documents` (`status='indexed'`, `chunk_count`, `indexed_at`)
+   - On error: set `status='failed'` + sanitized `error_message`; original file preserved in R2 for Retry
+```
+
+### Lifecycle Policies
+- **Duplicates**: Identical `content_sha256` warns Admin with options to cancel or replace existing record rather than duplicating vectors.
+- **Versioning & Replacement**: Replacing bumps `version += 1`, writes new R2 object, atomically swaps chunks inside a DB transaction, and deletes superseded R2 object post-commit.
+- **Retry & Re-index**: Admin clicks Re-index -> re-reads raw binary from R2 without requiring re-upload.
+- **Access Control & Citations**: Retrieval always filters `WHERE d.status = 'indexed' AND (d.access_scope = 'all_employees' OR :is_admin = true)`. Answers attach `{document_id, title, page_number, snippet, similarity_score}` citations.
+
+---
+
+## 2. Question Retrieval & Context Injection Flow
+
+1. Employee sends sanitized question (`prompt <= 4,000` chars).
+2. Backend embeds question using the exact same embedding model used during ingestion.
+3. Query Neon `pgvector` for top-`K` chunks (`K = 5` candidate pool, filtered by cosine similarity threshold e.g. `similarity >= 0.30` and `access_scope`).
+4. **No-Context Short-Circuit (Zero-Hallucination Guard)**: If 0 chunks exceed the minimum similarity threshold, skip LLM speculation or return an explicit grounded fallback: *"I could not find information about that in the approved WarpDrive company documents."* (setting `answered_from_context=false`).
+5. **Context Assembly**: Assemble top chunks within target prompt token budget along with system grounding instructions: answer strictly from the provided excerpts, cite sources, and state clearly if details are missing.
+
+---
+
+## 3. Critical Model Evaluation Plan (Existing TinyLM vs. Alternatives)
+
+### Why Existing `TinyLM` Cannot Be Assumed RAG-Capable
+Observed facts from Phases 13–16:
+- `checkpoints/bpe_512/best.pt` has **`940,800` parameters**, **`context_length = 128` BPE tokens** (~`300–350` English characters = **roughly 50–70 words total for prompt + retrieved context + answer combined!**), and was pretrained exclusively on **TinyStories** children's fiction (`step=3000`, `best_val_loss=2.859923`).
+- In Phase 16, questions (`"Why is the sky so blue today?"`) and instructions (`"Tell a short story about a kind bear."`) produced children's story continuations (`"Her mom said, 'You're math.'"`), frequent character drift, invented subword words, and near-zero `<EOS>` stopping (`< 0.001`).
+- **Implication for RAG**: A single realistic RAG prompt with 1 retrieved policy paragraph + system instruction + question (`~200–400` tokens) already exceeds TinyLM's entire `128`-token context window, truncating the instruction or retrieved evidence before generation even starts.
+
+Therefore, **Phase 20** will execute an objective, scripted benchmark (`experiments/phase_20_rag_evaluation.py`) BEFORE locking the production inference backend.
+
+### 3.1 Evaluation Criteria & Target Thresholds
+1. **Instruction Following**: Obeys system instruction to answer the question rather than continuing prose narratively.
+2. **Context Utilization**: Extracts exact numerical policies, dates, and steps present in retrieved excerpts.
+3. **Answer Accuracy**: Exact match / rubric score (`0–2`: Wrong, Partial, Correct) against ground-truth answers.
+4. **Faithfulness to Retrieved Docs**: Zero unsupported facts outside the provided context (`Faithfulness %`).
+5. **Hallucination Rate**: Frequency of fabricated policy rules, numbers, or names (`<= 5%` acceptable target for internal policy use).
+6. **Missing-Information Handling**: Explicitly declines / states missing info when asked an unanswerable question (`>= 95%` refusal accuracy).
+7. **Policy Question Performance**: Handles exceptions, eligibility, and multi-condition rules accurately.
+8. **Generation Latency**: End-to-end retrieval + generation time (`< 5s` target on cloud CPU/API).
+9. **Cloud CPU & RAM Footprint**: Peak RSS (`< 450 MB` required if targeting Render Free/Starter 512 MB).
+
+### 3.2 Representative Benchmark Dataset Structure (25–40 Sample Items)
+Stored as JSONL (`experiments/rag_eval_dataset.jsonl` in Phase 20 — using synthetic placeholder company policies, NOT confidential client docs yet):
+```json
+{
+  "eval_id": "POL-01",
+  "category": "leave_policy | expense_policy | security | onboarding | missing_info | conflicting_prompt",
+  "question": "How many days of annual PTO do full-time WarpDrive employees receive, and how many carry over?",
+  "expected_answer": "Full-time employees receive 20 PTO days per year; up to 5 unused days carry over into Q1.",
+  "relevant_document": "warpdrive_employee_handbook_sample.txt",
+  "relevant_section": "Section 4.1 - Paid Time Off",
+  "answerable": true,
+  "expected_missing_behavior": "N/A"
+}
+```
+Include at least **5–8 `answerable: false` negative controls** (e.g., *"What is WarpDrive's stock option strike price?"* when only travel/PTO docs exist) expecting explicit *"Not stated in approved documents"* refusal, plus **2 prompt-injection trap chunks** inside sample docs testing resistance.
+
+### 3.3 Alternatives Comparison Matrix
+
+| Dimension | 1. Existing TinyLM (940K) + RAG | 2. Local Open-Weight Small SLM (e.g., Qwen2.5-1.5B-Instruct / Llama-3.2-1B-Instruct Q4 GGUF) | 3. External LLM API (e.g., Gemini Flash / OpenAI mini via HTTPS) |
+|-----------|---------------------------------|---------------------------------------------------------------------------------------------|------------------------------------------------------------------|
+| **Instruction Following & Grounding** | Very weak (pretrained only on TinyStories; `context_length=128` truncates RAG context) | Moderate–Good (`4K–32K` context; instruction-tuned for Q&A & refusal) | High (`128K+` context; strong faithfulness, citation, and refusal accuracy) |
+| **Backend RAM / Hosting** | `~280–340 MB` RSS (fits 512 MB Render with care) | `~1.5–3.0 GB` RSS (requires **Render Standard $25/mo** or GPU; fails 512 MB) | **`< 150–180 MB` RSS** (no PyTorch weights in web RAM; thrives on Render Free/Starter `$0–$7/mo`) |
+| **CPU Latency** | `~0.5–1.5s` for 120 tokens (`~170–230 tok/s`) | `~5–25s` per answer on 1 shared/0.5 cloud vCPU (slow UX) | `~0.8–2.5s` TTFT/completion over HTTPS |
+| **Data Privacy** | 100% self-contained in backend | 100% self-contained in backend | Prompts + retrieved excerpts sent to API vendor (zero-retention / paid API terms avoid training) |
+| **Monthly Variable Cost** | `$0` model fee | `$0` per-token, `+$25/mo` minimum RAM tier | Pay-per-token (`~$0–$10/mo` at SME internal volume) |
+| **Maintenance** | High friction if fine-tuning/re-architecting | Medium (`llama.cpp`/ONNX runtime tuning in Docker) | Low (REST/SDK adapter, zero weight ops) |
+
+### 3.4 Recommended Decision Process (Phase 20 Execution Gate)
+1. **Step 1**: Build synthetic WarpDrive policy corpus (4–6 clean sample PDF/DOCX/TXT docs) and run retrieval quality evaluation first (`Recall@5` on chunking/embeddings).
+2. **Step 2**: Evaluate **Alternative 1 (Existing TinyLM + RAG)** cleanly on the exact same benchmark using its real `TinyLMInference` engine (no assumptions—measure exact Accuracy %, Faithfulness %, Hallucination %, Missing-Info refusal %, and Truncation %).
+3. **Step 3 (Gate Decision)**:
+   - Approve TinyLM ONLY IF Accuracy >= 80%, Faithfulness >= 90%, Missing-Info Refusal >= 90% (expected to fail due to `128`-token context and TinyStories pretraining).
+   - If TinyLM fails the quantitative gate, evaluate **Alternative 3 (External LLM API)** vs **Alternative 2 (1B–1.5B quantized local SLM)** behind the shared `ModelProvider` abstraction: recommend **Alternative 3** for free/low-cost Render (`$0–$7/mo`, `< 2s` latency, high accuracy, commercial API privacy tier) OR **Alternative 2** only if strict air-gapped/no-external-API compliance outweighs `$25+/mo` RAM cost and slower CPU latency.

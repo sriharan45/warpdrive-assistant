@@ -1,0 +1,72 @@
+# Phase 22 — Database Schema & Alembic Migrations Report
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+Revision: `20261202_0002` (down_revision: `20261202_0001`)
+
+---
+
+## 1. ORM Models Added (`C:\TinyLM\backend\models.py`)
+
+### Cross-Dialect Embedding Type (`EmbeddingVector`)
+- Implemented SQLAlchemy `TypeDecorator` (`cache_ok = True`) wrapping `sqlalchemy.JSON`:
+  - **PostgreSQL / Neon**: compiles to native `pgvector.sqlalchemy.Vector(768)`.
+  - **SQLite (isolated tests/CI)**: serializes/deserializes float lists cleanly as JSON without requiring native extension DLLs on Windows CI.
+
+### `documents` Table (`Document`)
+- Primary key: `id UUID PRIMARY KEY`
+- Metadata columns:
+  - `title VARCHAR(300) NOT NULL`
+  - `original_filename VARCHAR(300) NOT NULL`
+  - `storage_key VARCHAR(512) NOT NULL UNIQUE`
+  - `file_type VARCHAR(16) NOT NULL`
+  - `file_size INTEGER NOT NULL`
+  - `checksum VARCHAR(64) NOT NULL` (SHA-256 hex digest)
+  - `status VARCHAR(32) NOT NULL DEFAULT 'uploaded'`
+  - `uploaded_by UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT`
+  - `created_at TIMESTAMPTZ NOT NULL DEFAULT now()`
+  - `updated_at TIMESTAMPTZ NOT NULL DEFAULT now()`
+  - `indexed_at TIMESTAMPTZ NULL`
+  - `error_message TEXT NULL`
+- Constraints & Indexes:
+  - `ck_documents_document_file_type_valid`: `file_type IN ('pdf', 'docx', 'txt')`
+  - `ck_documents_document_status_valid`: `status IN ('uploaded', 'processing', 'indexed', 'failed', 'deleted')`
+  - `ck_documents_document_file_size_positive`: `file_size > 0`
+  - `uq_documents_active_checksum`: partial UNIQUE index on `(checksum) WHERE status != 'deleted'` — prevents accidental active duplicates while allowing clean re-upload after deletion.
+  - `ix_documents_status_updated`: composite index on `(status, updated_at)`.
+
+### `document_chunks` Table (`DocumentChunk`)
+- Primary key: `id UUID PRIMARY KEY`
+- Foreign key: `document_id UUID NOT NULL REFERENCES documents(id) ON DELETE CASCADE`
+- Chunk columns:
+  - `chunk_index INTEGER NOT NULL`
+  - `content TEXT NOT NULL`
+  - `embedding EmbeddingVector(768) NOT NULL` (`VECTOR(768)` on PostgreSQL)
+  - `token_count INTEGER NOT NULL`
+  - `metadata JSON/JSONB NOT NULL` (stores `document_id`, `title`, `original_filename`, `page_number`, `section_heading`)
+  - `created_at TIMESTAMPTZ NOT NULL DEFAULT now()`
+- Constraints & Indexes:
+  - `uq_document_chunks_doc_idx`: UNIQUE `(document_id, chunk_index)` preventing duplicate chunks per document.
+  - `ck_document_chunks_chunk_index_non_negative`: `chunk_index >= 0`
+  - `ck_document_chunks_chunk_token_count_positive`: `token_count > 0`
+  - `ix_document_chunks_document_id`: index on `document_id`
+  - `ix_document_chunks_embedding_hnsw` (PostgreSQL only):
+    `CREATE INDEX ix_document_chunks_embedding_hnsw ON document_chunks USING hnsw (embedding vector_cosine_ops)`
+
+---
+
+## 2. Reversible Alembic Migration (`alembic/versions/20261202_0002_phase22_rag_documents.py`)
+
+- `upgrade()`:
+  - On PostgreSQL: runs `CREATE EXTENSION IF NOT EXISTS vector`, creates `documents` and `document_chunks` with `JSONB` & `VECTOR(768)`, then creates `ix_document_chunks_embedding_hnsw`.
+  - On SQLite (test isolation): creates matching tables/constraints/partial unique index using `JSON`.
+- `downgrade()`:
+  - Drops `ix_document_chunks_embedding_hnsw` (PostgreSQL), `document_chunks` indexes/table, and `documents` indexes/table cleanly while leaving Phase 21 auth tables (`users`, `invitations`, `refresh_tokens`, `audit_logs`) intact.
+
+---
+
+## 3. Verification Results
+
+- PostgreSQL DDL compilation verified via `sqlalchemy.dialects.postgresql.dialect()`: confirmed `CREATE TABLE documents`, `CREATE TABLE document_chunks`, `VECTOR(768)`, `ON DELETE CASCADE`, and CHECK constraint names.
+- Migration upgrade/downgrade cycle (`head -> 20261202_0001 -> head` and `head -> base -> head`) tested cleanly via `alembic.command` in both `tests/test_phase21_auth_and_db.py` and `tests/test_phase22_documents_and_rag.py`.
+- `ON DELETE CASCADE` verified on live SQLite `PRAGMA foreign_keys=ON`: deleting a `Document` deletes its `DocumentChunk` rows automatically.
+- Live Neon PostgreSQL execution of `CREATE EXTENSION IF NOT EXISTS vector` and HNSW index creation remains pending `DATABASE_URL` configuration.

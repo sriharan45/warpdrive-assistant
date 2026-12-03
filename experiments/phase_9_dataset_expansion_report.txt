@@ -1,0 +1,80 @@
+TinyLM Phase 9 - Curated Dataset Expansion & Quality Audit Report (Updated for Phase 9.1 Independent Validation)
+Generated: 2026-12-02T11:28:51
+Python Executable: C:\TinyLM\.venv\Scripts\python.exe
+
+1. Dataset Source & License:
+   - Dataset: roneneldan/TinyStories (https://huggingface.co/datasets/roneneldan/TinyStories)
+   - License: cdla-sharing-1.0
+   - Attribution: Ronen Eldan & Yuanzhi Li (2023), 'TinyStories: How Small Can Language Models Be and Still Speak Coherent English?' (https://arxiv.org/abs/2305.07759)
+   - Access Date (UTC): 2026-12-02T05:57:06+00:00
+   - Source Split / Format: train (parquet, 2,119,719 total train examples)
+
+2. Dataset Selection Methodology:
+   - Streamed sequentially from roneneldan/TinyStories train split without downloading the full 1.00 GB archive.
+   - Selection rules: non-empty UTF-8 English narrative >= 128 chars, <= 4,000 chars, >= 20 words, >= 0.60 ASCII letter ratio, sentence punctuation present, mean word length in [2.0, 15.0].
+   - Rejection rules: invalid schema/type, empty/whitespace, encoding corruption (U+FFFD, control chars, CP1252/Latin-1 mojibake), HTML tags/URLs, metadata headers, short fragments, length outliers, non-English/malformed text, exact duplicates, and near-duplicates (normalized fingerprint or word 4-gram Jaccard >= 0.80).
+   - Phase 9.1 validation independence: replaced all 419 validation stories overlapping with baseline train/val with 419 fresh qualifying stories from the same TinyStories source.
+
+3. Exact Record Counts:
+   - Total inspected from stream: 18,015
+   - Total accepted curated stories: 16,500
+   - Expanded training split: 15,000 stories (unchanged from Phase 9)
+   - Expanded validation split: 1,500 stories (1,081 kept + 419 independent replacements)
+
+4. Rejection Statistics:
+   - Total quality rejections: 1,096
+   - encoding_corruption: 1,089
+   - unusually_long_record: 7
+   - Baseline overlap replacements in validation: 419
+
+5. Data Quality Results:
+   - Training chars: total=13,416,620, mean=894.44, median=783.0, min=205, max=3926
+   - Training length buckets: {'128_to_255': 4, '256_to_511': 611, '512_to_1023': 11380, '1024_to_2047': 2606, '2048_to_4000': 399}
+   - Validation chars: total=1,457,725, mean=971.82, median=803.0, min=235, max=3977
+   - Validation length buckets: {'128_to_255': 1, '256_to_511': 70, '512_to_1023': 997, '1024_to_2047': 364, '2048_to_4000': 68}
+   - Combined chars: total=14,874,345, mean=901.48, median=785.0, min=205, max=3977
+
+6. Duplicate & Overlap Audit:
+   - Internal unique story texts: 15,000 / 15,000 (train), 1,500 / 1,500 (val), 16,500 / 16,500 (combined).
+   - Internal unique normalized fingerprints: 16,500 / 16,500.
+   - expanded_train_val_overlap: 0
+   - expanded_val_in_baseline_train: 0
+   - expanded_val_in_baseline_val: 0
+   - expanded_train_in_baseline_train: 3,739 | expanded_train_in_baseline_val: 406
+
+7. Train / Validation Split:
+   - Deterministic seed=42.
+
+8. Character & Existing 94-Token Vocabulary Compatibility:
+   - Existing vocabulary size: 94 (unchanged; <UNK> id=1)
+   - Observed unique characters: 79 (0 non-ASCII characters; 73 represented, 6 unseen)
+   - Unseen character occurrences: 11 / 14,874,345 (7.4e-05%)
+
+9. Context-Length & Story Boundary Observations:
+   - Model context_length = 128; min curated story length = 205 chars; short_stories_skipped = 0.
+   - Story-boundary-safe windows: train=11,511,620, val=1,267,225.
+
+10. Memory Usage & Dataset Size:
+   - Disk sizes: raw=15,876,312, train=14,324,462, val=1,551,850, total=31,752,624 bytes
+   - Compact int16 RAM buffers: train=26,863,240 bytes, val=2,918,450 bytes, story index metadata=264,000 bytes
+
+11. SHA256 Verification:
+   - raw_expanded: dd78f9a0cba71a162cf19b2bc0d7a96a11ba1dcadf78ccfd227948d5e39d9d1c
+   - train:        dfa9643a4fa4d8370b2a3f7b2c3ead2f1d792112ea7694ffe621cb4248fa30bc (unchanged from Phase 9)
+   - validation:   949e3a04449b942b37517ead91ac7d37105e152fca3980427bca84cbd81d87ce
+
+12. Existing Baseline Preservation:
+   - data/raw/tinystories_subset.jsonl: 8c5c6260c1aa5e09fa6899e0e5851b853afb780d7917a6b872d2c6a877200723
+   - data/processed/train.jsonl: 45489a68ccbf7d416f65d98bdb6de5012d76a35a416046ef4c98c524bc7c4a41
+   - data/processed/validation.jsonl: 4bf3a41270a0a82a7ba62e696c182f5cef2bad5c4f9f841459d9b4aa297851b9
+   - data/processed/dataset_manifest.json: 43412b1b7eec5d335bea88014b552469a9f831c7a2b2b86743ed7e53ec314eeb
+   - data/processed/dataset_statistics.json: f7b75a2b17a57329f9ce0f1c189516c13df40d3febf6c2be6f45e3348a0d59af
+   - checkpoints/best.pt: 074ab51bd0d237ea3cfdb59680c16ff603a96eaf172c1bb78d4e337bb9261c79
+   - checkpoints/latest.pt: 913e6ad9626dfedc45cd8b8bff5e6c9daa0f3a9751fb9ab772ab8ede457a028d
+   - tokenizer/char_vocab.json: 0cfa2458b413e89487feccb62862ad17780a75cbed06d319f13b4c99fc77ab5d
+
+13. Complete Unit Test Results:
+   - Command: C:\TinyLM\.venv\Scripts\python.exe -m unittest discover -s tests -v
+   - Result: Ran 76 tests in 9.601s - OK
+
+Overall Phase 9 / 9.1 Status: PASS

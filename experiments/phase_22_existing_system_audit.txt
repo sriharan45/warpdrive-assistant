@@ -1,0 +1,72 @@
+# Phase 22 — Existing System Audit & Employee Onboarding Model Alignment
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+Phase Scope: Pre-implementation repository audit and Phase 21 Invitation vs. Manual Admin-Approved Activation Code alignment analysis (audit-only for auth; zero breaking changes introduced).
+
+---
+
+## 1. Existing Repository Structure Audited
+
+### Core Legacy Model & Inference (Preserved Unmodified)
+- `checkpoints/`: All 6 `.pt` checkpoints verified unchanged via SHA-256 (`best.pt`, `latest.pt`, `bpe_512/best.pt`, `bpe_512/latest.pt`, `expanded/best.pt`, `expanded/latest.pt`).
+- `tokenizer/`: `bpe_vocab.json`, `bpe_merges.txt`, `tokenizer.py` unchanged.
+- `generation/`: `TinyLMInference` and `GenerationConfig` reused safely via `backend/lifespan.py` and `/api/generate`.
+
+### Backend API & Database Infrastructure (Phases 18 & 21)
+- `backend/config.py`: `BackendSettings` & `load_backend_settings()` governing model settings, Phase 21 auth/DB settings, and Phase 22 document storage/extraction/embedding settings.
+- `backend/database.py`: SQLAlchemy 2.x PostgreSQL (`psycopg 3`) engine normalization (`postgresql+psycopg://`) + SQLite test FK enforcement + `check_db_health()`.
+- `backend/models.py`: Phase 21 ORM models (`User`, `Invitation`, `RefreshToken`, `AuditLog`) + Phase 22 additions (`EmbeddingVector`, `Document`, `DocumentChunk`).
+- `backend/auth_dependencies.py`, `backend/auth_routes.py`, `backend/auth_schemas.py`: Existing JWT access + rotating cookie refresh auth and RBAC dependencies (`get_current_user`, `require_admin`).
+- `backend/app.py` & `backend/lifespan.py`: Updated cleanly in Phase 22 to add `document_storage` and `embedding_provider` lifecycle management, path-aware `RequestSizeLimitMiddleware` (`16 KB` JSON routes vs. `15 MB + 64 KB` upload route), `DELETE` CORS support, and `document_router`.
+
+---
+
+## 2. Environment & Dependency Compatibility Audit
+
+- Python runtime: `C:\TinyLM\.venv\Scripts\python.exe` (Python `3.12.10`).
+- Preserved packages: `torch==2.15.0+cpu`, `datasets`, `fastapi`, `sqlalchemy`, `alembic`, `psycopg[binary]`, `argon2-cffi`, `PyJWT`.
+- Added Phase 22 dependencies in `requirements.txt` & `.venv`:
+  - `pgvector==0.5.1`
+  - `pymupdf==1.28.2`
+  - `pypdf==6.21.4`
+  - `python-docx==1.2.0`
+  - `python-multipart==0.0.34`
+  - `boto3==1.44.17` (`botocore==1.44.17`, `lxml==6.2.1`)
+- Local environment credentials check:
+  - `DATABASE_URL`: not set
+  - `GEMINI_API_KEY`: not set
+  - `R2_ACCESS_KEY_ID` / `R2_BUCKET_NAME`: not set
+  - Consequently, runtime DB/API tests run against isolated SQLite temp databases with explicit PostgreSQL DDL compilation tests, while live Neon PostgreSQL, Cloudflare R2, and Gemini API calls remain pending cloud credentials.
+
+---
+
+## 3. Updated Employee Onboarding Architecture Audit (Phase 21 Invitation vs. Manual Admin-Approved Activation Codes)
+
+### Current Phase 21 Implementation (`backend/models.py`, `backend/auth_routes.py`, `backend/email_service.py`)
+1. `Invitation` (`invitations` table):
+   - Stores `id`, `email`, `token_hash` (SHA-256 of 32-byte random URL-safe token), `invited_by`, `expires_at`, `accepted_at`, `revoked_at`, `created_at`.
+   - Enforces unique partial index `uq_invitations_pending_email` (`accepted_at IS NULL AND revoked_at IS NULL`).
+2. `backend/auth_routes.py` endpoints:
+   - `POST /api/auth/invitations` (`require_admin`): Generates `raw_token, token_hash = generate_secure_token(32)`, constructs `invite_url = f"{settings.frontend_base_url}/invite?token={raw_token}"`, calls `InvitationDeliveryProvider.send_invitation(...)` (`DevelopmentInvitationDelivery`), and returns `InvitationCreateResponse`.
+   - `GET /api/auth/invitations/validate?token=...`: Validates raw URL token.
+   - `POST /api/auth/invitations/accept`: Takes `token`, `full_name`, `password`, creates active `User(role="employee")`, marks `inv.accepted_at = utcnow()`.
+   - `POST /api/auth/invitations/{invitation_id}/revoke` (`require_admin`).
+
+### Target Updated Employee Access Model (For Planned Future Auth Alignment Phase)
+Under the refined product specification:
+- There is still **no open self-registration** and **no mandatory automated email service** for inviting employees.
+- Instead:
+  1. An administrator approves/creates an **authorization + short human-typeable one-time activation code** for an authorized employee email (with configurable TTL).
+  2. The administrator shares that short activation code manually through internal channels (Slack, Teams, in-person, or manual copy from Admin UI).
+  3. On the Employee Activation page, the employee enters `(email, activation_code, full_name, password)` (optionally pre-checking email + code) rather than clicking an external tokenized URL.
+  4. Backend verifies normalized `email` + hashed `activation_code` with strict brute-force rate limiting / failed-attempt lockout (critical when transitioning from 256-bit URL tokens to short user-typeable codes!).
+
+### Gap & Migration Plan (Without Breaking Phase 21 in Phase 22)
+1. **No Breaking Changes Made in Phase 22**: Existing `Invitation` table, `/api/auth/invitations*` endpoints, and Phase 21 tests remain 100% intact.
+2. **Schema Migration Planned (`2026xxxx_0003`)**:
+   - Add `code_hash` (or reuse `token_hash` storing HMAC-SHA256 / Argon2 hash of normalized uppercase activation code + email domain binding) and `attempt_count` (`INTEGER DEFAULT 0 NOT NULL`) + `locked_at` (`TIMESTAMPTZ NULL`) on `invitations` (or a sibling `employee_activations` table).
+   - Keep `token_hash` nullable or deprecate long-token URL issuance once UI switches to manual activation codes.
+3. **Security Hardening Needed for Short Codes**:
+   - Short codes have far less entropy than `generate_secure_token(32)`, so validation/activation endpoints MUST bind `email + code` together, reject after e.g. `5` invalid attempts (`attempt_count >= 5`), enforce per-IP + per-email rate limiting, and keep single-use + TTL expiry invariants identically to Phase 21.
+4. **Admin UI Support Needed Later**:
+   - Display newly generated one-time activation code exactly once in the Admin response modal with a Copy button (no re-read once saved, only hashed copy stored in PostgreSQL).

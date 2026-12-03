@@ -1,0 +1,64 @@
+# Phase 25 — Real Browser & Responsive E2E Testing Report
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+Browser: Google Chrome Headless (`C:\Program Files\Google\Chrome\Application\chrome.exe`) via native CDP against live Uvicorn (`127.0.0.1:18000`, SQLite + real `TinyLMProvider` `checkpoints/bpe_512/best.pt`) and live Vite dev server (`127.0.0.1:15173`).
+
+---
+
+## Real Browser E2E Test Matrix (`phase_25_browser_e2e.mjs`)
+
+- **Test ID**: `BRW-01`
+  - **Description**: Landing page load and dark-theme persistence across full page reload.
+  - **Expected Result**: Renders hero cleanly without registration links; toggling dark mode adds `.dark` class and persists after reload.
+  - **Actual Result**: `pass: true` (`isDarkBeforeReload && isDarkAfterReload == true`).
+  - **Status**: **PASS**
+  - **Evidence**: `phase_25_browser_e2e.mjs` CDP output.
+  - **Related Defect**: None.
+
+- **Test ID**: `BRW-02`
+  - **Description**: Real Admin Login form submission against live FastAPI backend.
+  - **Expected Result**: Authenticates and redirects to `Workspace Overview`.
+  - **Actual Result**: `pass: true`.
+  - **Status**: **PASS**
+  - **Evidence**: `phase_25_browser_e2e.mjs`.
+  - **Related Defect**: None.
+
+- **Test ID**: `BRW-03`
+  - **Description**: Admin real file upload (`leave_policy_synthetic.txt`) via browser `<input type="file">`.
+  - **Expected Result**: File uploads, extracts, indexes, and displays `indexed` badge in Documents table.
+  - **Actual Result**: `pass: true`.
+  - **Status**: **PASS**
+  - **Evidence**: `phase_25_browser_e2e.mjs`.
+  - **Related Defect**: None.
+
+- **Test ID**: `BRW-04`
+  - **Description**: Admin employee approval, live one-time code extraction, Analytics, Settings (`tinylm` visible, no secrets), and Sign out.
+  - **Expected Result**: Valid `WD-XXXX-XXXX` code revealed in modal; Analytics & Settings render cleanly; Sign out clears session back to Login.
+  - **Actual Result**: `pass: true`.
+  - **Status**: **PASS**
+  - **Evidence**: `phase_25_browser_e2e.mjs`.
+  - **Related Defect**: None.
+
+- **Test ID**: `BRW-05`
+  - **Description**: Employee 4-step email check -> first-time activation with captured code -> enters chat dashboard.
+  - **Expected Result**: `pending_activation` recognized, strong password created, user lands on Employee Chat Portal.
+  - **Actual Result**: `pass: true`.
+  - **Status**: **PASS**
+  - **Evidence**: `phase_25_browser_e2e.mjs`.
+  - **Related Defect**: None.
+
+- **Test ID**: `BRW-06`
+  - **Description**: Employee chat Q&A against live backend + real `TinyLMProvider` + citation card inspection + feedback submission.
+  - **Expected Result**: Live chat returns grounded response with `leave_policy_synthetic.txt` citation; clicking citation opens modal showing `18 days of PTO`; submitting Thumbs Up persists `Feedback: helpful`.
+  - **Actual Result**: `pass: true` (`0` uncaught JS exceptions or console errors).
+  - **Status**: **PASS**
+  - **Evidence**: `phase_25_browser_e2e.mjs`.
+  - **Related Defect**: None.
+
+- **Test ID**: `BRW-07`
+  - **Description**: Mobile responsive layout (`390x844` CDP emulation) & mobile navigation drawer.
+  - **Expected Result**: Mobile menu button opens navigation drawer; `document.documentElement.scrollWidth <= window.innerWidth` (no horizontal overflow).
+  - **Actual Result**: `pass: true`, `overflow: false`.
+  - **Status**: **PASS**
+  - **Evidence**: `phase_25_browser_e2e.mjs`.
+  - **Related Defect**: None.

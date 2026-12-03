@@ -1,0 +1,39 @@
+# Phase 20 — Security, Privacy & Cloud Resource Assessment
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+Mode: Technical Audit Only (no infrastructure provisioned)
+
+---
+
+## 1. External API Security & Gemini Free-Tier Privacy Assessment
+
+### Critical Privacy Rules
+- **Gemini Free Tier (No Billing Linked)**: Prompts, retrieved document chunks, and responses **may be reviewed by human reviewers and used to train/improve Google models** (outside EEA/UK/Switzerland).
+  - **Policy Rule**: **STRICTLY PROHIBITED** for real confidential WarpDrive documents, HR policies, salaries, or employee PII. Free-tier keys may ONLY be used during sandboxed prototyping with 100% fictional/synthetic data.
+- **Gemini Paid Tier (Billing Linked)**: Google does **not** use prompts/responses/uploaded excerpts for product improvement or model training, and human reviewers do not read them for training (55-day siloed abuse-monitoring log retention applies). Recommended baseline ONLY with explicit company approval.
+
+### Secret & Access Controls Required Before Cloud Rollout
+1. **Backend-Only Secrets**: `GEMINI_API_KEY`, `DATABASE_URL`, `JWT_SIGNING_SECRET`, and `R2_SECRET_ACCESS_KEY` stored solely in Render/server environment variables; zero secrets in React frontend (`VITE_*`), Git, or API payloads.
+2. **Authenticated Access & RBAC**: All `/api/conversations*`, `/api/admin*`, and `/api/model/status` routes require verified active JWTs (`role` + `token_version` checked against DB); `/health` returns readiness status only.
+3. **Rate & Spend Limits**: Per-user request rate limit + daily quota cap in backend + upstream Gemini TPM/RPM caps (`429` clean handling) to prevent runaway billing or abuse.
+4. **Prompt Injection Defense**: Frame document chunks as untrusted data (`<document_excerpt>`); never grant the LLM tool-calling access to DB, filesystem, or shell; log prompts/errors with redaction so secrets/PII do not leak into stdout logs.
+
+---
+
+## 2. Cloud Hosting & 512 MB RAM Resource Feasibility
+
+### Audited Platform Constraints
+1. **Vercel (Frontend)**:
+   - Hobby (`$0`) tier **explicitly prohibits commercial/business use**. Deploying an internal company tool requires either **Vercel Pro (`$20/seat/mo`)** OR a commercial-permitted free host (**Cloudflare Pages Free `$0`** with unlimited static bandwidth, or **Render Static Site `$0`**).
+2. **Render Free Web Service (`512 MB RAM`, `< 1` shared vCPU, 15-min idle sleep)**:
+   - **TinyLM + FastAPI + PyTorch (`torch==2.15.0+cpu`)**: Measured Python+Torch+TinyLM RSS is `213–217 MB` alone. Adding FastAPI/SQLAlchemy/psycopg/boto3/pypdf brings steady RSS to `~270–330 MB`. **Local embedding models (`sentence-transformers`) CANNOT fit alongside PyTorch+TinyLM inside 512 MB** (high OOM crash risk during PDF parsing or concurrent bursts).
+   - **External LLM + External Embeddings + FastAPI (PyTorch excluded from web container)**: Total RSS drops to **`~120–180 MB`** — **comfortably fitting inside `512 MB`** on Render Free (`$0`) or Render Starter (`$7/mo`, always-on) with safe PDF parsing headroom!
+   - **Sleep / Cold Start Behavior**: Render Free sleeps after `15` minutes of zero traffic (`30–60s` wake delay), while Neon Free auto-suspends after `5` minutes (`~0.5–2s` wake). Acceptable for budget demos/pilots, NOT ideal for snappy daily employee UX (`Render Starter $7/mo` eliminates backend sleep).
+   - **Ephemeral Filesystem**: Render disk resets on every restart/deploy. Original documents MUST live in **Cloudflare R2** (`10 GB` free, `$0` egress) and chunks/vectors MUST live in **Neon PostgreSQL** (`1 GB` free, native `pgvector`).
+   - **Local vs Cloud Latency**: Local laptop speeds (`~130–230 tok/s` for TinyLM) cannot be assumed on Render Free's `< 1` shared throttled vCPU.
+
+---
+
+## 3. Hosting Architecture Verdict by Scenario
+- **Free Tier (`$0/mo`, Scenario A)**: Viable **ONLY** when using **Cloudflare Pages Free** (not Vercel Hobby) + **Render Free (`512 MB`)** + **Neon Free** + **Cloudflare R2 Free** AND removing heavy local PyTorch/embedding weights from the Render web process (using external API inference + API embeddings cleanly). TinyLM can remain benchmarked locally or kept optional, not loaded alongside heavy RAG libs on 512 MB.
+- **Practical Always-On (`~$9–$29/mo`, Scenario B)**: **Render Starter (`$7/mo`)** + **Neon Launch (backups + PITR)** + **Paid Gemini Flash-Lite API** + **Cloudflare Pages Free** (`$0`) + **R2 Free** (`$0`). Zero sleep delays, paid data-privacy terms, `< 180 MB` RAM footprint, high Q&A accuracy.

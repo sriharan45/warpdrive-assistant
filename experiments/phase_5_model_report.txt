@@ -1,0 +1,66 @@
+TinyLM Phase 5 - Decoder-Only Transformer Architecture Verification Report
+Generated: 2026-12-02T10:47:06
+Python Executable: C:\TinyLM\.venv\Scripts\python.exe
+PyTorch Version: 2.15.0+cpu
+
+1. Architecture Description:
+   - Type: GPT-style decoder-only Transformer (random initialization from scratch)
+   - Embeddings: Token embedding (vocab_size -> 128) + learnable positional embedding (128 -> 128) + dropout (0.1)
+   - Blocks (x4, Pre-LayerNorm): LayerNorm -> 4-head CausalSelfAttention (head_dim=32, scaled dot-product + lower-triangular causal mask) -> Residual -> LayerNorm -> FFN (128 -> 512 GELU -> 128, dropout 0.1) -> Residual
+   - Output Head: Final LayerNorm (128) -> untied linear projection lm_head (128 -> vocab_size, bias=False) returning raw logits
+
+2. Configuration Used (from configs/baseline.json + tokenizer/char_vocab.json):
+   - vocab_size: 94 (loaded dynamically from tokenizer/char_vocab.json)
+   - num_layers: 4
+   - hidden_dim: 128
+   - num_heads: 4
+   - head_dim: 32
+   - context_length: 128
+   - ffn_dim: 512
+   - dropout: 0.1
+   - precision: FP32
+   - device: CPU
+   - tokenizer_type: character
+
+3. Parameter Count & Breakdown (All Trainable, Untied Embeddings/Output):
+   - Token embeddings (94 x 128):              12,032
+   - Positional embeddings (128 x 128):        16,384
+   - Attention (4 layers x 4 x (128x128+128)): 264,192
+   - Feed-forward (4 layers x (128x512+512 + 512x128+128)): 526,848
+   - LayerNorm (9 LayerNorms x 256):            2,304
+   - Output projection (128 x 94, bias=False): 12,032
+   - Total trainable parameters:              833,792
+   - Provisional estimate comparison: actual=833,792 vs estimate=833,926 (difference=-134)
+   - Explanation of difference: The actual count is 134 parameters lower than ~833,926 because our vocabulary size is 94 (4 special tokens + 90 training characters) and lm_head uses bias=False (standard GPT LM head, saving 94 params). Even with lm_head bias=True (833,886), a minor difference remains relative to provisional estimates assuming a slightly larger character vocabulary.
+
+4. Forward-Pass Tensor Shapes:
+   - Single sequence [1, 64] -> (1, 64, 94) (dtype=torch.float32, device=cpu)
+   - Batch [4, 32]           -> (4, 32, 94) (dtype=torch.float32, device=cpu)
+   - Length 1 [2, 1]         -> (2, 1, 94) (dtype=torch.float32, device=cpu)
+   - Max context [2, 128]    -> (2, 128, 94) (dtype=torch.float32, device=cpu)
+
+5. Causal Masking Verification (eval mode):
+   - Prefix positions [0:10] max abs logit diff when future tokens [10:24] mutated: 0.000000e+00
+   - Future positions [10:24] max abs logit diff: 8.134933e-01
+   - Status: PASS
+
+6. Gradient Flow Verification (no optimizer step):
+   - Parameter tensors with finite non-zero gradients: 69/69
+   - Weights strictly unchanged after zero_grad: True
+   - Status: PASS
+
+7. CPU & Precision Verification:
+   - All parameters on CPU & FP32: PASS (CUDA available: False)
+
+8. Test Suite Results (tests/test_model.py):
+   - Tests run: 15
+   - Failures: 0
+   - Errors: 0
+   - Status: PASS
+
+9. Limitations & Warnings:
+   - Model weights are randomly initialized only; no training, loss optimization, or coherent text generation is performed in Phase 5.
+   - Sequence lengths above 128 are rejected by design due to fixed learnable positional embeddings (context_length=128).
+   - Untied token embedding and lm_head weights add 12,032 parameters compared to weight tying.
+
+Overall Phase 5 Verification Status: PASS

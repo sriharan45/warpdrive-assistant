@@ -1,0 +1,235 @@
+# TinyLM — Phase 16: Inference Quality and Reliability Evaluation Report
+
+Project: `C:\TinyLM`
+Evaluated Engine: `generation.engine.TinyLMInference`
+Target Checkpoint: `checkpoints/bpe_512/best.pt`
+Target Tokenizer: `tokenizer/bpe_vocab.json` + `tokenizer/bpe_merges.txt`
+Model Specs: BPE vocab `512`, `940,800` FP32 parameters, `4` layers, `hidden_dim=128`, `num_heads=4`, `context_length=128`, training `step=3000`, `best_val_loss=2.859923`
+Evaluation Mode: Read/Evaluation only (no weights, tokenizers, configs, datasets, or engine code modified)
+
+---
+
+## 1. Prompt Test Matrix (20 Prompts Across 10 Categories)
+
+Identical prompts evaluated across all 4 sampling configurations at `max_new_tokens=120` on CPU (`device="cpu"`):
+
+| ID | Category | Prompt Text | Prompt BPE Tokens | Truncated (>128)? |
+|----|----------|-------------|-------------------|-------------------|
+| P01 | Once-upon-a-time stories | `Once upon a time, there was a little girl named Lily.` | 13 | False |
+| P02 | Once-upon-a-time stories | `Once upon a time, in a quiet little town, a small boy found a red key.` | 27 | False |
+| P03 | Children and family | `Mom and Tom went to the kitchen to bake warm cookies together.` | 23 | False |
+| P04 | Children and family | `Mia wanted to help her little brother tie his shoes before school.` | 25 | False |
+| P05 | Animals | `A fluffy brown puppy ran across the yard chasing a yellow butterfly.` | 32 | False |
+| P06 | Animals | `The little gray cat sat by the window watching the rain fall.` | 25 | False |
+| P07 | Nature and forests | `Deep in the green forest, tall trees swayed gently in the morning wind.` | 31 | False |
+| P08 | Nature and forests | `Beside the clear blue river, bright flowers bloomed under the warm sun.` | 31 | False |
+| P09 | Everyday activities | `Every morning, Sam brushed his teeth, ate breakfast, and packed his bag.` | 36 | False |
+| P10 | Everyday activities | `Anna put on her rain boots and carried her umbrella out the door.` | 25 | False |
+| P11 | Simple conversations | `"Hello," said Ben to his friend. "Do you want to play with my ball?"` | 22 | False |
+| P12 | Simple conversations | `"Look what I made!" shouted Lucy as she held up her paper boat.` | 26 | False |
+| P13 | Questions | `Why is the sky so blue today?` | 15 | False |
+| P14 | Questions | `Where did the little rabbit hide his favorite carrot?` | 21 | False |
+| P15 | Short instructions | `Tell a short story about a kind bear.` | 16 | False |
+| P16 | Short instructions | `Write a happy bedtime story about a sleepy star.` | 21 | False |
+| P17 | Longer contextual prompts | `Jack had waited all week for Saturday morning because his grandpa promised to take him fishing at the pond. They packed two hats, a small bucket, and a loaf of bread, then walked down the dusty path together.` | 85 | False |
+| P18 | Longer contextual prompts | `It was Ella's birthday and the living room was full of colorful balloons. Her friends sat around the table waiting for the cake with five bright candles when the puppy jumped onto the chair.` | 80 | False |
+| P19 | Unusual or unfamiliar words | `A tiny xylophone played a mysterious melody inside the attic.` | 31 | False |
+| P20 | Unusual or unfamiliar words | `Professor Quibble examined the glowing kaleidoscope on his wooden desk.` | 38 | False |
+
+All 20 prompts had `unk_token_count = 0`. (A dedicated 384-token stress prompt and an emoji UNK prompt were tested separately in Section 5.)
+
+---
+
+## 2. Sampling Comparison (20 Prompts × 4 Configurations = 80 Runs)
+
+Tested configurations (`max_new_tokens=120`, `seed=42`):
+- **A. Greedy**: `greedy=True`
+- **B. Conservative**: `temperature=0.7, top_k=20, top_p=0.9`
+- **C. Default**: `temperature=0.8, top_k=40, top_p=0.9`
+- **D. Higher diversity**: `temperature=1.0, top_k=50, top_p=0.95`
+
+| Config | Runs | EOS Hits | Terminal Punctuation at Token 120 | Avg Generated Chars | Repeat 4-Gram Ratio (Avg) | Avg Latency (s) [Min–Max] | Avg Speed (tok/s) [Min–Max] | Avg Speed (char/s) [Min–Max] |
+|--------|------|----------|-----------------------------------|---------------------|---------------------------|---------------------------|-----------------------------|------------------------------|
+| **A. Greedy** | 20 | 0 / 20 | 5 / 20 | 236.35 | 0.6885 | 0.5233 [0.4513–0.6615] | 232.05 [181.42–265.92] | 457.17 [328.12–557.86] |
+| **B. Conservative** | 20 | 0 / 20 | 3 / 20 | 307.60 | 0.0320 | 0.5853 [0.4905–0.6665] | 206.09 [180.05–244.67] | 528.14 [422.65–661.72] |
+| **C. Default** | 20 | 0 / 20 | 2 / 20 | 310.85 | 0.0149 | 0.5695 [0.4536–0.7051] | 213.31 [170.19–264.58] | 551.50 [445.07–713.56] |
+| **D. Diverse** | 20 | 0 / 20 | 1 / 20 | 320.40 | 0.0030 | 0.6797 [0.5006–1.1734] | 186.99 [102.27–239.70] | 499.33 [277.62–685.12] |
+
+Key quantitative takeaways:
+- **Greedy collapses into severe repetition**: Mean 4-gram repetition ratio was `0.6885` (`~69%` repeated 4-token grams across 120 tokens), pulling average character length down to `236.35` chars because short phrases like `"I'm sorry, I'm sorry."` loop continuously.
+- **Sampling removes loop collapse**: Default sampling (`C`) cuts 4-gram repetition by ~46x (`0.6885 -> 0.0149`), achieves the highest character throughput (`551.50 char/s`), and produces longer continuations (`310.85` chars per 120 tokens).
+- **Diverse (`D`) eliminates repetition (`0.0030`) at the cost of lexical drift**: Higher temperature (`1.0`) increases invented subword spellings and slower worst-case latency (`1.1734s`).
+
+---
+
+## 3. Actual Unedited Generated Samples (Representative Side-by-Side Comparison)
+
+All outputs below are verbatim, unedited continuations from `TinyLMInference` (`seed=42`, `max_new_tokens=120`):
+
+### Prompt P01 (Once-upon-a-time):
+`Once upon a time, there was a little girl named Lily.`
+- **A (Greedy)**:
+  ` She said, "I'm sorry, I'm sorry, I'm sorry. I'm sorry, I'm sorry. I'm sorry, I'm sorry. I'm sorry, I'm sorry. I'm sorry, I'm sorry. I'm sorry, I'm sorry. I'm sorry, I'm sorry. I will have to be careful."\n\nSara`
+- **B (Conservative)**:
+  ` She saw her a big baby cry. She saw her a big counts and said that she was very chere to her.\n\n"Okay, Lily, Lily. We are you sorry. I'm surprise you?" she asked. She said, "I have am surprise. But I will have am sorry. But be sorry, Lily's like the rudves and cry.\n\n"That's sounds very cry`
+- **C (Default)**:
+  ` She saw her a big big cheer! She said, "Why are you, I'm going to be you. The fire are set, Tom and picture. He did not like it. He is not mean to be sound. It is very duck. He says, "That's guzzzzzzze. It is amazzed. He is sig. He says, "It's am sky, but he is hide. He`
+
+### Prompt P03 (Children and family):
+`Mom and Tom went to the kitchen to bake warm cookies together.`
+- **A (Greedy)**:
+  `\n\nThe little girl was so excited to play with her. She said, "I'm sorry, I'm sorry, I'm sorry. I'm sorry, I'm sorry. I'm sorry, I'm sorry. I'm sorry, I'm sorry. I'm sorry, I'm sorry. I'm sorry, I'm sorry. I'm sorry, I'm sorry`
+- **B (Conservative)**:
+  `\n\nBen looked at the cat and looked at the creamp. They saw a big box. They saw a big tree and said, "We have a don. It is a bag. It is a big brave and a brab!"\n\nThe mage was scared. He piced that it was store. He realized, "I am skay, Mia. We're to make a better and called. The dog is slide. It was`
+- **C (Default)**:
+  `\n\nBen looked at the cat and looked at the box. It was so scared and thanked the fillire. They got to the fightly and right. They saw a big sky bird.\n\n"We are am sorry snerpect. It is a hop. It is sure," Mia said.\n\nThey did not like them. They do not know. They did not like they are angry.\n\nThey did not want to play together. They are breaves and`
+
+### Prompt P08 (Nature and forests):
+`Beside the clear blue river, bright flowers bloomed under the warm sun.`
+- **C (Default)**:
+  `\n\nBen smiled and said, "I want to still come to play together."\n\nThe next day, the boxt day, Jack smiled. The slide was so happy that he was so happy to explore. Timmy's mom, so she couldn't understandaven strather. Timmy had to take it. \n\nThe fixclew it was very greather and slong. Timmy was very happy and waterfly.\n\nSo, the boy`
+
+### Prompt P11 (Simple conversations):
+`"Hello," said Ben to his friend. "Do you want to play with my ball?"`
+- **B (Conservative)**:
+  `\n\nTom said, "That's okay, Lily. I have a big baby. I'm sorry, you want to play with me?"\n\nSara and Lily smiled and said, "I'm sky. I have a clean up. You are very cutiful and show mean. You are surprise. You can't worry."\n\nTim and Lily called. They try and Ben are not loud. They did not like to shiny.`
+- **C (Default)**:
+  `\n\nTom said, "That's okay, Lily. I have a big loud noise. I'm sorry, you are a loud." The kind and Ben nodded. They say, "I'm surpe it. It is not mother. It is answeet. We can share it."\n\nMom says, "Yes, Mom, think. We are sorry, Ben. They are you. You are not like their tirty.`
+
+### Prompt P13 (Questions):
+`Why is the sky so blue today?`
+- **C (Default)**:
+  `\n\nHis dad said, "Were's not a brave and fire to be very iftlew away. We will go home and share the better."\n\nAs he suddenly, a big noise cathering, the wished. He snake was very excited to talk in his most. He said yes and laughed and to the park.\n\nBut then, the surprise, the family had drived to the k`
+- **D (Diverse)**:
+  `\n\nHis friend, Mom and Lily's go. They hugged their deep and show their Okay. They hugged the mouse.\n\nThey took the best and they bananak to the buse and the creat. They hugged their mom and the doors and bucky to get her okens. They hug and says they look at their dog.\n\n"In the still is puppy," Ben says. They want to played.\n\nMom as`
+
+### Prompt P15 (Short instructions):
+`Tell a short story about a kind bear.`
+- **C (Default)**:
+  ` He thought he wanted to be breautiful and it.\n\nThe dog smiled and said, "Okay, pretty, but I duck!" \n\nSara and Lily and said, "Yes, And we can be a big book, think. It is a book."\n\nSuddenly, she felt a big fix. She said, "I'm sure for you, it is. Come back to be amore. Pupperaudy's s`
+- **D (Diverse)**:
+  ` He thought he made a kind and here it.\n\nHis mommy said he went to the runge. He went to the gave and warite beengry. He tried to be proud of the loud of it.\n\nThe bird just the mobbiting to det. It was so muching it a spark and called it. They were juiced over. They shouted, and the other creampleailed it, and it was firsting`
+
+### Prompt P17 (Longer contextual prompt — 85 BPE tokens):
+`Jack had waited all week for Saturday morning because his grandpa promised to take him fishing at the pond. They packed two hats, a small bucket, and a loaf of bread, then walked down the dusty path together.`
+- **C (Default)**:
+  `\n\nFrom then, the slully was garden, the owner thanked him. The little girl was so happy that she would go to be quire. They said, "Don't know what's go, Lily! Thank you, Lila, Jack tried to tall and give them." \n\nSam said, "It's drove me for the stople!" \n\nMax smiled and said, "In't know hign, "T`
+
+### Prompt P20 (Unusual/unfamiliar words):
+`Professor Quibble examined the glowing kaleidoscope on his wooden desk.`
+- **C (Default)**:
+  `\n\nJack tried to be careful in the dipperip and showed it. It was so excited, he didn't know what the turning, he couldn't find it.\n\nThe little girl was amore, and her mommy realised that he was so happy that he had to take his tred. Then he saw a big boy and so excited.\n\nBut the girl's friends's mommy came back home. The little girl was happy. \n\nThe finally cried,`
+- **D (Diverse)**:
+  `\n\nJack kept know what he didn't sorry to dies. He put on his special flew away with his fly cute and he couldn't find it. He grabbed his millch and the room and started to dink.\n\nOne day, he wanted to gave Lily her pick it up. They said, "Ire did you and have to play with the stople, and meant that's go in beary!"\n\nTim realiz`
+
+---
+
+## 4. Generation Quality Assessment (Measured Facts vs. Subjective Observations)
+
+### Directly Measured Facts
+- **EOS generation**: `0 / 80` runs across configs `A/B/C/D` at `max_new_tokens=120`, and `0 / 1` run at `max_new_tokens=512` stopped on `<EOS>`. Direct probability probes showed next-token `<EOS>` probability of `0.00040` after `"Once upon a time, there was a little girl named Lily. She lived happily ever after."`, `0.00027` after `"The end."`, and `0.00084` after `"They lived happily ever after."`, whereas `"\n\n"` (`0.1171`–`0.4673`) and pronoun/story starters (`" She"`, `" He"`, `" They"`) dominated top probabilities.
+- **Repetition**: Greedy decoding exhibited `0.6885` average 4-gram repetition; sampling lowered this to `0.0320` (`B`), `0.0149` (`C`), and `0.0030` (`D`).
+- **Mid-token / mid-sentence termination**: Only `1` to `5` out of `20` runs per configuration ended on terminal punctuation (`.`, `!`, `?`, `"`, `'`) at the `120`-token boundary because generation stopped on token budget rather than `<EOS>`.
+
+### Subjective Quality Observations (for a 940,800-param, BPE-512 TinyStories model)
+1. **Spelling**: Common TinyStories words (`"Once upon a time"`, `"happy"`, `"excited"`, `"mommy"`, `"girl"`, `"friend"`, `"careful"`, `"sorry"`) are generally spelled cleanly under `A`/`B`/`C`. However, because BPE-512 composes rarer words from small 1–3 char merges, `B`/`C`/`D` frequently synthesize plausible-sounding non-words/portmanteaus (`"chere"`, `"rudves"`, `"creamp"`, `"cutiful"`, `"mumpeth"`, `"dipperip"`, `"waterfly"`), with incidence rising noticeably at `temperature=1.0` (`D`).
+2. **Grammar**: Short clauses follow English SVO templates cleanly (`"She saw her..."`, `"The boy was very proud of her."`, `"They wanted to play together."`), while auxiliary/verb agreement and tense often slip (`"I have am surprise"`, `"We are you sorry"`, `"They are breaves"`, `"didn't sorry"`).
+3. **Sentence completeness**: Individual sentences inside the middle of a generation are usually grammatically bounded with periods/quotes, though final sentences are truncated at `max_new_tokens`.
+4. **Semantic coherence**: Local sentence mood matches children's stories, yet multi-sentence semantic grounding weakens quickly after 1–2 sentences (e.g., asking `"Why is the sky so blue today?"` yields narrative dialogue rather than an answer, and `"baking warm cookies"` pivots to a cat, box, and tree).
+5. **Repetition**: Greedy mode (`A`) consistently collapses into `"He was so excited to play with his friends. / She said, 'I'm sorry, I'm sorry...'"` attractor loops across almost every prompt. Conservative (`B`) and Default (`C`) sampling break this attractor effectively while keeping structure intact.
+6. **Dialogue quality**: TinyStories quotation formatting (`"...", she asked.`, `"Thank you, ..."`) is learned surprisingly well—quotes usually open and close naturally, though speaker attribution and topic within dialogue drift.
+7. **Character consistency**: Prompted characters (`Jack`, `Ella`, `Professor Quibble`) are quickly replaced by high-frequency corpus names (`Lily`, `Timmy`, `Tom`, `Mommy`, `Sarah`) within 1–2 sentences, reflecting corpus priors and small parameter/context capacity.
+8. **Story continuation vs. instruction/Q&A following**: Because TinyLM was trained purely for autoregressive continuation on TinyStories (not instruction-tuning or Q&A), story openings (`P01`–`P10`, `P17`–`P18`) continue stylistically smoothly, whereas instructions (`P15`–`P16`) and questions (`P13`–`P14`) are treated as story sentences rather than commands/questions to answer directly. Prompting with unfamiliar/OOD words (`P19`, `P20`) stays stable mechanically but ignores `"xylophone"` / `"kaleidoscope"` semantically.
+9. **Meaningful endings**: Without reliable `<EOS>` termination or global plot memory beyond 128 tokens, stories continue indefinitely with new paragraph breaks (`\n\n`).
+
+---
+
+## 5. Reliability Testing Results
+
+All 10 required reliability scenarios ran directly against `TinyLMInference`:
+
+1. **Short prompts (1–2 tokens)**:
+   - `"Hi"` (`2` tokens) -> generated `30` tokens cleanly without error.
+   - `"Once"` (`1` token) -> generated `30` tokens cleanly (`"Once upon a big dirtant..."`).
+2. **Long prompt exceeding 128 BPE tokens & truncation telemetry**:
+   - `1,128`-character repeated prompt encoded to `384` BPE tokens (`prompt_token_count=384`).
+   - Reported `context_truncated=True`, sliced cleanly to trailing `128` context tokens, and generated `30` tokens with zero shape/bounds errors.
+3. **Unknown character handling (`UNK` telemetry)**:
+   - Prompt `"Once upon a time 🚀✨🌟"` encoded to `8` tokens with `unk_token_count=3`.
+   - Did not crash, produced coherent continuation (`'"I love it, Lily, Mommy!"'`), and masked `<UNK>` (`1`) from generated tokens (`generated_unk_present=False`).
+4. **Empty and whitespace-only prompts**:
+   - `""`, `"   "`, and `"\n\t "` all raised `ValueError: Prompt must not be empty or whitespace-only.`
+5. **Maximum generation-token enforcement**:
+   - `max_new_tokens=513` raised `ValueError: 'max_new_tokens' (513) exceeds maximum allowed limit (512).`
+   - `max_new_tokens=512` succeeded, generating `512` tokens in `6.1549s` (`stopped_on_eos=False`).
+6. **Repeated requests on one loaded engine**:
+   - 10 sequential requests (`prompt="Once upon a time, a small cat"`, `max_new_tokens=40`, `seed=42`) completed cleanly with `_encode_cache` populated (`214` entries) and all 10 token-ID lists bitwise identical.
+7. **Identical seed reproducibility**:
+   - Verified both within the loaded session and across full `unload()` -> `load()` reload (`reload_seed_42_identical=True`).
+8. **EOS stopping verification**:
+   - Natural `<EOS>` emissions did not occur within 80 runs of 120 tokens (`eos_prob < 0.001`); programmatic `<EOS>` stopping is directly verified in `tests/test_inference_engine.py::test_11_eos_handling` (`stopped_on_eos=True`, `<EOS>` excluded from `generated_token_ids` and `full_text`).
+9. **Engine unload and reload lifecycle**:
+   - `engine.unload()` returned `True`, set `is_loaded=False`, cleared tokenizer `_encode_cache`, and triggered `gc.collect()`.
+   - Calling `generate()` while unloaded raised `RuntimeError: Inference engine is not loaded. Call load() before generate().`
+   - Calling `engine.load()` restored `is_loaded=True` and produced identical seeded output.
+10. **Full Existing Test Suite Regression Check**:
+    - Ran `.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py" -v`
+    - Result: **128 / 128 tests passed (`OK` in `35.318s`)**, `0` failures, `0` errors, `0` skips.
+
+---
+
+## 6. Performance and Memory Measurements
+
+Measured in a standalone Windows CPU process (`time.perf_counter()` + Win32 `GetProcessMemoryInfo`):
+
+### Loading Performance (3 load/unload cycles)
+- Load times: `[80.78, 76.10, 63.30] ms` (once PyTorch/modules already imported in process; cold-import load measured earlier in Phase 15 verification was `252.86 ms`).
+- Average warm in-process reload time: **`73.39 ms`** (range `63.30`–`80.78 ms`).
+
+### Generation Latency & Throughput
+- Across 80 matrix runs (`max_new_tokens=120`):
+  - **Config A (Greedy)**: avg latency `0.5233s` [`0.4513`–`0.6615s`], avg `232.05 tok/s` [`181.42`–`265.92 tok/s`], avg `457.17 char/s` [`328.12`–`557.86 char/s`].
+  - **Config B (Conservative)**: avg latency `0.5853s` [`0.4905`–`0.6665s`], avg `206.09 tok/s` [`180.05`–`244.67 tok/s`], avg `528.14 char/s` [`422.65`–`661.72 char/s`].
+  - **Config C (Default)**: avg latency `0.5695s` [`0.4536`–`0.7051s`], avg `213.31 tok/s` [`170.19`–`264.58 tok/s`], avg `551.50 char/s` [`445.07`–`713.56 char/s`].
+  - **Config D (Diverse)**: avg latency `0.6797s` [`0.5006`–`1.1734s`], avg `186.99 tok/s` [`102.27`–`239.70 tok/s`], avg `499.33 char/s` [`277.62`–`685.12 char/s`].
+- Repeated 10 consecutive requests (`max_new_tokens=40`, single loaded engine):
+  - Avg latency `0.2098s` (range `0.1546`–`0.3432s`), `encode_cache_size=214`.
+- Max-limit single run (`max_new_tokens=512`):
+  - `6.1549s` (`~83.2 tok/s` average overall including full 128-token recomputation on 384+ steps).
+
+### Process RSS Memory Observations
+- Before loading model: `195.92 MB`
+- After loading BPE-512 checkpoint + tokenizer: `215.21 MB` (`+19.29 MB` working set)
+- After 80 generation runs (`max_new_tokens=120`): `219.92 MB` (`+4.71 MB` across 80 runs; peak RSS `226.34 MB` across entire eval)
+- After `engine.unload()` + `gc.collect()`: `218.11 MB` (Python model/tokenizer objects and caches released cleanly; Windows allocator retains arena pages, as expected).
+
+---
+
+## 7. Checkpoint Preservation Verification (SHA256 Unchanged)
+
+- `checkpoints/best.pt`: `10072073` bytes — `074ab51bd0d237ea3cfdb59680c16ff603a96eaf172c1bb78d4e337bb9261c79`
+- `checkpoints/latest.pt`: `10080125` bytes — `913e6ad9626dfedc45cd8b8bff5e6c9daa0f3a9751fb9ab772ab8ede457a028d`
+- `checkpoints/expanded/best.pt`: `10072073` bytes — `068c9ffc9c03f2da83b22ae94a3bda71420501878d917190fcfed21b5423807f`
+- `checkpoints/expanded/latest.pt`: `10080125` bytes — `648f87290670da9c7fe6fa8d92bfc2eff6b369dec3ae89ac1b43e8323bfc09d9`
+- `checkpoints/bpe_512/best.pt`: `11356169` bytes — `a77d03c19f858e161b6d6cc1f5b61be375f4ac682662f7b6e3f6ae15bcd91eda`
+- `checkpoints/bpe_512/latest.pt`: `11364221` bytes — `12e5ecd9f28fcf81755d6966573fd1177ab88077a81b9bcacba481cddfa99932`
+
+---
+
+## 8. Known Limitations
+
+1. **Small model semantic & lexical capacity**: With `940,800` parameters and a `512`-token BPE vocabulary trained for 3,000 steps (`context_length=128`), continuations capture TinyStories syntax and dialogue cadence well locally but drift in character names/topic over longer spans and occasionally emit non-standard subword blends.
+2. **Rare natural `<EOS>` emission**: `<EOS>` probability stays below `0.001` even after story-ending phrases, meaning generation normally runs to `max_new_tokens` and ends mid-sentence unless post-processed or capped appropriately.
+3. **Greedy repetition trap**: Greedy decoding collapses into repeated phrases (`0.6885` 4-gram repetition ratio) and is unsuitable as a default user-facing mode.
+4. **Instruction/Q&A non-alignment**: Trained strictly as a base TinyStories completion model, prompts phrased as questions or instructions continue narratively rather than answering or following instructions.
+5. **No KV-cache**: Recomputing `<= 128` context tokens per step keeps 120-token CPU latency fast (`~0.57s`), while very long 512-token requests take `~6.15s`.
+
+---
+
+## 9. Final Recommendation
+
+- **Engine Readiness**: `TinyLMInference` is **approved for integration** as the CPU inference component for future phases. Reliability, lifecycle cleanup, error handling, seed reproducibility, concurrency serialization, and test coverage (`128 / 128`) all passed without regression.
+- **Recommended Default Settings**:
+  - Use **Default Sampling (Config C)**: `temperature=0.8`, `top_k=40`, `top_p=0.9`, `greedy=False` (best balance of low repetition `0.0149`, lexical quality vs `D`, and throughput `551.5 char/s` / `213.3 tok/s`).
+  - Keep **Conservative Sampling (Config B)** (`temperature=0.7, top_k=20, top_p=0.9`) as an optional "more focused" preset when users want slightly tighter word spelling.
+  - Avoid Greedy (`A`) as a default due to severe loop collapse; treat `max_new_tokens=120`–`200` (sub-second CPU response) as the practical interactive default within the `512` safety ceiling.

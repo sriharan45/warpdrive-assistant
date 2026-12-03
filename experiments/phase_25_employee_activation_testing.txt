@@ -1,0 +1,39 @@
+# Phase 25 — Employee Approval & One-Time Activation Code Testing
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+
+---
+
+## Activation Workflow Test Results
+
+- **Test ID**: `ACT-01`
+  - **Description**: Admin approves new employee email -> one-time `WD-XXXX-XXXX` code generated and stored hashed only.
+  - **Expected Result**: Plaintext returned once (`201`); DB `activation_code_hash != code`; `audit_logs` free of plain code.
+  - **Actual Result**: Confirmed in `test_phase24_backend_apis.py` and live browser (`BRW-04`).
+  - **Status**: **PASS**
+  - **Evidence**: `test_01_alembic_0004_reversible_and_activation_lifecycle`, `BRW-04`.
+  - **Related Defect**: None.
+
+- **Test ID**: `ACT-02`
+  - **Description**: Employee completes first-time activation (case/dash-insensitive normalized code + strong password) and logs in later via email + password.
+  - **Expected Result**: Step-1 check reports `pending_activation`, Step-3 activation issues JWT + cookie and marks account `activated`, subsequent password login succeeds (`200`).
+  - **Actual Result**: Verified in both HTTP tests (`test_phase25_full_integration.py`) and real Chrome browser (`BRW-05`).
+  - **Status**: **PASS**
+  - **Evidence**: `test_phase25_full_integration.py::test_01`, `BRW-05`.
+  - **Related Defect**: None.
+
+- **Test ID**: `ACT-03`
+  - **Description**: Rejection of incorrect code, expired code, reused code, revoked code, and 5-attempt lockout.
+  - **Expected Result**: Wrong/expired/revoked codes return `400`; 5th failed attempt locks invitation (`429`); reusing code on active account returns `409`.
+  - **Actual Result**: Observed exact `400`, `429` lockout, and `409` reuse rejections.
+  - **Status**: **PASS**
+  - **Evidence**: `test_phase24_backend_apis.py::test_02` and `test_phase21_auth_and_db.py::test_12`.
+  - **Related Defect**: None.
+
+- **Test ID**: `ACT-04`
+  - **Description**: Unapproved email rejection, duplicate employee approval rejection, suspend/reactivate, and unauthorized access checks.
+  - **Expected Result**: Unapproved email returns `status="not_approved"`; duplicate email returns `409`; suspended employee JWT returns `401` immediately; non-admin hits `403` on `/api/admin/employees*`.
+  - **Actual Result**: Verified cleanly across backend tests and Vitest UI flow.
+  - **Status**: **PASS**
+  - **Evidence**: `test_phase24_backend_apis.py`, `App.test.tsx`.
+  - **Related Defect**: None.

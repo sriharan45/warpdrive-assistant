@@ -1,0 +1,51 @@
+# Phase 25 — Baseline & Environment Audit
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+Date: 2026-12-02
+
+---
+
+## 1. Repository, Git & Checkpoint Baseline
+
+- **Git Status (`git status -s`)**: All project artifacts exist cleanly in uncommitted local working tree (`?? .gitignore`, `README.md`, `alembic.ini`, `alembic/`, `backend/`, `configs/`, `data/`, `experiments/`, `frontend/`, `generation/`, `model/`, `requirements.txt`, `tests/`, `tokenizer/`, `training/`). Zero commits or pushes performed.
+- **Model Checkpoints SHA-256 Baseline (Unchanged)**:
+  - `checkpoints/best.pt`: `074AB51BD0D237EA3CFDB59680C16FF603A96EAF172C1BB78D4E337BB9261C79`
+  - `checkpoints/latest.pt`: `913E6AD9626DFEDC45CD8B8BFF5E6C9DAA0F3A9751FB9AB772AB8EDE457A028D`
+  - `checkpoints/bpe_512/best.pt`: `A77D03C19F858E161B6D6CC1F5B61BE375F4AC682662F7B6E3F6AE15BCD91EDA`
+  - `checkpoints/bpe_512/latest.pt`: `12E5ECD9F28FCF81755D6966573FD1177AB88077A81B9BCACBA481CDDFA99932`
+  - `checkpoints/expanded/best.pt`: `068C9FFC9C03F2DA83B22AE94A3BDA71420501878D917190FCFED21B43E83807F`
+  - `checkpoints/expanded/latest.pt`: `648F87290670DA9C7FE6FA8D92BFC2EFF6B369DEC3AE89AC1B43E8323BFC09D9`
+
+---
+
+## 2. Environment & External Service Availability
+
+| Component | Configuration / Value Observed | Live Status | Evidence |
+|---|---|---|---|
+| Python Runtime | `.venv\Scripts\python.exe` | Configured | Observed `uvicorn 0.55.0` |
+| Node / npm | `v26.13.0` / `npm 11.20.0` | Configured | Observed in `frontend/` |
+| Browser Binary | Google Chrome Headless & MS Edge | Available Locally | Chrome CDP tested E2E |
+| Database (`DATABASE_URL`) | Not set (`False`) | External Cloud **UNAVAILABLE** | Tested via Alembic + SQLite + PG DDL |
+| Gemini API (`GEMINI_API_KEY`) | Not set (`False`) | External Cloud **BLOCKED** | Mocked HTTP verified; live blocked |
+| Cloudflare R2 (`R2_*`) | Not set (`False`) | External Cloud **UNAVAILABLE** | Mocked S3 + Local storage verified |
+| Default Embeddings | `deterministic` (`768` dims, `is_semantic=False`) | Configured Local | Verified in Phase 22 & 25 |
+
+---
+
+## 3. Audit Test Cases
+
+- **Test ID**: `AUD-01`
+  - **Description**: Read all 8 Phase 24 reports and verify no reports overwritten.
+  - **Expected Result**: All 8 `phase_24_*.txt` reports present and intact.
+  - **Actual Result**: Read and verified `phase_24_existing_system_and_api_audit.txt` through `phase_24_testing_and_final_review.txt`.
+  - **Status**: **PASS**
+  - **Evidence**: `read_file` calls on all 8 Phase 24 files.
+  - **Related Defect**: None.
+
+- **Test ID**: `AUD-02`
+  - **Description**: Verify checkpoint integrity and zero Git commits/cloud deployments.
+  - **Expected Result**: Exact match against baseline SHA-256 digests; zero commits.
+  - **Actual Result**: All 6 `.pt` SHA-256 digests match baseline byte-for-byte.
+  - **Status**: **PASS**
+  - **Evidence**: `Get-ChildItem -Path checkpoints -Filter *.pt -Recurse | Get-FileHash -Algorithm SHA256`.
+  - **Related Defect**: None.

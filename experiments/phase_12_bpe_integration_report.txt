@@ -1,0 +1,80 @@
+TinyLM Phase 12 - BPE-512 Model Integration & Training Preparation Report
+Generated: 2026-12-02T11:58:56
+Python Executable: C:\TinyLM\.venv\Scripts\python.exe
+PyTorch Version: 2.15.0+cpu
+
+1. Files Created & Modified:
+   Created:
+   - configs/bpe_512.json
+   - configs/training_bpe_512.json
+   - model/padded_attention.py
+   - training/bpe_dataset.py
+   - training/bpe_trainer.py
+   - checkpoints/bpe_512/ (empty production directory prepared)
+   - tests/test_bpe_integration.py
+   - experiments/phase_12_bpe_integration_report.txt
+   Modified:
+   - model/tinylm.py (allowed tokenizer_type in {'character', 'bpe'} and validated JSON vocab_size match; character behavior unchanged)
+
+2. BPE-512 Model Configuration & Parameter Count:
+   - vocab_size=512, num_layers=4, hidden_dim=128, num_heads=4, head_dim=32, context_length=128, ffn_dim=512, dropout=0.1, precision=FP32, device=CPU
+   - Token embeddings (512 x 128):         65,536
+   - Positional embeddings (128 x 128):    16,384
+   - Attention (4 layers):                264,192
+   - Feed-forward (4 layers):             526,848
+   - LayerNorm (9 norms):                   2,304
+   - Output projection (128 x 512):        65,536
+   - Total trainable parameters:          940,800
+
+3. Padding-Aware Dataset Strategy (training/bpe_dataset.py):
+   - Training dataset: 15,000 stories preserved (0 discarded; 43 short stories <= 128 tokens padded on right; 3,078,458 total windows)
+   - Validation dataset: 1,500 stories preserved (0 discarded; 7 short stories <= 128 tokens padded on right; 350,974 total windows)
+   - Long stories (>= 129 tokens) generate sliding 128-token windows strictly within story boundaries (no silent truncation, no cross-story prediction).
+   - Short stories (2..128 tokens) become `(tokens[:-1], tokens[1:])` ending with `<EOS>`, right-padded with `<PAD>` (`id=0`) to batch length (`<= 128`).
+   - Because right-padding strictly follows `<EOS>`, `<PAD>` never predicts any real token, and `CrossEntropyLoss(ignore_index=0)` excludes all `<PAD>` targets from loss & gradients.
+
+4. Padding & Causal Attention Masking Verification (model/padded_attention.py):
+   - Isolated forward path `forward_with_padding_mask(model, input_ids, attention_mask)` leaves `CausalSelfAttention.forward` untouched for character models.
+   - Attention mask combines lower-triangular causal mask with `key_valid` (`attention_mask == 1`), preventing valid tokens from attending to `<PAD>` keys (even under left-padding) and filling all-masked rows safely before softmax to prevent NaNs.
+   - Verified exact numerical equivalence with `model(x)` on unpadded batches and zero NaNs under all-zero masks.
+
+5. Smoke-Test Results (5 Steps, Temporary Artifacts Only):
+   - Initial validation loss (step 0, 4 batches): 6.260996 (weights unchanged during validation: True)
+   - Step 1: train_loss=6.272950, grad_norm=2.431723, val_loss=None, avail_ram=2.46GB, elapsed=0.153s
+   - Step 2: train_loss=6.202370, grad_norm=2.064946, val_loss=None, avail_ram=2.47GB, elapsed=0.301s
+   - Step 3: train_loss=6.127915, grad_norm=1.493944, val_loss=None, avail_ram=2.46GB, elapsed=0.444s
+   - Step 4: train_loss=6.075349, grad_norm=1.285607, val_loss=None, avail_ram=2.47GB, elapsed=0.598s
+   - Step 5: train_loss=6.036250, grad_norm=1.051286, val_loss=6.005825, avail_ram=2.456GB, elapsed=0.775s
+   - Summary: step=5, last_train_loss=6.036250, last_val_loss=6.005825, best_val_loss=6.005825, elapsed=0.949s
+   - Weight updates: 69/69 parameter tensors updated (max_abs_delta=1.505993e-03, L2_delta=8.183755e-01)
+
+6. Checkpoint Verification:
+   - Temporary smoke best.pt (11,356,233 bytes) & latest.pt (11,364,285 bytes) saved and reloaded cleanly (step=5, vocab_size=512, exact weight match=True).
+   - Production checkpoints/bpe_512/ contents: [] (clean & untouched).
+
+7. Unit Test Suite Results:
+   - Command: C:\TinyLM\.venv\Scripts\python.exe -m unittest discover -s tests -v
+   - Result: Ran 108 tests in 17.790s - OK (18 BPE integration + 12 BPE tokenizer + 13 expanded dataset + 18 generation + 15 model + 12 char tokenizer + 20 training)
+
+8. Preserved Artifacts (SHA256 Verified Unchanged):
+   - tokenizer/char_tokenizer.py: 23903cec04c4ca997ed7e06d205265890f0fa5c5416aff8029529bbeac4aefcb
+   - tokenizer/char_vocab.json: 0cfa2458b413e89487feccb62862ad17780a75cbed06d319f13b4c99fc77ab5d
+   - tokenizer/bpe_tokenizer.py: 069e7e5e79e3539949f89cc0321d37b6e581f7fb1506ebc43e23b2e8cc867409
+   - tokenizer/bpe_vocab.json: 0e78346c03336348edb6cd95dc4ad80caa3507fb971c4f821e7e22515ca8af3d
+   - tokenizer/bpe_merges.txt: f188c056843fac7cad94a41638b263427adf7240311f4ab35152b3c7f1cf71ca
+   - configs/baseline.json: 063fa8233515a40ef7970a53c3b75d7fdef6e5d3755b0646d1f8e0f864480414
+   - configs/training.json: fb6756835b4a8994f0e519cc170951ff8f7e122ea9965053a3447b5bd3079aa0
+   - configs/training_expanded.json: 482e95cc711cb919bf269909e1a6eb99bbff9d21348939483572a43ec2c55119
+   - checkpoints/best.pt: 074ab51bd0d237ea3cfdb59680c16ff603a96eaf172c1bb78d4e337bb9261c79
+   - checkpoints/latest.pt: 913e6ad9626dfedc45cd8b8bff5e6c9daa0f3a9751fb9ab772ab8ede457a028d
+   - checkpoints/expanded/best.pt: 068c9ffc9c03f2da83b22ae94a3bda71420501878d917190fcfed21b5423807f
+   - checkpoints/expanded/latest.pt: 648f87290670da9c7fe6fa8d92bfc2eff6b369dec3ae89ac1b43e8323bfc09d9
+   - data/expanded/processed/train.jsonl: dfa9643a4fa4d8370b2a3f7b2c3ead2f1d792112ea7694ffe621cb4248fa30bc
+   - data/expanded/processed/validation.jsonl: 949e3a04449b942b37517ead91ac7d37105e152fca3980427bca84cbd81d87ce
+
+9. Errors, Limitations & Training Status:
+   - Errors: None.
+   - Limitations: Only a 5-step temporary smoke test was executed; full 3,000-step BPE-512 training has NOT been started yet.
+   - Full training confirmation: Full BPE-512 training was NOT started.
+
+Overall Phase 12 Verification Status: PASS

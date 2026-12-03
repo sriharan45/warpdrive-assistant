@@ -1,0 +1,127 @@
+# TinyLM — Phase 18: FastAPI Backend Implementation Report
+
+Project: `C:\TinyLM`
+Primary Reference: `experiments/phase_17_backend_architecture_plan.txt`
+Python Environment: `C:\TinyLM\.venv\Scripts\python.exe` (`Python 3.12.10`, CPU-only PyTorch)
+
+---
+
+## 1. Files Created and Modified
+
+### Created
+- `C:\TinyLM\configs\backend.json`: Non-secret backend defaults (`host="127.0.0.1"`, `port=8000`, `checkpoint_path="checkpoints/bpe_512/best.pt"`, `vocab_path="tokenizer/bpe_vocab.json"`, `max_allowed_tokens=512`, `max_prompt_chars=4000`, `max_request_bytes=16384`, `max_concurrent_requests=4`, explicit localhost CORS origins, default generation `120 / 0.8 / 40 / 0.9 / greedy=false / seed=42`, `fail_fast_on_startup=false`).
+- `C:\TinyLM\backend\__init__.py`: Exports `create_app`, `BackendSettings`, `DefaultGenerationSettings`, `load_backend_settings`.
+- `C:\TinyLM\backend\config.py`: Dataclass configuration loader (`BackendSettings`, `DefaultGenerationSettings`, `load_backend_settings`) supporting JSON defaults and `TINYLM_*` environment variable overrides with strict type/range/CORS validation.
+- `C:\TinyLM\backend\schemas.py`: Strict Pydantic v2 models (`ConfigDict(extra="forbid")`, non-bool integer/finite-float validators): `DefaultGenerationSchema`, `HealthResponse`, `ModelStatusResponse`, `GenerateRequest`, `GenerateResponse`, `ErrorResponse`.
+- `C:\TinyLM\backend\lifespan.py`: FastAPI lifespan context manager loading `TinyLMInference` once onto `app.state.engine`, capturing startup failures in `app.state.load_error`, unloading on shutdown, and providing `RequestCapacityGuard`.
+- `C:\TinyLM\backend\routes.py`: Endpoints `GET /health`, `GET /api/model/status`, and `POST /api/generate`.
+- `C:\TinyLM\backend\app.py`: `create_app()` factory wiring `RequestSizeLimitMiddleware`, explicit `CORSMiddleware`, sanitized exception handlers (`422`, `HTTPException`, `500`), and API router.
+- `C:\TinyLM\backend\main.py`: Uvicorn CLI entry point (`python -m backend.main`).
+- `C:\TinyLM\tests\test_backend.py`: Mocked lifecycle/security/concurrency tests + real BPE-512 endpoint integration tests using `unittest` and `TestClient`.
+- `C:\TinyLM\experiments\phase_18_backend_implementation_report.txt`: This report.
+
+### Modified
+- `C:\TinyLM\requirements.txt`: Preserved `--extra-index-url https://download.pytorch.org/whl/cpu`, `torch==2.15.0+cpu`, and `datasets>=5.0.0,<6.0.0`; appended Phase 18 dependencies (`fastapi>=0.115.0,<1.0.0`, `uvicorn>=0.30.0,<1.0.0`, `pydantic>=2.7.0,<3.0.0`, `httpx>=0.27.0,<1.0.0`).
+
+Preserved untouched: all `model/`, `tokenizer/`, `training/`, `generation/`, `data/`, and `checkpoints/` files, and all historical reports. No database or frontend code was created, and no Git commits were made.
+
+---
+
+## 2. Installed Dependency Versions
+
+Verified in `.venv`:
+- `torch`: `2.15.0+cpu` (`torch.cuda.is_available() == False`)
+- `fastapi`: `0.165.0`
+- `uvicorn`: `0.55.0`
+- `pydantic`: `2.14.4` (`pydantic-core==2.50.5`)
+- `httpx`: `0.29.0` (`httpcore==1.0.9`)
+- `starlette`: `1.10.0`
+
+---
+
+## 3. Architecture, Lifecycle, and Endpoint Behavior
+
+- **Startup & Shutdown (`backend/lifespan.py`)**:
+  - Startup constructs one `TinyLMInference` instance and invokes `.load()`, assigning `app.state.engine` and clearing `app.state.load_error`.
+  - If checkpoint/tokenizer loading raises an exception during startup, the failure is logged internally, `app.state.engine` stays `None`, and `app.state.load_error` is set to `"Model checkpoint failed to load."` (unless `fail_fast_on_startup=True`), keeping the service alive in degraded state so probes receive `503`.
+  - Shutdown calls `active_engine.unload()` (clearing `_encode_cache`, dropping references, calling `gc.collect()`).
+  - Individual requests never construct or reload checkpoints.
+- **Endpoints (`backend/routes.py`)**:
+  - `GET /health`: returns `200 OK` (`{"status": "ok", "model_loaded": true, "ready": true, "detail": null}`) when loaded; `503 Service Unavailable` (`status="degraded"`, `model_loaded=false`, `ready=false`) when failed or unloaded.
+  - `GET /api/model/status`: returns `200 OK` with sanitized metadata (`loaded`, `model_name`, `tokenizer_type`, `vocab_size`, `context_length`, `parameter_count`, `checkpoint_step`, `device`, `max_allowed_tokens`, `default_generation`), stripping filesystem paths (`checkpoint_path`, `vocab_path`, `merges_path`) and checkpoint internals; returns `503` when unavailable.
+  - `POST /api/generate`: validates `GenerateRequest`, checks settings caps, acquires bounded capacity slot, runs `engine.generate` in `starlette.concurrency.run_in_threadpool`, and returns `GenerateResponse` (`num_generated_tokens` mapped to `generated_token_count`, plus `generated_text`, `prompt`, `tokenizer_type`, `elapsed_sec`, `tokens_per_sec`, `stopped_on_eos`, `context_truncated`, `checkpoint_step`, `prompt_token_count`, `unk_token_count`).
+
+---
+
+## 4. Security, Validation, and Concurrency Implementation
+
+- **Strict Pydantic Validation (`backend/schemas.py`)**:
+  - `extra="forbid"` rejects unknown fields (`422`).
+  - `BeforeValidator` helpers reject booleans where ints/floats are expected and reject non-finite floats (`nan`, `inf`).
+  - Rejects empty/whitespace-only prompts, enforces prompt char ceiling (`4,000` default / configurable lower `max_prompt_chars`), `max_new_tokens` in `[1, max_allowed_tokens]`, `temperature` in `(0.0, 2.0]`, `top_k` in `[1, 512] | None`, `top_p` in `(0.0, 1.0] | None`, `greedy: StrictBool`, and `seed` in `[0, 2147483647] | None`.
+- **ASGI Request Body Size Middleware (`backend/app.py`)**:
+  - `RequestSizeLimitMiddleware` enforces `max_request_bytes` (`16,384` bytes default) against **both** declared `Content-Length` headers and chunked/streamed HTTP bodies lacking `Content-Length`, returning `413 Content Too Large` (`error_code="payload_too_large"`) before JSON parsing or route capacity acquisition.
+- **CORS & Sanitized Errors (`backend/app.py`)**:
+  - `CORSMiddleware` configured exclusively from `BackendSettings.allowed_origins` (`allow_credentials=False`, `allow_methods=["GET", "POST", "OPTIONS"]`, `allow_headers=["Content-Type"]`, wildcard `*` rejected by validation).
+  - Global exception handlers normalize `422`, `HTTPException`, and unhandled `500` errors into `ErrorResponse` without exposing filesystem paths or tracebacks.
+- **Bounded Concurrency (`RequestCapacityGuard` in `backend/lifespan.py`)**:
+  - Non-blocking `try_acquire()` atomically enforces `max_concurrent_requests` (`4` total active + queued requests by default) under a `threading.Lock`, immediately returning `429 Too Many Requests` when full rather than creating an unbounded waiting queue behind `TinyLMInference._lock`.
+  - `try ... finally: guard.release()` guarantees slot release on success, validation/domain failure (`400`/`422`), runtime exceptions (`500`/`503`), and `asyncio.CancelledError`.
+
+### Deviations / Adjustments from Phase 17
+- None architecturally. As an implementation refinement in `backend/routes.py`, `POST /api/generate` inspects `body.model_fields_set` so `TINYLM_DEFAULT_*` environment overrides in `BackendSettings.default_generation` also apply dynamically when optional request fields are omitted by callers.
+
+---
+
+## 5. Test Results & Full Regression Suite
+
+1. **Backend Test Suite (`tests/test_backend.py`)**:
+   - Command: `.venv\Scripts\python.exe -m unittest tests\test_backend.py -v`
+   - Result: **13 / 13 test methods passed (`OK` in `0.832s`)**, covering:
+     - Mocked startup single load & shutdown unload (`test_01`)
+     - `/health` ready (`200`) & failed-load degraded (`503`) (`test_02`)
+     - `/api/model/status` metadata correctness & zero path leak (`test_03`)
+     - Default generation parameter forwarding (`120`, `0.8`, `40`, `0.9`, `False`, `42`) (`test_04`)
+     - Validation rejections, bool-as-int/float, `max_prompt_chars`, `max_allowed_tokens`, config validation (`test_05`)
+     - Request body `413` protection for both declared `Content-Length` and chunked/streamed requests + direct ASGI chunked verification (`test_06`)
+     - CORS preflight allow-list vs untrusted origin (`test_07`)
+     - Unavailable engine `503`, engine `ValueError` -> `400`, sanitized `500`, zero slot leaks (`test_08`)
+     - Bounded concurrency overflow (`[200, 200, 429]`) + cancellation release (`test_09`)
+     - `TINYLM_*` env override loading (`test_10`)
+     - Real BPE-512 `/health`, `/api/model/status`, `/api/generate` reproducibility, >128-token `context_truncated`, emoji `unk_token_count=2`, and `greedy=True` (`TestBackendRealModelIntegration.test_01`–`test_03`).
+
+2. **Full Repository Regression Suite**:
+   - Command: `.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py" -v`
+   - Result: **141 / 141 tests passed (`OK` in `36.067s`)**, `0` failures, `0` errors, `0` skips (all `128` prior tests + all `13` backend tests).
+
+---
+
+## 6. Live Uvicorn API Smoke Test Results
+
+Executed live ASGI server via `python -m backend.main` on `127.0.0.1` (`port=58009` via `TINYLM_PORT`, and `port=51658` with full JSON print):
+- **`GET /health`**: `200 OK` -> `{'status': 'ok', 'model_loaded': True, 'ready': True, 'detail': None}`
+- **`GET /api/model/status`**: `200 OK` -> `{'loaded': True, 'model_name': 'TinyLM-BPE-512', 'tokenizer_type': 'bpe', 'vocab_size': 512, 'context_length': 128, 'parameter_count': 940800, 'checkpoint_step': 3000, 'device': 'cpu', 'max_allowed_tokens': 512, 'default_generation': {'max_new_tokens': 120, 'temperature': 0.8, 'top_k': 40, 'top_p': 0.9, 'greedy': False, 'seed': 42}}`
+- **`POST /api/generate`** (`{"prompt": "Once upon a time, a friendly bunny"}`): `200 OK`
+  - `generated_token_count=120`, `tokenizer_type='bpe'`, `elapsed_sec=0.7168`, `tokens_per_sec=167.41`, `stopped_on_eos=False`, `context_truncated=False`, `checkpoint_step=3000`, `prompt_token_count=11`, `unk_token_count=0`
+  - `generated_text`: `' named her mommy and said, "I\'m silly, Lily!"\n\nShe saw a draer, butterfly, she was sad and the fished she had a big strusting pull off. She wanted to be careful butterfly, but he he was so excited to fore. She took it around the watch, and started to pretty painty. \n\nThen, airrrived at her mom\'s twn and tried to make sorry,'`
+- **Graceful Shutdown (`CTRL_BREAK_EVENT`)**:
+  - Uvicorn logged `Waiting for application shutdown.` -> `Application shutdown complete.` -> `Finished server process [15040]` cleanly.
+
+---
+
+## 7. Checkpoint Preservation Verification (SHA256 Unchanged)
+
+- `checkpoints/best.pt`: `10072073` bytes — `074ab51bd0d237ea3cfdb59680c16ff603a96eaf172c1bb78d4e337bb9261c79`
+- `checkpoints/latest.pt`: `10080125` bytes — `913e6ad9626dfedc45cd8b8bff5e6c9daa0f3a9751fb9ab772ab8ede457a028d`
+- `checkpoints/expanded/best.pt`: `10072073` bytes — `068c9ffc9c03f2da83b22ae94a3bda71420501878d917190fcfed21b5423807f`
+- `checkpoints/expanded/latest.pt`: `10080125` bytes — `648f87290670da9c7fe6fa8d92bfc2eff6b369dec3ae89ac1b43e8323bfc09d9`
+- `checkpoints/bpe_512/best.pt`: `11356169` bytes — `a77d03c19f858e161b6d6cc1f5b61be375f4ac682662f7b6e3f6ae15bcd91eda`
+- `checkpoints/bpe_512/latest.pt`: `11364221` bytes — `12e5ecd9f28fcf81755d6966573fd1177ab88077a81b9bcacba481cddfa99932`
+
+---
+
+## 8. Limitations and Notes
+
+1. **Serialized CPU execution**: `TinyLMInference` serializes forward passes on CPU; `max_concurrent_requests=4` bounds active+queued requests and rejects bursts with `429`.
+2. **Windows signal behavior**: On Windows, graceful shutdown requires `CTRL_C` / `CTRL_BREAK_EVENT`; `TerminateProcess` terminates immediately without invoking Python ASGI lifespan shutdown.
+3. **Model output characteristics**: As verified in Phase 16, BPE-512 is a 940K-parameter completion model where natural `<EOS>` emissions are rare (`< 0.1%`), so requests normally generate up to `max_new_tokens`.

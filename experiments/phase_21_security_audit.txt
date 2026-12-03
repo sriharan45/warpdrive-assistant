@@ -1,0 +1,28 @@
+# Phase 21 — Security Audit Report
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+
+---
+
+## 1. Security Controls Verified in Phase 21
+
+| Control Area | Implementation | Verification Result |
+|---|---|---|
+| **Password Hashing** | Argon2id (`argon2-cffi 25.1.0`, unique random 16-byte salts, 19 MiB memory, 2 iterations) + strength policy (`10–128` chars, letter + digit) | Verified (`test_04`) |
+| **JWT Signature & Claims** | `PyJWT 2.15.1` HS256 requiring `sub`, `role`, `ver`, `type=="access"`, `exp`, `iat`; `JWT_SECRET >= 32` chars from env only (zero hardcoded fallback) | Verified (`test_04`, `test_10`) |
+| **Refresh Token Rotation & Reuse** | 256-bit `secrets.token_urlsafe(32)`, SHA-256 stored in `refresh_tokens`; replaying any rotated/revoked token revokes ALL active tokens for that user | Verified (`test_10`) |
+| **Invitation Token Secrecy** | 256-bit random token, SHA-256 stored in `invitations.token_hash`; `audit_logs` stores `invitation_id` & `recipient_email` only; single-use + TTL + revoke enforced | Verified (`test_11`, `test_12`) |
+| **Role-Based Authorization** | `get_current_user()` checks live DB `is_active` and `token_version`; `require_admin()` gates admin routes (`403` for employees, `401` for unauthenticated/deactivated) | Verified (`test_11`) |
+| **SQL Injection Prevention** | Parameterized SQLAlchemy 2.x ORM queries (`select(...)`, `update(...)`, bind params); zero raw concatenated SQL | Verified (`test_09`) |
+| **Login Rate Limiting** | Thread-safe sliding window (`LoginRateLimiter`) per `{ip}\|{email}`, returning `429` + auditing `auth.login_rate_limited` | Verified (`test_09`) |
+| **Generic Error Messages** | Unknown email, bad password, and inactive account all return identical `401 "Invalid email or password."` | Verified (`test_09`) |
+| **CORS & Cookie Hygiene** | Explicit `allowed_origins` (`*` prohibited); `Authorization` + `Content-Type` headers; `HttpOnly` refresh cookie scoped to `/api/auth` | Verified (`backend/app.py`, `backend/auth_routes.py`) |
+| **Secret & Audit Sanitization** | `sanitize_audit_metadata()` recursively redacts `password*`, `*token*`, `*secret*`, `api_key`, `authorization`, `database_url` keys; `.env*` gitignored; `.env.example` placeholder-only | Verified (`test_05`, `test_11`) |
+| **Safe DB Transactions & Health** | Session auto-rollback on error; `bootstrap_initial_admin` denies repeat admin creation (`BootstrapDeniedError`); `/health` checks `SELECT 1` when DB is active | Verified (`test_06`, `test_07`) |
+
+---
+
+## 2. Security Notes & Future Hardening Reminders
+1. **Production Cookie & Dev Invite URL Flags**: In cloud HTTPS production, set `COOKIE_SECURE=true` (switches refresh cookie to `Secure; SameSite=None` for cross-origin SPA) and set `EXPOSE_DEV_INVITE_URL=false` once transactional email delivery (`SMTP`/Resend) replaces the `DevelopmentInvitationDelivery` URL response.
+2. **Distributed Rate Limiting**: Current `LoginRateLimiter` is in-process (`threading.Lock`), suitable for Render single-worker deployment (`--workers 1`); multi-instance scaling later would need shared Redis or DB-backed counters.
+3. **Phase 18 Existing Inference Routes**: `/api/model/status` and `/api/generate` remain untouched in `backend/routes.py` for Phase 18 backward compatibility; gate or replace them behind auth dependencies when integrating RAG chat in Phase 22–23.

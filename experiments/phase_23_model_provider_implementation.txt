@@ -1,0 +1,37 @@
+# Phase 23 — ModelProvider Architecture & Implementation Report
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+Module: `C:\TinyLM\backend\llm_provider.py`
+
+---
+
+## 1. Official Gemini API Documentation Check
+
+- Checked official Gemini API model & free-tier documentation (`ai.google.dev/gemini-api/docs/models`):
+  - Endpoint: `POST https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent`
+  - Authentication header: `x-goog-api-key`
+  - Model lifecycle finding: Legacy `gemini-2.5-flash` is deprecated/legacy; current Flash-Lite / Flash variants recommended include `gemini-3.5-flash-lite` (selected configurable default for `GEMINI_MODEL`, matching Phase 20 recommendations) and `gemini-3.8-flash`.
+  - Free-tier terms finding: Free tier is zero-cost for prototyping with synthetic data under per-project RPM/RPD caps (HTTP `429`), but prompts/outputs on Free tier may be used by Google for product improvement—therefore Phase 23 strictly tests only synthetic documents/questions.
+
+---
+
+## 2. `ModelProvider` Interface & Implementations (`backend/llm_provider.py`)
+
+### Protocol & Data Contracts
+- `ModelProvider`: declares `provider_name`, `model_name`, `is_external`, `max_context_tokens`, `is_ready()`, and `generate_answer(request: LLMGenerationRequest) -> LLMGenerationResult`.
+- Captures `provider_name`, `model_name`, `input_tokens`, `output_tokens`, `latency_ms`, `finish_reason`, `is_external`, and `context_truncated`.
+
+### `GeminiProvider`
+- Reads `GEMINI_API_KEY` solely from server configuration (`BackendSettings.gemini_api_key`).
+- Sends `x-goog-api-key` HTTP header (never in URL query string).
+- Supports structured `system_instruction`, chronological conversation `contents` (`user` / `model` roles), and `<retrieved_documents>` / `<user_question>` delimiters.
+- Handles `httpx.TimeoutException` (`LLMProviderTimeoutError` -> `504`), HTTP `429` (`LLMProviderRateLimitError` + `Retry-After` -> `429`), HTTP `401`/`403` (`LLMProviderAuthError` -> `503`), HTTP `5xx` / malformed JSON / empty candidates (`LLMProviderUnavailableError` -> `503`), and upstream `SAFETY` blocks cleanly without leaking API key material.
+
+### `TinyLMProvider`
+- Wraps the single loaded `TinyLMInference` instance (`generation.engine.TinyLMInference`).
+- Preserves `max_context_tokens = 128`, bounds generation cleanly (`<= 120` new tokens), and faithfully sets `context_truncated = True` whenever prompt exceeds 128 BPE tokens.
+- Retained for controlled experiments/baselines only; never represented as suitable for production enterprise policy Q&A.
+
+### Provider Selection & Anti-Silent-Fallback Rule
+- Selected explicitly via `LLM_PROVIDER` (`"gemini"` or `"tinylm"`) in backend env/config; employees cannot override provider per request (`ChatAskRequest` sets `extra="forbid"`).
+- `create_llm_provider(...)` NEVER silently falls back from `tinylm` -> `gemini` (preventing unapproved external data exfiltration) and NEVER falls back from `gemini` -> `tinylm` (preventing hallucinated TinyStories outputs on upstream outage). Missing keys raise `LLMProviderConfigError` (`503`).

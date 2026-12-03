@@ -1,0 +1,63 @@
+TinyLM Phase 8 - Text Generation & Evaluation Report
+Generated: 2026-12-02T11:08:30
+Python Executable: C:\TinyLM\.venv\Scripts\python.exe
+PyTorch Version: 2.15.0+cpu
+
+1. Files Created:
+   - generation/__init__.py
+   - generation/sampler.py
+   - generation/generator.py
+   - generation/generate.py
+   - tests/test_generation.py
+   - experiments/generated_samples.txt
+   - experiments/phase_8_generation_report.txt
+
+2. Checkpoint Loading Results:
+   - Default checkpoint: checkpoints/best.pt (step=1000, best_val_loss=2.075402)
+   - Loaded onto CPU with map_location="cpu" and weights_only=True
+   - Reconstructed TinyLMConfig: vocab_size=94, num_layers=4, hidden_dim=128, num_heads=4, head_dim=32, context_length=128, ffn_dim=512, dropout=0.1, precision=FP32, device=CPU
+   - Tokenizer compatibility verified: tokenizer/char_vocab.json vocab_size=94, special IDs {<PAD>: 0, <UNK>: 1, <BOS>: 2, <EOS>: 3}
+   - Evaluation mode verified: model.eval() active, inference executed inside torch.inference_mode()
+
+3. Sampling Implementation Details:
+   - Special token masking: <PAD> (0), <UNK> (1), and <BOS> (2) are masked to -inf before sampling; <EOS> (3) remains eligible as a stopping token.
+   - Greedy: argmax over masked logits.
+   - Temperature: logits / temperature (validated finite > 0.0).
+   - Top-K: retains top K finite logits (validated None or positive integer).
+   - Top-P: nucleus cumulative probability filtering after descending sort (validated None or (0.0, 1.0]), always keeping at least top-1 token.
+   - Combined order: mask forbidden tokens -> scale by temperature -> Top-K filter -> Top-P nucleus filter -> softmax + multinomial sample.
+   - Context window handling: prompts or rolling contexts > 128 tokens slice the trailing 128 tokens (`context_ids[-128:]`) while preserving the full original prompt in returned text.
+
+4. Unit Test Results:
+   - Command: C:\TinyLM\.venv\Scripts\python.exe -m unittest discover -s tests -v
+   - Result: Ran 63 tests in 10.016s - OK (18 generation + 15 model + 12 tokenizer + 18 training)
+
+5. Generated Samples (see experiments/generated_samples.txt for full output):
+   - Default Sampling (temp=0.8, top_k=40, top_p=0.9, seed=42, max_new_tokens=200):
+     * 'Once upon a time': "Once upon a time haled che was a bed. The sthe she to shay ar the wad say and. She perad aly, fend thit an lo cand. She he cin ar athe ir il ang learint he he shit he gil ackiled. \n\n\nThe mithe f thand sitt hire he co"
+     * 'A little girl': "A little girle heto pich. The het wathe wang ay to ase file imen ingesoun.\n\n\nAn cate wa she the thit was sad tha the bug. She to bile to it se llaill se be a sthe thil se wand ppery a pit the apy and at weerart li"
+     * 'One day, a small rabbit': "One day, a small rabbit was lir. He cas belid sto his she sol gofouled filed oth therof o foreeren mope p thithe cin it lare pet f frerea bor. Once the ighe whe hey tory. The past the as thas it wa the tor the tie arel. \n\nT"
+     * 'There was a little boy': "There was a little boy was cald hing say fis sto he sorst ored. Ont ay che orig the fra aplllyed fare hed tapp bise in coul pethe in so the be to ithild blat. \n\n\nBe stha the find ther be to beren and feind be ar. Hey he co"
+     * 'In a beautiful forest': "In a beautiful forest buner peind the poous at the sa plite a puppe flet inte pleaied. Th sate an and leanged the po thare felain f so the come. \n\nThe ce hen wasit t as the fund tare the so ley sthe plin and to wiles f pl"
+   - Greedy Decoding (max_new_tokens=200):
+     * 'Once upon a time': "Once upon a time the the the the the the the the to the the the the the to the the the to the the the the the the the the the the st the the the the the the st the the the the the the sthe the the the the the the the"
+
+6. Observed Generation Quality, Repetition, and Formatting Issues:
+   - Coherent storytelling is NOT yet achieved (expected for 1,000 steps / 833,792 parameters / val_loss=2.0754).
+   - Learned surface patterns: English word spacing, basic punctuation (periods, commas), capitalization at sentence starts, paragraph breaks (\n\n), and frequent short words ("was", "the", "she", "and", "his", "to", "in").
+   - Observed problems:
+     * Severe repetition under greedy decoding ("the the the to the...").
+     * Frequent misspelled or invented character sequences ("haled", "sthe", "aplllyed", "poous", "felain") under temperature/top-k/top-p sampling.
+     * Character-level continuation immediately attaches letters to the prompt end without inserting a space unless predicted by the model (e.g., "A little girle" / "A little girled").
+     * Incomplete sentences / mid-word truncation at the 200-token cap (none of the 10 samples emitted <EOS> within 200 tokens).
+
+7. CPU Generation Speed:
+   - CLI test (100 tokens): 184.16 tok/s (0.543s)
+   - Full 10-sample evaluation (2,000 tokens across 10 runs): 137.91 tok/s overall (14.502s total; individual runs 111.55 to 169.69 tok/s)
+
+8. Errors, Limitations, and Weight Integrity Confirmation:
+   - Errors: None.
+   - Limitations: Model lacks KV-caching (recomputes full sequence window per token, fast enough for <=128 context on CPU) and is under-trained at 1,000 steps for full story coherence.
+   - Model weights confirmation: Verified via exact state_dict equality check before and after generation; checkpoints/best.pt and model weights were NOT modified.
+
+Overall Phase 8 Verification Status: PASS

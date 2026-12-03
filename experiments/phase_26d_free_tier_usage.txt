@@ -1,0 +1,46 @@
+PHASE 26D — FREE-TIER USAGE AND QUOTA MONITORING REPORT
+=======================================================
+Project: WarpDrive Assistant (C:\TinyLM)
+Date: 2026-12-03
+Status: Strictly Within ₹0 / $0 Free-Tier Allowances
+
+1. Neon PostgreSQL Storage Growth Across Phase 26D
+--------------------------------------------------
+Measured via `SELECT pg_database_size(current_database()), pg_size_pretty(...)`:
+- Pre-migration fresh `neondb` baseline (Phase 26C): `7,790,592` bytes (`7,608 kB` / `7.43 MB`)
+- Immediately post-migration `20261203_0005` (`13` tables + HNSW): `8,937,472` bytes (`8,728 kB` / `8.52 MB`)
+- Post Part-1 storage & smoke tests (incl. 15 MB test blob cleaned up): `9,838,592` bytes (`9,608 kB` / `9.38 MB`)
+- Post Part-2 benchmark (`6` synthetic docs, `12` vector chunks, `3` users, logs): **`9,764,864` bytes (`9,536 kB` / `9.31 MB`)**
+
+Neon Free-Tier Headroom Calculation (`0.5 GB` = `512 MiB` = `536,870,912` bytes quota):
+- Current used storage: **`1.82%`** of `512 MiB` quota
+- Estimated remaining storage headroom: **`527,106,048` bytes (`502.69 MiB`)**
+
+2. Per-Table Neon Footprint (`pg_total_relation_size`)
+------------------------------------------------------
+Observed after all Phase 26D verification tasks:
+- `document_chunks`: `286,720` bytes (`280 kB`, `12` rows + HNSW index)
+- `document_blobs`: `172,032` bytes (`168 kB`, `6` rows)
+- `invitations`: `122,880` bytes (`120 kB`)
+- `documents`: `114,688` bytes (`112 kB`, `6` active + `3` soft-deleted)
+- `usage_events`: `106,496` bytes (`104 kB`, `1` row)
+- `audit_logs`: `98,304` bytes (`96 kB`, `16` rows)
+- `feedback`: `98,304` bytes (`96 kB`, `1` row)
+- `message_citations`: `98,304` bytes (`96 kB`, `3` rows)
+- `conversations`: `73,728` bytes (`72 kB`, `1` row)
+- `refresh_tokens`: `73,728` bytes (`72 kB`)
+- `messages`: `65,536` bytes (`64 kB`, `2` rows)
+- `users`: `65,536` bytes (`64 kB`, `3` rows)
+- `alembic_version`: `24,576` bytes (`24 kB`, `1` row)
+
+3. Gemini API Request & Token Volume Observed
+---------------------------------------------
+- Part 1 uploads, reindex & smoke chat: `4` embedding batch calls + `1` chat call (`709` in / `36` out).
+- Part 2 benchmark ingest + EXPLAIN + 32 benchmark questions + 1 injection probe:
+  - `6` document-chunk batch embedding calls + `34` query embedding calls
+  - `33` generation calls (`39,046` + `1,267` = `40,313` input tokens; `1,487` + `39` = `1,526` output tokens)
+- Rate-limit / quota status: Zero HTTP `429` or billing errors across all calls (`1.5 s` request spacing).
+- Billing / Subscription confirmation:
+  - Paid Gemini billing NOT activated; AI Credit Overages NOT enabled.
+  - Cloudflare R2 subscription NOT activated.
+  - Neon remains on free tier (`~1.82%` storage used; compute sleeps automatically after idle window).

@@ -1,0 +1,128 @@
+PHASE 26C — NEON + GEMINI LIVE INTEGRATION VERIFICATION
+=========================================================
+Project: WarpDrive Assistant (C:\TinyLM)
+Date: 2026-12-03
+Status: Verification COMPLETE (Live Neon & Gemini Connectivity PASS; Migrations Held for Approval)
+
+1. Executive Summary
+--------------------
+Live connectivity verification against the newly provisioned Neon PostgreSQL database and
+Google Gemini API succeeded on the first attempt with zero credential leaks and zero writes or
+schema modifications:
+- Neon PostgreSQL read-only connectivity: **PASS** (fresh PostgreSQL 18.7 database `neondb`)
+- Gemini live text generation (`gemini-3.5-flash-lite`): **PASS** (`1534 ms`, `stop`)
+- Gemini live embeddings (`gemini-embedding-001`, 768 dims): **PASS** (`696 ms`, L2 norm `1.0`)
+- Offline PostgreSQL DDL / Alembic migration chain (`0001`..`0005`): **READY**
+
+2. Environment Configuration & Secret Protection Status
+-------------------------------------------------------
+- `.env` presence & keys: `C:\TinyLM\.env` exists and defines `["DATABASE_URL", "GEMINI_API_KEY"]`.
+- Missing recommended runtime `.env` keys (not yet configured in `.env`, relying on defaults):
+  - `JWT_SECRET`: NOT set (`jwt_secret_present: false`; required before live auth/login routes)
+  - `DOCUMENT_STORAGE_PROVIDER`: defaults to `"local"` (set `"neon_db"` to enable DB binary storage)
+  - `EMBEDDING_PROVIDER`: defaults to `"deterministic"` (set `"gemini"` for semantic pgvector retrieval)
+- Effective non-secret configuration (`load_backend_settings()`):
+  - `llm_provider`: `"gemini"` (`gemini_model`: `"gemini-3.5-flash-lite"`)
+  - `embedding_provider`: `"deterministic"` (`gemini_embedding_model`: `"gemini-embedding-001"`, `embedding_dimension`: `768`)
+  - `document_storage_provider`: `"local"`
+  - `cookie_secure`: `false`
+- Automatic `.env` loading status: **ABSENT**
+  - `load_backend_settings()` (`backend/config.py`) and `_resolve_sqlalchemy_url()` (`alembic/env.py`)
+    read `os.environ` only (`database_url_auto_loaded: false`, `gemini_api_key_auto_loaded: false`).
+  - `python-dotenv` is not listed in `requirements.txt`.
+  - Smallest safe future change (not applied during audit): add a small helper (or `python-dotenv`)
+    to load `.env` without overriding explicit process env vars, or invoke `uvicorn --env-file .env`
+    and load `.env` variables in the shell before running `alembic`.
+- Secret protection verification:
+  - `.gitignore` excludes `.env` (`line 42`) and `.env.*` (`line 43`, matching `.env.example`).
+  - `.env.example` verified placeholder-only (`database_url_is_placeholder: true`,
+    `jwt_secret_is_placeholder: true`, `bootstrap_password_is_placeholder: true`,
+    `has_raw_gemini_key: false`).
+  - Frontend secret scan across 38 files (`frontend/src/`, `frontend/dist/`, `frontend/index.html`,
+    `frontend/vite.config.ts`): `0` matches (`findings_count: 0`, `dist_present: true`).
+  - Neon `DATABASE_URL` structural validation:
+    - Scheme: `postgresql` -> normalized to `postgresql+psycopg` (`psycopg 3.3.9`)
+    - Pooled endpoint: `true` (`-pooler` hostname, port `5432`)
+    - TLS/SSL: `sslmode=require`, `channel_binding=require` (`ssl_required: true`)
+
+3. Live Neon PostgreSQL Connectivity (Read-Only)
+------------------------------------------------
+Verified via `backend/config.py:load_backend_settings()` + `backend/database.py:create_db_engine()`:
+- Connection status: **PASS**
+- Pool configuration: `QueuePool` (`pool_pre_ping=True`, `pool_recycle=300`, `pool_size=5`, `max_overflow=5`)
+- Read-only queries executed:
+  - `SELECT 1`: `1` (plus pooled connection reuse check: `1`)
+  - `SELECT version()`: `PostgreSQL 18.7 (3190d2f) on aarch64-unknown-linux-gnu, compiled by gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, 64-bit`
+  - `SELECT current_database()`: `neondb`
+  - `SELECT current_user`: `neondb_owner`
+  - `SELECT current_schema()`: `public`
+  - Public schema tables: `[]` (`is_fresh_database: true`)
+  - Current Alembic revision: `None` (`alembic_version` table not present)
+  - Database size (`pg_database_size`): `7790592` bytes (`7608 kB`, baseline template database)
+  - Installed extensions: `plpgsql` (`1.0`)
+  - `pgvector` availability (`pg_available_extensions`): Available (`name="vector"`, `default_version="0.8.7"`, `installed_version=null` — not yet enabled)
+  - `pg_stat_ssl`: reported `false` on backend socket behind Neon's `-pooler` TLS termination proxy (expected for pooled Neon architecture while client-to-proxy enforces `sslmode=require` + `channel_binding=require`).
+- Pool cleanup: Confirmed `0` checked-out connections before calling `engine.dispose()`.
+
+4. Live Gemini API Verification & Free-Tier / Quota Status
+----------------------------------------------------------
+Executed one minimal synthetic generation request and one minimal synthetic embedding request
+via existing production classes (`x-goog-api-key` header auth; zero retries):
+
+- Gemini Text Generation (`GeminiProvider.generate_answer`):
+  - Status: **PASS**
+  - Configured / actual model identifier: `gemini-3.5-flash-lite`
+  - Latency: `1534 ms`
+  - Finish reason: `stop`
+  - Usage metadata (`usageMetadata`): `input_tokens` = `103`, `output_tokens` = `10`
+  - Synthetic answer preview (`51` chars): `"Yes, visitors require an office badge at reception."`
+  - Distinction: Confirms live API authentication, routing, and model availability; does NOT
+    measure full multi-document RAG quality (deferred).
+
+- Gemini Embeddings (`GeminiEmbeddingProvider.embed_texts`):
+  - Status: **PASS**
+  - Configured / actual model identifier: `gemini-embedding-001`
+  - Dimensions / vector length / L2 norm: `768` / `768` / `1.0`
+  - Latency: `696 ms`
+  - Usage metadata: `batchEmbedContents` payload does not include token count fields.
+
+- Quota & Billing Safety:
+  - Both live requests returned HTTP 200 without rate-limit (`429`), quota, or billing errors.
+  - Free-tier Gemini Developer API RPM/TPM/RPD quotas apply independently of Antigravity IDE plan quotas.
+  - Paid billing and AI Credit Overages were NOT enabled.
+
+5. Neon Migration Readiness Inspection
+--------------------------------------
+Inspected migration chain via `alembic history -v` and offline SQL generation
+(`alembic upgrade head --sql` targeting PostgreSQL dialect, `312` SQL lines total):
+- Migration chain (`<base> -> head`):
+  1. `20261202_0001` (`Phase 21`: `users`, `invitations`, `refresh_tokens`, `audit_logs`)
+  2. `20261202_0002` (`Phase 22`: `CREATE EXTENSION IF NOT EXISTS vector`, `documents`, `document_chunks`, HNSW `USING hnsw` index)
+  3. `20261202_0003` (`Phase 23`: `conversations`, `messages`, `message_citations`, `feedback`, `usage_events`)
+  4. `20261202_0004` (`Phase 24`: activation code hash & lockout columns on `invitations`)
+  5. `20261203_0005` (`Phase 26B`: `document_blobs` — parent `20261202_0004`)
+- Revision `20261203_0005` (`20261203_0005_phase26b_document_blobs.py`) DDL verification:
+  - Target DB current revision: `None` (fresh empty database `neondb`).
+  - `content_bytes BYTEA NOT NULL`, `FK(document_id) REFERENCES documents (id) ON DELETE CASCADE`,
+    `CHECK (file_size > 0)`, `uq_document_blobs_storage_key`, partial unique index
+    `uq_document_blobs_document_id WHERE document_id IS NOT NULL`, and clean `downgrade()` SQL
+    (`DROP INDEX ...; DROP TABLE document_blobs;`).
+
+6. Verification Reuse & Blocked Tests
+-------------------------------------
+- Reused valid Phase 26B regression results (zero application code edits since Phase 26B):
+  `183/183` backend unit tests, `6/6` Vitest frontend unit tests, and `5/5` Chrome E2E tests.
+- Focused tests NOT executed / **BLOCKED** by Phase 26C read-only constraints:
+  - Live `alembic upgrade head` against Neon `neondb`: **BLOCKED (awaiting explicit migration approval)**
+  - Live PostgreSQL `NeonDocumentStorage` (`BYTEA`) write/read/delete integration: **BLOCKED (requires live schema migration first)**
+  - Live `pgvector` HNSW indexing/retrieval with `gemini-embedding-001` & multi-question Gemini benchmark: **BLOCKED (requires live schema migration & explicit benchmark approval)**
+
+7. Confirmation of Strict Compliance & Next Action
+--------------------------------------------------
+- Confirmed: Zero migrations run, zero tables/extensions created, zero DB writes, no `.env` edits,
+  no TinyLM checkpoints modified, no Git commits/pushes, and zero secrets written to this report.
+- **Recommended Next Action (Awaiting Approval):**
+  1. Complete `.env` staging settings (`JWT_SECRET`, `DOCUMENT_STORAGE_PROVIDER=neon_db`,
+     `EMBEDDING_PROVIDER=gemini`, and optional `.env` auto-loading decision).
+  2. Approve Phase 26D to execute `.venv\Scripts\python.exe -m alembic upgrade head` against
+     live Neon `neondb` and run live staging smoke tests (including `BYTEA` blob + `pgvector` verification).

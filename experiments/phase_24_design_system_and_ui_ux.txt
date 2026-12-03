@@ -1,0 +1,33 @@
+# Phase 24 — Design System & UI/UX Implementation Report
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+
+---
+
+## 1. Visual Design System & Brand Tokens (`src/styles/globals.css`)
+
+- **Color Palette**: Midnight Navy canvas paired with restrained Indigo/Violet (`hsl(243 75% 59%)` primary in light mode; `hsl(226 47% 7%)` midnight navy canvas & `hsl(243 82% 67%)` primary in dark mode).
+- **Theme Persistence (`src/app/ThemeContext.tsx`)**:
+  - Supports Light Mode and Dark Mode cleanly via root `.dark` class toggling CSS variables.
+  - Persists ONLY UX theme preference cleanly in `localStorage` (`warpdrive_ui_theme`), respecting OS `prefers-color-scheme` on first visit. Auth tokens are never written to `localStorage`.
+- **Typography & Elevation**: Clean Inter/system sans stack paired with JetBrains Mono/monospace for activation codes, SHA-256 checksums, document IDs, and chunk identifiers; consistent border tokens and subtle hover states.
+
+---
+
+## 2. Accessibility & Responsive Behavior
+
+- **Keyboard & Focus Navigation**: Explicit visible focus rings (`ring-2 ring-ring ring-offset-2`) applied globally to interactive buttons, links, inputs, selects, and textareas; native `Dialog` roles (`role="dialog"`, `aria-modal="true"`, `aria-labelledby`), descriptive `aria-label` attributes on icon-only controls (`Show password`, `Thumbs up`, `Thumbs down`, `Open conversations menu`, `Delete ...`).
+- **Responsive Breakpoints**:
+  - Desktop (`lg+`): Fixed left navigation sidebar in both Employee Chat Portal (`w-72`) and Admin Dashboard (`w-64`).
+  - Tablet & Mobile (`< lg`): Collapsible slide-over sidebar drawers with backdrop overlay, horizontally scrollable responsive tables (`overflow-x-auto`), and fluid `ResponsiveContainer` Recharts visualizations.
+
+---
+
+## 3. Polished Error, Loading & Empty States
+
+- Standardized reusable components (`ErrorBanner`, `EmptyState`, `AccessDeniedCard`, `Skeleton`) handle:
+  - Backend cold-start / API unreachable (`status === 0` friendly prompt + Retry action)
+  - Invalid credentials, unapproved access, suspended accounts, expired/locked activation codes
+  - Duplicate document conflict (`409` prompting replace toggle), invalid file extension / `> 15 MB` rejection
+  - Rate limiting (`429` + retry countdown when `Retry-After` present), upstream timeout (`504`), and unavailable provider (`503`)
+  - Empty conversation lists, empty search matches, missing documents, and zero analytics data cleanly without fabricated placeholders.

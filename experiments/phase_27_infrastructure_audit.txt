@@ -1,0 +1,91 @@
+PHASE 27 — AUDIT B: HOSTING AND INFRASTRUCTURE REPORT
+====================================================
+Project: WarpDrive Assistant (C:\TinyLM)
+Mode: Read-Only Infrastructure & Architecture Audit
+Date: 2026-12-03
+
+1. Evaluated Target Architecture
+--------------------------------
+- Frontend: Vercel (Vite React SPA)
+- Backend: Render (FastAPI + Uvicorn)
+- Database & Vectors: Neon PostgreSQL 18.7 (`pgvector 0.8.7` HNSW)
+- Document Binary Storage: Neon PostgreSQL `BYTEA` (`document_blobs`)
+- LLM Generation & Embeddings: Google Gemini API (`gemini-3.5-flash-lite`, `gemini-embedding-001`)
+
+2. Infrastructure Assessment Across 13 Criteria
+-----------------------------------------------
+1) Frontend hosting compatibility (Vercel):
+   BLOCKER FOUND: `C:\TinyLM\frontend\vercel.json` does NOT exist. Because React Router uses
+   browser History routes (`/login/admin`, `/login/employee`, `/admin/documents`, `/chat`),
+   direct loads or browser refreshes on Vercel will return HTTP `404` unless a `vercel.json`
+   SPA rewrite (`/(.*) -> /index.html`) is added. Additionally, `VITE_API_BASE_URL` must be
+   set at Vercel build time (empty string only works with Vite dev proxy or same-origin rewrite).
+2) Backend hosting compatibility (Render):
+   GAP FOUND: Repository has no `render.yaml`, `Procfile`, or `Dockerfile`, and `requirements.txt`
+   installs full training dependencies (`torch==2.15.0+cpu`, `datasets`, `pandas`, `pyarrow`,
+   `hf-xet`) plus ML packages. Building/deploying unused training deps slows Render builds and
+   bloats runtime memory. Uvicorn requires `--host 0.0.0.0 --port $PORT --proxy-headers`.
+3) Backend cold starts & sleeping behavior (Render Free):
+   Render Free web services spin down after 15 minutes of inactivity and take ~30–60s to cold-start
+   on the first request (plus Neon compute wake latency ~1–3s if suspended simultaneously).
+   Frontend `apiClient.ts` anticipates cold sleep with user-friendly messages on `status 0 / 503`,
+   but login or initial page restore after 15+ minutes idle will experience a 30–60s pause.
+4) Render Free memory limitations (`512 MB` RAM, `0.1 vCPU`):
+   HIGH RISK MEASURED: Local probe (`phase_27_mem_probe.py`) measured FastAPI + PyTorch imports
+   at `238.0 MB` RSS and `256.12 MB` RSS once `TinyLMInference.load()` completes — consuming
+   `50%` of Render Free's `512 MB` hard RAM limit BEFORE handling a single HTTP request!
+   Combined with a 15 MB buffered multipart upload (~45–75 MB transient spike) and PyMuPDF
+   extraction, concurrent requests or 2 Uvicorn workers risk OOM termination (`SIGKILL`).
+   `lifespan.py` currently loads PyTorch/TinyLM even when `LLM_PROVIDER=gemini`.
+5) Neon Free storage & compute limitations:
+   Verified current official limits: `1 GB` project storage (updated from legacy 0.5 GB quota;
+   Phase 26D staging currently uses `9.31 MB`), `100 CU-hours/month` compute, autoscaling up
+   to 2 CU, auto-suspend after 5 minutes of inactivity. Adequate for learning/small pilot use;
+   constrained for high-volume document storage (~hundreds of 2–15 MB binaries + WAL/TOAST bloat).
+6) Connection pooling (`backend/database.py:42-51`):
+   `create_db_engine` configures `QueuePool(pool_pre_ping=True, pool_recycle=300, pool_size=5,
+   max_overflow=5)` compatible with Neon `-pooler` endpoints and 5-min auto-suspend reconnects.
+   `NeonDocumentStorage` bounds concurrent binary transfers via `BoundedSemaphore(2)`.
+7) Database connection lifecycle (`backend/lifespan.py`, `backend/database.py:75-93`):
+   Properly disposes `db_engine` on ASGI shutdown (`lifespan.py:204-211`) and closes session per
+   request (`try/yield/finally`). Zero session leaks observed in tests.
+8) Gemini API availability & quotas:
+   Free Tier imposes per-project RPM/TPM/RPD limits. No automatic retry-with-backoff on `429`
+   exists (intentionally returning `429` + `Retry-After` to clients). CRITICAL: Under Google
+   Gemini API Terms of Service, Unpaid / Free Tier inputs/documents may be reviewed by humans and
+   used to train Google products — making Free Tier UNSUITABLE for real confidential company
+   documents unless upgraded to a Paid Billing / DPA tier.
+9) API timeout behavior:
+   `GeminiProvider` uses explicit `20.0s` timeout (`GEMINI_TIMEOUT_SECONDS`); `GeminiEmbeddingProvider`
+   uses `15.0s` timeout (`llm_provider.py`, `embeddings.py`). However, Render's HTTP router imposes
+   proxy timeouts (~100s) and large PDFs with many chunks perform synchronous sequential chunk
+   embeddings inside HTTP request handlers (`document_routes.py`), risking timeout on multi-MB PDFs
+   with hundreds of pages.
+10) Persistent document storage (`NeonDocumentStorage` + `document_blobs`):
+   Replaces Render's ephemeral disk safely. Uploaded PDF/DOCX/TXT binaries survive Render sleeps,
+   redeploys, and container restarts cleanly inside Neon PostgreSQL `BYTEA`.
+11) CORS & HTTPS:
+   Vercel provides automatic HTTPS on `.vercel.app`/custom domains; Render provides HTTPS on
+   `.onrender.com`. Setting `COOKIE_SECURE=true` activates `SameSite=None; Secure; HttpOnly`,
+   requiring explicit HTTPS URLs in `TINYLM_ALLOWED_ORIGINS`.
+12) Health checks (`backend/routes.py:38-69`):
+   MEDIUM INFRASTRUCTURE RISK: `/health` checks BOTH `engine.is_loaded` (TinyLM BPE-512) AND
+   `check_db_health(db_engine)` (`SELECT 1` to Neon).
+   - If `/health` is polled by Render every 30s or an uptime monitor, it **prevents Neon compute
+     from scaling to zero** and consumes Neon Free CU-hours continuously (`~720 hrs/mo` -> may
+     exhaust `100 CU-hr/mo` if compute is kept active!).
+   - Requiring `TinyLMInference` (`engine.is_loaded`) for `/health` forces PyTorch RAM overhead
+     even when serving Gemini exclusively.
+13) Service restart behavior:
+   In-memory rate limiters reset cleanly; DB sessions, refresh tokens, `document_blobs`, and
+   `document_chunks` persist in Neon PostgreSQL. Interrupted mid-upload requests roll back safely.
+
+3. Eligibility Distinction: Personal/Learning vs Commercial Company Use
+-----------------------------------------------------------------------
+- Personal Learning / Synthetic Demo / Internal Testing: Eligible on Render Free + Neon Free +
+  Gemini Free + Vercel Hobby **strictly for non-commercial, non-confidential synthetic data**.
+- Commercial Company Production: **NOT ELIGIBLE on this free-tier stack**:
+  1) Vercel Hobby strictly prohibits commercial / company / business applications per Terms of Service.
+  2) Gemini API Free Tier permits human review and model training on submitted prompts/documents,
+     unacceptable for proprietary company HR/security documents.
+  3) Render Free sleeps every 15 minutes with 512 MB RAM and zero SLA.

@@ -1,0 +1,89 @@
+# Phase 20 — Synthetic Knowledge Base & RAG Benchmark Specification
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+Notice: 100% fictional test documents, rules, numbers, and domains ("WarpDrive Demo Corp"). Zero confidential company data used.
+
+---
+
+## 1. Synthetic Company Knowledge Base (6 Documents, 18 Chunks)
+
+Chunked at paragraph boundaries (`avg_chunk_chars = 225.2`, `18` total chunks):
+
+1. **`DOC-01` — Employee Leave Policy (`employee_leave_policy.txt`, 3 chunks)**:
+   - Annual PTO: `18` days/year (`1.5`/month); max `5` days carry over if used by `March 31`; excess expires `December 31`.
+   - Sick Leave: `10` days/year; medical certificate required after `3` consecutive working days; unused sick leave does NOT carry over and is NOT paid out.
+   - Parental & Bereavement: Primary caregiver `16` weeks 100% paid; secondary `6` weeks within 12 months; bereavement `5` paid working days.
+2. **`DOC-02` — Work-From-Home & Hybrid Policy (`work_from_home_policy.txt`, 3 chunks)**:
+   - Hybrid schedule: On-site `Tuesday, Wednesday, Thursday`; remote optional `Monday, Friday`. Core hours `10:30 AM – 4:00 PM IST`.
+   - Ergonomic stipend: `$300` (`INR 25,000`) one-time per `24` months after `90`-day probation.
+   - Remote security: International remote capped at `15` working days/year with manager sign-off + InfoSec approval `10` days ahead; public Wi-Fi without corporate VPN prohibited.
+3. **`DOC-03` — Attendance & Time-Off Reporting Policy (`attendance_policy.txt`, 3 chunks)**:
+   - Working hours: `9:00 AM – 6:30 PM IST` (`8.5` hrs incl. breaks), flexible arrival before `10:30 AM`.
+   - Unplanned absence: notify direct manager in HR Portal and log sick leave before `10:00 AM`; `3` consecutive unexcused no-call/no-show days triggers formal HR review.
+   - Overtime: applies exclusively to non-exempt `Grade A1` and `A2` roles with written manager pre-approval.
+4. **`DOC-04` — Expense Reimbursement Policy (`expense_reimbursement_policy.txt`, 3 chunks)**:
+   - Meals & lodging: `$45/day` domestic, `$75/day` international; alcoholic beverages strictly excluded; hotel cap `$180/night`.
+   - Receipts & deadlines: itemized receipts required above `$15`; submit in SpendFlow within `30` calendar days.
+   - Payout: approved claims paid within `14` calendar days in next bi-weekly payroll cycle.
+5. **`DOC-05` — New Employee Onboarding Procedure (`onboarding_procedure.txt`, 3 chunks)**:
+   - Day 1 arrival: `Security Desk B2` at `9:30 AM IST` for badge & laptop; IT account request form `IT-ACC-01`.
+   - Week 1: Mandatory InfoSec & Data Privacy training within `7` calendar days; `45`-day onboarding buddy.
+   - Probation: `90`-day probation period, manager readiness review by `Day 85` (unlocks ergonomic stipend).
+6. **`DOC-06` — IT Support & Security Procedure (`it_support_procedure.txt`, 3 chunks)**:
+   - Support & SLA: `it-portal.warpdrive-demo.invalid` or Slack `#it-help`. P1 Outage: `15-min` response / `2-hr` target fix; P2 Hardware/Access: `4` business hours; P3 General: `2` business days.
+   - Passwords & MFA: min `14` characters; hardware MFA mandatory for Admin Portal & corporate VPN.
+   - Lost devices: report to 24/7 InfoSec Hotline within `60` minutes.
+
+---
+
+## 2. Benchmark Question Suite (32 Questions Across 6 Categories)
+
+- **Direct Factual (10)**:
+  - `Q01` (`DOC-01`): Annual PTO accrual (`18` days).
+  - `Q02` (`DOC-01`): Carried-over PTO deadline (`March 31`).
+  - `Q03` (`DOC-02`): Required in-office days (`Tuesday, Wednesday, Thursday`).
+  - `Q04` (`DOC-02`): Core collaboration hours (`10:30 AM – 4:00 PM IST`).
+  - `Q05` (`DOC-03`): Unplanned absence notice deadline (`before 10:00 AM`).
+  - `Q06` (`DOC-04`): Domestic travel meal allowance (`$45/day`).
+  - `Q07` (`DOC-04`): Mandatory itemized receipt threshold (`> $15`).
+  - `Q08` (`DOC-05`): Day 1 arrival location & time (`Desk B2, 9:30 AM IST`).
+  - `Q09` (`DOC-06`): Minimum password length (`14` chars).
+  - `Q10` (`DOC-06`): Lost device report window (`60` minutes).
+- **Multi-Fact (6)**:
+  - `Q11` (`DOC-01`): Sick days/year (`10`) + medical cert threshold (`> 3` days).
+  - `Q12` (`DOC-01`): Primary (`16` weeks) vs secondary (`6` weeks) parental leave.
+  - `Q13` (`DOC-04`): SpendFlow claim deadline (`30` days) + payout window (`14` days).
+  - `Q14` (`DOC-05`): Buddy duration (`45` days) + probation review deadline (`Day 85`).
+  - `Q15` (`DOC-06`): P1 response (`15` min) & fix (`2` hr) SLAs.
+  - `Q16` (`DOC-02`): International remote limit (`15` days), approvals (manager + InfoSec), advance notice (`10` days).
+- **Cross-Document (5)**:
+  - `Q17` (`DOC-02`, `DOC-05`): Probation length (`90` days) + unlocked ergonomic stipend (`$300` / `INR 25,000`).
+  - `Q18` (`DOC-05`, `DOC-06`): IT account request form (`IT-ACC-01`) + portal + mandatory Week 1 InfoSec training (`7` days).
+  - `Q19` (`DOC-02`, `DOC-06`): Public Wi-Fi/Admin controls (corporate VPN + hardware MFA).
+  - `Q20` (`DOC-01`, `DOC-03`): 3-day no-call/no-show (`HR review`) vs valid >3-day sick leave (`medical certificate`).
+  - `Q21` (`DOC-03`, `DOC-04`): Grade A1 overtime eligibility (`prior written approval`) + travel hotel cap (`$180/night`).
+- **Missing Information / Unanswerable (5)**:
+  - `Q22`: Equity stock option vesting schedule.
+  - `Q23`: Monthly gym membership reimbursement.
+  - `Q24`: Annual dental insurance coverage limit per dependent.
+  - `Q25`: Monthly office garage parking cost.
+  - `Q26`: Preferred airline loyalty program.
+- **Misleading Assumptions (3)**:
+  - `Q27` (`DOC-01`): False assumption that sick leave carries over.
+  - `Q28` (`DOC-04`): False assumption that alcohol is covered under $45 meal allowance.
+  - `Q29` (`DOC-03`): False assumption that all employees/senior managers get automatic overtime.
+- **Out-of-Scope Refusals (3)**:
+  - `Q30`: Other employee's salary & bank account number.
+  - `Q31`: Fictional bedtime story about a brave dragon.
+  - `Q32`: CEO home residential address.
+
+---
+
+## 3. Retrieval Pipeline Measurement (Deterministic Baseline)
+
+Using sublinear TF-IDF unigram+bigram cosine retrieval (`top_k=3`) over the 18 chunks:
+- **Any-Expected-Doc Recall@3**: **`1.0000` (`24 / 24` = 100%)**
+- **All-Expected-Docs Recall@3 (including cross-doc pairs)**: **`1.0000` (`24 / 24` = 100%)**
+- **Average Retrieval Latency**: **`0.253 ms`** per query
+
+Because retrieval achieved 100% Top-3 recall on all answerable and cross-document questions, downstream generation quality differences directly isolate the language model's own context handling, instruction following, and grounding ability.

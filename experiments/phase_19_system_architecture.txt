@@ -1,0 +1,125 @@
+# WarpDrive Assistant — Phase 19: System Architecture Blueprint
+
+Project: `C:\TinyLM` -> evolving into **WarpDrive Assistant**
+Phase Scope: Architecture & Planning Only (no code, schema, dependency, or deployment changes)
+
+---
+
+## 1. Verified Current Repository State (Phase 18 Baseline)
+
+Inspected directly in `C:\TinyLM`:
+- **Model & Tokenizer Artifacts**:
+  - `checkpoints/bpe_512/best.pt` (`11,356,169` bytes): BPE-512 TinyLM, `940,800` FP32 parameters, `4` layers, `hidden_dim=128`, `num_heads=4`, `context_length=128`, `step=3000`, `best_val_loss=2.859923`.
+  - `tokenizer/bpe_vocab.json` (`18,083` bytes) and `tokenizer/bpe_merges.txt` (`4,152` bytes): 512-token BPE vocabulary (`PAD=0, UNK=1, BOS=2, EOS=3`).
+- **Inference Engine**:
+  - `generation/loader.py`: Decoupled CPU checkpoint reader (`weights_only=True`), BPE/character tokenizer auto-detection, strict special-token & vocab consistency checks.
+  - `generation/engine.py`: Lifecycle-managed `TinyLMInference` (`load`, `generate`, `unload`, `status`, `is_loaded`, `RLock` thread-safety, `DEFAULT_MAX_ALLOWED_TOKENS=512`).
+- **Existing FastAPI Backend (Phase 18)**:
+  - `configs/backend.json` (`656` bytes), `backend/config.py`, `backend/schemas.py`, `backend/lifespan.py`, `backend/routes.py`, `backend/app.py`, `backend/main.py`.
+  - Implemented endpoints today: `GET /health`, `GET /api/model/status`, `POST /api/generate`.
+  - Implemented safeguards today: `RequestSizeLimitMiddleware` (16 KB declared + chunked), strict Pydantic v2 (`extra="forbid"`, boolean rejection), `CORSMiddleware` allow-list, `RequestCapacityGuard` (`max_concurrent_requests=4` returning `429`), lifespan startup/shutdown.
+- **Test Baseline**: `141 / 141` tests passing (`python -m unittest discover -s tests -p "test_*.py" -v`).
+- **Not Yet Present (To Build in Subsequent Phases)**:
+  - React frontend, authentication/RBAC/invitations, Neon PostgreSQL/Alembic persistence, persistent object storage (Cloudflare R2), document parsing/chunking/embeddings/RAG, feedback/analytics routes, and cloud deployment manifests.
+
+---
+
+## 2. Production System Architecture Diagram
+
+```text
+                                 [ Public Internet / Company Users ]
+                                                  │
+                         HTTPS (TLS)              ▼
+                    +-------------------------------------------+
+                    |        Static SPA CDN Hosting             |
+                    |  (Cloudflare Pages / Render Static /      |
+                    |   Vercel Pro if commercial-licensed)      |
+                    |  - Public Landing Page (Admin/Emp Login)  |
+                    |  - Employee Portal (RAG Chat + Feedback)  |
+                    |  - Admin Portal (Docs, Users, Analytics)  |
+                    +-------------------------------------------+
+                                                  │
+                              HTTPS JSON API + Cookie/Bearer Auth
+                                                  ▼
++-----------------------------------------------------------------------------------+
+|                        FastAPI Application Tier (Render Web Service)              |
+|                                                                                   |
+|  +-----------------------+   +-----------------------+   +---------------------+  |
+|  | Security & Edge Layer |   | Auth & RBAC Service   |   | Ingestion Worker    |  |
+|  | - Body Size Guard     |   | - Login / Logout      |   | (in-process thread  |  |
+|  | - CORS Allow-List     |   | - Invite Acceptance   |   |  pool / async task) |  |
+|  | - Rate Limiter        |   | - JWT Access +        |   | - Parse PDF/DOCX/TXT|  |
+|  | - Audit Middleware    |   |   Refresh Tokens      |   | - Clean & Chunk     |  |
+|  +-----------------------+   +-----------------------+   | - Embed Chunks      |  |
+|                                                          +---------------------+  |
+|  +-----------------------------------------------------------------------------+  |
+|  |                        RAG & Generation Orchestrator                         |  |
+|  |  1. Validate user & tenant/role ACL                                         |  |
+|  |  2. Embed user question -> pgvector top-K cosine similarity search          |  |
+|  |  3. Assemble grounded prompt template + citations                           |  |
+|  |  4. Dispatch via ModelProvider interface:                                   |  |
+|  |       [Option A] TinyLMInference (Phase 15 CPU engine)  OR                  |  |
+|  |       [Option B] Evaluated local / External LLM API adapter                 |  |
+|  |  5. Persist messages, citations, usage_events; return response              |  |
+|  +-----------------------------------------------------------------------------+  |
++-----------------------------------------------------------------------------------+
+         │                              │                              │
+         │ SQL / TLS (pgvector)         │ S3-compatible API (TLS)      │ Optional HTTPS
+         ▼                              ▼                              ▼
++-------------------------+   +-----------------------+   +-------------------------+
+|    Neon PostgreSQL      |   | Cloudflare R2 Storage |   | External Embedding /    |
+|  - users, invitations   |   |  (Private Buckets)    |   | LLM API (if Phase 20+   |
+|  - conversations, msgs  |   | - Original PDF/DOCX/  |   | RAG eval selects API)   |
+|  - documents            |   |   TXT uploads         |   +-------------------------+
+|  - document_chunks +    |   | - Optional archived   |
+|    vector embeddings    |   |   model weights       |
+|  - feedback, analytics, |   +-----------------------+
+|    audit_logs           |
++-------------------------+
+```
+
+---
+
+## 3. Component Responsibilities & Inter-Component Communication
+
+1. **React Frontend (Presentation Layer)**
+   - Built as a TypeScript Single Page Application (SPA) with public landing page, invite password setup flow, Employee chat portal, and Admin management portal.
+   - Communicates exclusively over HTTPS with the FastAPI backend via typed API client.
+   - Holds no database credentials, storage keys, or model logic; never accesses Neon or R2 directly (even document downloads/previews flow via authenticated backend endpoints or short-lived backend-signed presigned URLs).
+
+2. **FastAPI Backend (Control, API, Auth & Orchestration Layer)**
+   - Extends the Phase 18 modular `backend/` package with versioned routers (`auth`, `invitations`, `users`, `documents`, `conversations`, `chat`, `feedback`, `analytics`) while isolating `model/`, `tokenizer/`, `generation/`, and `training/` cleanly.
+   - Uses FastAPI lifespan for initializing DB connection pool, object storage client, embedding client, and inference provider once at startup and tearing them down cleanly at shutdown.
+
+3. **Authentication & Authorization Layer**
+   - Invitation-only onboarding (no public registration endpoint).
+   - Verifies Argon2id password hashes, issues short-lived HS256/EdDSA JWT access tokens (`15 min`) and rotating HttpOnly refresh tokens (`7 days`, tracked by SHA256 hash in PostgreSQL for revocation/disablement).
+   - FastAPI dependencies enforce `require_authenticated_user`, `require_admin`, and row-level ownership (`WHERE user_id = current_user.id`) on employee conversations/messages.
+
+4. **Neon PostgreSQL + pgvector (Relational & Vector Persistence)**
+   - Single source of truth for users, invitations, conversations, messages, document metadata/status, text chunks + vector embeddings (`vector(N)`), user feedback, usage events, and immutable audit logs.
+   - Eliminates managing a separate vector DB service in MVP/early production.
+
+5. **Persistent Object Storage (Cloudflare R2)**
+   - Stores raw uploaded company documents (`PDF`, `DOCX`, `TXT`) using content-addressed or UUID object keys (`documents/{document_id}/{sha256}_{filename}`), plus optionally stores frozen model artifacts (`best.pt`, `bpe_vocab.json`, `bpe_merges.txt`) if container images stay lightweight.
+   - Required because Render Web Services have ephemeral local filesystems wiped on every redeploy or spin-down restart.
+
+6. **Document Ingestion & Processing Pipeline**
+   - Triggered when an Admin uploads or clicks Re-index: stores raw binary in R2, inserts `documents` row (`status="pending"`), executes bounded background extraction -> normalization -> chunking -> batch embedding -> transactional replacement of `document_chunks` -> marks `status="indexed"` (or `status="failed"` with sanitized `error_message`).
+
+7. **Embedding Generation & Vector Retrieval**
+   - Converts document chunks and incoming employee questions into normalized dense vectors of identical dimensionality (`N`, e.g., `384` for lightweight local `fastembed`/ONNX or `768`/`1536` for API embeddings).
+   - Queries Neon `document_chunks` joined with active/indexed `documents` using pgvector cosine distance (`<=>`) plus optional keyword/hybrid fallback before building grounded context.
+
+8. **Inference Provider Abstraction (`ModelProvider` Protocol)**
+   - Abstracts generation behind a clean interface (`generate_answer(question, retrieved_chunks, history, config) -> AnswerResult`).
+   - Phase 20 controlled RAG evaluation benchmarks the existing CPU `TinyLMInference` (`940,800` params, 128-token context, TinyStories pretraining) first, alongside stronger local open-weight and external LLM API candidates, allowing backend swap without rewriting UI, DB, or auth code.
+
+9. **Feedback & Analytics**
+   - Employees react (`thumbs_up` / `thumbs_down` + optional reason/note) to assistant messages.
+   - Server records `usage_events` per query (`latency_ms`, `tokens`, `retrieved_count`, `feedback`, `status`) to power Admin overview KPIs, time-series charts, unanswered/negative review queues, and CSV/table filtering.
+
+10. **Logging, Monitoring & Backups**
+    - Structured JSON logs (request ID, user ID, route, latency, status — strictly redacting passwords, JWTs, invitation tokens, raw document text, and prompts where sensitive).
+    - `/health` verifies both inference readiness and DB connectivity (`SELECT 1`).
+    - Automated Neon scheduled snapshots/history + R2 bucket versioning protect durability (zero dependency on user's local machine).

@@ -1,0 +1,140 @@
+TinyLM Phase 10 - Expanded Dataset Training & Baseline Comparison Report
+Generated: 2026-12-02T11:43:49
+Python Executable: C:\TinyLM\.venv\Scripts\python.exe
+PyTorch Version: 2.15.0+cpu
+
+1. Pre-Training Audit Summary:
+   - Expanded dataset counts: 15,000 train stories (11,511,620 windows), 1,500 independent validation stories (1,267,225 windows).
+   - Manifest SHA256 hashes verified; 0 expanded train/val overlap; 0 expanded val overlap with baseline train/val.
+   - Story-boundary-safe NextTokenDataset verified; 94-token vocabulary & baseline model config unchanged.
+   - Pre-training unit tests: 78/78 PASS (14.775s). Pre-training system RAM: 2.64 GB available of 15.71 GB total.
+
+2. Training Configuration (configs/training_expanded.json):
+   {
+     "batch_size": 8,
+     "max_steps": 3000,
+     "learning_rate": 0.0003,
+     "weight_decay": 0.01,
+     "eval_interval": 100,
+     "eval_batches": 10,
+     "log_interval": 10,
+     "gradient_clip": 1.0,
+     "seed": 42,
+     "device": "cpu",
+     "checkpoint_dir": "checkpoints/expanded",
+     "early_stopping_patience": 5,
+     "train_path": "data/expanded/processed/train.jsonl",
+     "val_path": "data/expanded/processed/validation.jsonl",
+     "model_config_path": "configs/baseline.json",
+     "vocab_path": "tokenizer/char_vocab.json",
+     "log_dir": "experiments"
+   }
+
+3. Actual Training Duration & Step Timing:
+   - Total training duration (3,000 steps + 30 eval passes): 519.846s (8.66 min)
+   - Average wall-clock time per step: 0.1733s/step
+
+4. Initial & Final Training Loss:
+   - Initial training loss (step 1): 4.555494 (grad_norm=6.138297)
+   - Final training loss (step 3000):   1.647514 (grad_norm=1.719255)
+
+5. Validation Loss at Each Evaluation Interval:
+   - Step  100: val_loss=2.476962 | best_val_loss=2.476962 | train_loss=2.460117 | grad_norm=1.0851 | avail_ram=2.682GB | elapsed=18.319s
+   - Step  200: val_loss=2.340781 | best_val_loss=2.340781 | train_loss=2.442050 | grad_norm=0.9881 | avail_ram=2.662GB | elapsed=35.931s
+   - Step  300: val_loss=2.298465 | best_val_loss=2.298465 | train_loss=2.353994 | grad_norm=1.0165 | avail_ram=2.635GB | elapsed=53.294s
+   - Step  400: val_loss=2.258549 | best_val_loss=2.258549 | train_loss=2.308217 | grad_norm=0.9563 | avail_ram=2.656GB | elapsed=70.022s
+   - Step  500: val_loss=2.243843 | best_val_loss=2.243843 | train_loss=2.401405 | grad_norm=1.2732 | avail_ram=2.614GB | elapsed=87.297s
+   - Step  600: val_loss=2.224283 | best_val_loss=2.224283 | train_loss=2.329179 | grad_norm=0.9298 | avail_ram=2.596GB | elapsed=104.197s
+   - Step  700: val_loss=2.183068 | best_val_loss=2.183068 | train_loss=2.299932 | grad_norm=1.2461 | avail_ram=2.593GB | elapsed=121.222s
+   - Step  800: val_loss=2.135446 | best_val_loss=2.135446 | train_loss=2.150861 | grad_norm=1.0206 | avail_ram=2.625GB | elapsed=138.057s
+   - Step  900: val_loss=2.087340 | best_val_loss=2.087340 | train_loss=2.193599 | grad_norm=1.0751 | avail_ram=2.582GB | elapsed=155.428s
+   - Step 1000: val_loss=2.042142 | best_val_loss=2.042142 | train_loss=2.177961 | grad_norm=1.4457 | avail_ram=2.601GB | elapsed=172.763s
+   - Step 1100: val_loss=1.997343 | best_val_loss=1.997343 | train_loss=2.082103 | grad_norm=1.4686 | avail_ram=2.693GB | elapsed=191.298s
+   - Step 1200: val_loss=1.955472 | best_val_loss=1.955472 | train_loss=2.073076 | grad_norm=1.4218 | avail_ram=2.682GB | elapsed=208.660s
+   - Step 1300: val_loss=1.938244 | best_val_loss=1.938244 | train_loss=2.018197 | grad_norm=1.4087 | avail_ram=2.648GB | elapsed=225.657s
+   - Step 1400: val_loss=1.890094 | best_val_loss=1.890094 | train_loss=1.999195 | grad_norm=1.7026 | avail_ram=2.731GB | elapsed=242.811s
+   - Step 1500: val_loss=1.857867 | best_val_loss=1.857867 | train_loss=1.995462 | grad_norm=1.6198 | avail_ram=2.727GB | elapsed=259.766s
+   - Step 1600: val_loss=1.824880 | best_val_loss=1.824880 | train_loss=1.832788 | grad_norm=1.6171 | avail_ram=2.674GB | elapsed=277.181s
+   - Step 1700: val_loss=1.797762 | best_val_loss=1.797762 | train_loss=1.873430 | grad_norm=1.9026 | avail_ram=2.654GB | elapsed=294.398s
+   - Step 1800: val_loss=1.762606 | best_val_loss=1.762606 | train_loss=1.922421 | grad_norm=2.1852 | avail_ram=2.632GB | elapsed=311.574s
+   - Step 1900: val_loss=1.734530 | best_val_loss=1.734530 | train_loss=1.789667 | grad_norm=1.6876 | avail_ram=2.628GB | elapsed=328.660s
+   - Step 2000: val_loss=1.702057 | best_val_loss=1.702057 | train_loss=1.960355 | grad_norm=1.6838 | avail_ram=2.612GB | elapsed=345.888s
+   - Step 2100: val_loss=1.683052 | best_val_loss=1.683052 | train_loss=1.792198 | grad_norm=1.6620 | avail_ram=2.592GB | elapsed=362.923s
+   - Step 2200: val_loss=1.659050 | best_val_loss=1.659050 | train_loss=1.846806 | grad_norm=1.8361 | avail_ram=2.613GB | elapsed=379.649s
+   - Step 2300: val_loss=1.629225 | best_val_loss=1.629225 | train_loss=1.702326 | grad_norm=1.7660 | avail_ram=3.123GB | elapsed=398.602s
+   - Step 2400: val_loss=1.610711 | best_val_loss=1.610711 | train_loss=1.711141 | grad_norm=1.7703 | avail_ram=3.307GB | elapsed=416.331s
+   - Step 2500: val_loss=1.590536 | best_val_loss=1.590536 | train_loss=1.603469 | grad_norm=1.5647 | avail_ram=3.299GB | elapsed=433.103s
+   - Step 2600: val_loss=1.572707 | best_val_loss=1.572707 | train_loss=1.734694 | grad_norm=1.7143 | avail_ram=3.302GB | elapsed=449.986s
+   - Step 2700: val_loss=1.556252 | best_val_loss=1.556252 | train_loss=1.673019 | grad_norm=1.7738 | avail_ram=3.27GB | elapsed=466.527s
+   - Step 2800: val_loss=1.538223 | best_val_loss=1.538223 | train_loss=1.650899 | grad_norm=1.7857 | avail_ram=3.105GB | elapsed=484.682s
+   - Step 2900: val_loss=1.518144 | best_val_loss=1.518144 | train_loss=1.607445 | grad_norm=1.7275 | avail_ram=3.036GB | elapsed=502.902s
+   - Step 3000: val_loss=1.500550 | best_val_loss=1.500550 | train_loss=1.647514 | grad_norm=1.7193 | avail_ram=3.032GB | elapsed=519.517s
+
+6. Best Validation Loss & Step:
+   - Best validation loss: 1.500550
+   - Achieved at step: 3000 (log entry step=3000, val_loss=1.500550)
+
+7. CPU & RAM Usage:
+   - CPU only, FP32, 4 intra-op PyTorch threads (CUDA available: False).
+   - Available RAM observed across training log: min=2.522 GB, max=3.335 GB, final=3.032 GB (of 15.71 GB total).
+   - No memory pressure safety stops triggered.
+
+8. Checkpoint Verification & Baseline Preservation:
+   - checkpoints/expanded/best.pt:   10,072,073 bytes | step=3000 | best_val_loss=1.500550 | vocab_size=94 | finite=True
+   - checkpoints/expanded/latest.pt: 10,080,125 bytes | step=3000 | best_val_loss=1.500550 | vocab_size=94 | finite=True
+   - Log file: experiments/expanded_training_log.jsonl (55,136 bytes, 301 entries)
+   - Original baseline checkpoints SHA256 verified unchanged:
+     * checkpoints/best.pt:   074ab51bd0d237ea3cfdb59680c16ff603a96eaf172c1bb78d4e337bb9261c79
+     * checkpoints/latest.pt: 913e6ad9626dfedc45cd8b8bff5e6c9daa0f3a9751fb9ab772ab8ede457a028d
+
+9. Comparable Baseline vs Improved Model Evaluation (Same 1,500 Independent Validation Stories):
+   - Note: Old baseline loss (2.075402) was evaluated on the 500-story baseline validation set and is NOT used for direct comparison.
+   - 10-batch eval (80 windows, seed=42):   baseline=2.043827 vs expanded=1.500550 (diff=-0.543277)
+   - 100-batch eval (800 windows, seed=42): baseline=2.058203 vs expanded=1.503609 (diff=-0.554594)
+
+10. Training Stability:
+   - All 301 logged entries finite: True
+   - Gradient norm range across 301 logged points: [0.6527, 6.1383]
+   - Validation loss improved smoothly across training without NaNs, divergence, or early stopping.
+
+11. Side-by-Side Generated Sample Comparison (temp=0.8, top_k=40, top_p=0.9, max_new_tokens=200, seed=42):
+
+   === Prompt: 'Once upon a time' ===
+   [Baseline checkpoints/best.pt] (200 tok, 198.57 tok/s):
+   Once upon a time haled che was a bed. The sthe she to shay ar the wad say and. She perad aly, fend thit an lo cand. She he cin ar athe ir il ang learint he he shit he gil ackiled. \n\n\nThe mithe f thand sitt hire he co
+   [Expanded checkpoints/expanded/best.pt] (200 tok, eos=False, 235.55 tok/s):
+   Once upon a time with the clay was wonde to stop when to lower and and her could the cart. They said, "You said, Mom you momy and the had pick was hoome sungs they playing. It he foreends some of a beat and a sud the
+
+   === Prompt: 'A little girl' ===
+   [Baseline checkpoints/best.pt] (200 tok, 225.12 tok/s):
+   A little girle heto pich. The het wathe wang ay to ase file imen ingesoun.\n\n\nAn cate wa she the thit was sad tha the bug. She to bile to it se llaill se be a sthe thil se wand ppery a pit the apy and at weerart li
+   [Expanded checkpoints/expanded/best.pt] (200 tok, eos=False, 238.13 tok/s):
+   A little girl not cook and say. But what shat out he was to played in the too the could her and says saw and surp and dot and to gand the bught was home foreand the had. The she start cloter to play was his mom mo
+
+   === Prompt: 'One day, a small rabbit' ===
+   [Baseline checkpoints/best.pt] (200 tok, 207.42 tok/s):
+   One day, a small rabbit was lir. He cas belid sto his she sol gofouled filed oth therof o foreeren mope p thithe cin it lare pet f frerea bor. Once the ighe whe hey tory. The past the as thas it wa the tor the tie arel. \n\nT
+   [Expanded checkpoints/expanded/best.pt] (200 tok, eos=False, 165.61 tok/s):
+   One day, a small rabbit it his could and cale and sore spart to emcan the but. They have the buggether and somes the rear. She heard and the friend and case home and they smill and he so saw she for the get the was her beat
+
+   === Prompt: 'There was a little boy' ===
+   [Baseline checkpoints/best.pt] (200 tok, 121.5 tok/s):
+   There was a little boy was cald hing say fis sto he sorst ored. Ont ay che orig the fra aplllyed fare hed tapp bise in coul pethe in so the be to ithild blat. \n\n\nBe stha the find ther be to beren and feind be ar. Hey he co
+   [Expanded checkpoints/expanded/best.pt] (200 tok, eos=False, 141.11 tok/s):
+   There was a little boy started to the pratting and and bout to live to are. He felt of the pared to look and and find the bird. She said, Tim loved and fun the call tom the see spen and the wantere to too the boing.\n\nBut a
+
+   === Prompt: 'In a beautiful forest' ===
+   [Baseline checkpoints/best.pt] (200 tok, 173.34 tok/s):
+   In a beautiful forest buner peind the poous at the sa plite a puppe flet inte pleaied. Th sate an and leanged the po thare felain f so the come. \n\nThe ce hen wasit t as the fund tare the so ley sthe plin and to wiles f pl
+   [Expanded checkpoints/expanded/best.pt] (200 tok, eos=False, 174.29 tok/s):
+   In a beautiful forest of were hoper to live and and so put to good the punnise to comething. He smiled was with poll and the treet the bad her could on it her mom and starter to the so saw she can the he said.\n\nBut so she
+
+12. Post-Training Test Suite Results:
+   - Command: C:\TinyLM\.venv\Scripts\python.exe -m unittest discover -s tests -v
+   - Result: Ran 78 tests in 16.312s - OK (13 expanded dataset & boundary + 18 generation + 15 model + 12 tokenizer + 20 training)
+
+13. Errors & Limitations:
+   - None during training or evaluation. At 3,000 steps (833,792 parameters, character-level), output fluency improved markedly over the 1,000-step baseline, though occasional misspellings and grammar drift remain.
+   - No additional training runs were launched automatically.
+
+Overall Phase 10 Verification Status: PASS

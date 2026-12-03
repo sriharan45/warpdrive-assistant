@@ -1,0 +1,69 @@
+PHASE 26C.1 — LIVE NEON CONNECTION VERIFICATION (READ-ONLY)
+=============================================================
+Project: WarpDrive Assistant (C:\TinyLM)
+Date: 2026-12-03
+Status: Connection FAIL (Blocked — Missing Root `.env` File)
+
+1. Connection Verification Result
+---------------------------------
+- Connection status: **FAIL**
+- Reason: `C:\TinyLM\.env` does not exist on disk, and `DATABASE_URL` is unset in the process
+  environment (`os.environ`). Per Phase 26C.1 instructions ("using the DATABASE_URL configured
+  in the root `.env` file" and "Do not modify `.env`"), no `.env` file was created or modified
+  and no fallback to `.env.example` was performed.
+
+2. Configuration & `.gitignore` Audit Findings
+----------------------------------------------
+- `.gitignore` exclusion check (`git check-ignore -v .env .env.example`):
+  - `.gitignore:42:.env` excludes `.env`.
+  - `.gitignore:43:.env.*` excludes `.env.*` (matching `.env.example`).
+- Important configuration gap detected (no secret values inspected or logged):
+  - `C:\TinyLM\.env` was NOT found (`env_file_exists: false`).
+  - `C:\TinyLM\.env.example` (`2166` bytes, modified `2026-12-03 11:14:29`) no longer contains
+    the template placeholder values (`ep-example-pooler` / `REPLACE_WITH_PASSWORD`), suggesting
+    `DATABASE_URL` may have been edited inside `.env.example` instead of creating `C:\TinyLM\.env`.
+- Additional runtime loading observation:
+  - `backend/config.py` (`load_backend_settings()`) and `alembic/env.py`
+    (`_resolve_sqlalchemy_url()`) read `os.environ.get("DATABASE_URL")` directly and do NOT
+    automatically load `.env` files unless exported into the shell or passed explicitly (e.g.,
+    `uvicorn --env-file .env` or `python-dotenv`).
+
+3. Driver & Connection Pooling Compatibility (Code Inspection)
+--------------------------------------------------------------
+- Installed PostgreSQL DBAPI driver in `.venv`: `psycopg` `3.3.9` (verified via Python import).
+- Driver normalization (`backend/database.py:normalize_database_url`):
+  Converts `postgres://...` and `postgresql://...` to `postgresql+psycopg://...`.
+- SQLAlchemy pool configuration (`backend/database.py:create_db_engine`):
+  Uses `pool_pre_ping=True`, `pool_recycle=300`, `pool_size=5`, `max_overflow=5`, compatible
+  with Neon PostgreSQL serverless pooled endpoints (`-pooler`) and 5-minute compute suspend.
+- Alembic configuration (`alembic/env.py`):
+  Uses `pool.NullPool` for migration runs after normalizing `DATABASE_URL` to `postgresql+psycopg://`.
+- URL driver/SSL check against live `.env`: **Not Executed** (`C:\TinyLM\.env` missing).
+
+4. Live Database Read-Only Query Results
+----------------------------------------
+- Connection status: **FAIL**
+- PostgreSQL version (`SELECT version()`): Not verified (no connection established)
+- Database name (`SELECT current_database()`): Not verified (no connection established)
+- Current role (`SELECT current_user`): Not verified (no connection established)
+- Schema name (`SELECT current_schema()`): Not verified (no connection established)
+- Existing table names: Not verified (no connection established)
+- Fresh database status: Cannot be confirmed until `.env` is configured and verified.
+
+5. Errors & Secret Redaction
+----------------------------
+- `phase_26c1_verify_neon_readonly.py` (tested both sandboxed and unsandboxed):
+  `Error: DATABASE_URL not found in environment or .env.`
+- Zero credentials, passwords, usernames, hostnames, or `DATABASE_URL` strings were printed,
+  logged, or recorded.
+
+6. Confirmation of Read-Only / No-Change Guarantee
+--------------------------------------------------
+- Confirmed: No Alembic migrations were run, no tables/records/passwords were created or modified,
+  `.env` and `.env.example` were NOT modified, and no Git commits or deployments were performed.
+
+7. Recommended Next Steps Before Re-Running Phase 26C.1
+------------------------------------------------------
+1. Copy/create `C:\TinyLM\.env` with your Neon pooled `DATABASE_URL` (`?sslmode=require`),
+   and restore `C:\TinyLM\.env.example` back to safe placeholders (with no real credentials).
+2. Approve re-running Phase 26C.1 read-only verification against `C:\TinyLM\.env`.

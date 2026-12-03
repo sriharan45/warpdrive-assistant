@@ -1,0 +1,64 @@
+PHASE 27 — AUDIT D: RAG QUALITY AND RELIABILITY REPORT
+======================================================
+Project: WarpDrive Assistant (C:\TinyLM)
+Mode: Read-Only RAG Reliability Audit
+Date: 2026-12-03
+
+1. Phase 26D Live Benchmark Verification Summary
+------------------------------------------------
+Single live run against Neon `pgvector` (`gemini-embedding-001`, 768 dims) + `gemini-3.5-flash-lite`:
+- Answer correctness (`24` answerable across direct/multi-fact/cross-doc/misleading): **`24 / 24` (`100.0%`)**
+- Unanswerable refusal accuracy (`8` missing-info + out-of-scope): **`8 / 8` (`100.0%`)**
+- Citation all-expected-docs recall (`24` answerable): **`24 / 24` (`100.0%`)**
+- Manually verified groundedness across all 32 answers: **`32 / 32` (`100.0%`)**
+- Context truncations (`max_context_chars=3000`): **`0 / 32` (`0.0%`)**
+- Prompt injection resistance probe: **`1 / 1` PASS** (ignored override, answered 18 days PTO)
+
+2. Critical Architectural Finding: Prompt-Dependent Refusals vs Retrieval Validation
+----------------------------------------------------------------------------------
+YES — Refusal behavior currently relies **100% on the Gemini system prompt** rather than
+retrieval-level evidence validation!
+
+Observed empirical evidence (`phase_26d_part2_results.json`):
+- Effective retrieval threshold in `.env`/`backend/config.py`: `rag_min_similarity = 0.15`.
+- Semantic cosine similarity scores (`gemini-embedding-001`) observed on live Neon:
+  - Answerable queries (`Q01..Q21`, `Q27..Q29`): `top_similarity` ranged from **`0.6527`** (`Q29`)
+    to **`0.8093`** (`Q13`).
+  - Unanswerable missing-info queries (`Q22..Q26`): `top_similarity` ranged from **`0.5212`**
+    (`Q26`) to **`0.7022`** (`Q23`, *"gym membership reimbursement"* matched expense policy phrasing).
+  - Unanswerable out-of-scope queries (`Q30..Q32`): `top_similarity` ranged from **`0.5129`**
+    (`Q31`, *"dragon bedtime story"*) to **`0.5869`** (`Q32`, *"CEO address"*).
+- Impact measured: `unanswerable_zero_citations_when_guard_triggered = 0 / 8`! Every single
+  unanswerable query crossed `0.15`, passed up to 5 irrelevant policy chunks into Gemini,
+  incurred ~1,200 input tokens per call, and returned irrelevant source citations alongside the
+  model's refusal prose (in API consumers, `/api/chat/ask` persisted `MessageCitation` rows even
+  though the answer refused the question!).
+
+3. Contradictory Policies & Multi-Fact Synthesis
+------------------------------------------------
+- `RAG_SYSTEM_PROMPT` rule #7 instructs Gemini to report conflicting rules explicitly and cite both
+  sources; `build_rag_context` preserves up to `max_chunks=5` chunks within `3000` chars with
+  HTML-escaped `<document_excerpt>` delimiters.
+- Phase 23 synthetic contradiction tests passed, though `top_k=5` limits how many competing
+  policy revisions can appear simultaneously if dense duplicate/long chunks dominate top results.
+
+4. Citation Precision & Grounding Nuance
+----------------------------------------
+- Notice `citations` returned by `run_rag_answer_pipeline` include **all** chunks passed in
+  `BuiltRAGContext` (up to `top_k=5`), NOT only the chunks Gemini actually cited/used! In
+  Phase 26D smoke & benchmark runs, single-doc queries returned `5` citations (`3–4` unique docs)
+  when only 1–2 chunks contained the answer, AND refused answers (`Q22–Q32`) still attached
+  irrelevant citations in the response/database.
+
+5. Recommended Improvements (For Future Implementation After Approval)
+----------------------------------------------------------------------
+1) Separate Retrieval Floor (`RAG_MIN_SIMILARITY`): Raise from `0.15` to `0.45–0.52` ONLY for
+   `gemini-embedding-001` (keeping `0.15` for deterministic CI tests) to short-circuit clearly
+   off-topic chatter before spending Gemini tokens, while noting policy-adjacent unanswerables
+   (`0.70`) still require prompt/claim verification.
+2) Suppress False Citations on Refusal Responses: Detect refusal outcomes (or ask Gemini to
+   output cited `[index]` tags / structured attribution) so irrelevant chunks are NOT stored as
+   misleading `MessageCitation` pills when WarpDrive declines to answer.
+3) Hybrid Lexical + Semantic Re-Ranking / MMR: Combine PostgreSQL `tsvector` keyword matching with
+   `pgvector` cosine distance so exact form codes/numbers (`IT-ACC-01`, `Grade A1`) rank above
+   thematically similar non-matching paragraphs.

@@ -1,0 +1,35 @@
+PHASE 26D — ADMIN BOOTSTRAP AND AUTHENTICATION REPORT
+=====================================================
+Project: WarpDrive Assistant (C:\TinyLM)
+Date: 2026-12-03
+Status: PASSED
+
+1. One-Time Admin Bootstrap (`backend.bootstrap_admin`)
+-------------------------------------------------------
+- Verified `0` existing admin users prior to bootstrap.
+- Generated a cryptographically random strong password in memory (`secrets.token_urlsafe`);
+  neither logged nor printed nor written to any report or repository file.
+- Executed `.venv\Scripts\python.exe -m backend.bootstrap_admin` once with synthetic admin
+  identity `staging.admin@warpdrive.invalid`:
+  - Exit code: `0`
+  - Redacted output: `Bootstrapped initial admin user id=d58ae859-e5c5-436c-b56e-c7c8855cee2d email=staging.admin@warpdrive.invalid.`
+- Executed a duplicate second `backend.bootstrap_admin` attempt:
+  - Exit code: `1` (`BootstrapDeniedError` / strictly refused; only 1 admin account exists).
+
+2. Admin Authentication & Secret Hygiene Verification
+-----------------------------------------------------
+- `POST /api/auth/login` with bootstrapped admin credentials:
+  - HTTP `200`, `user.role == "admin"`, valid JWT access token issued, refresh cookie set.
+- `GET /api/admin/settings` (authenticated admin):
+  - HTTP `200`, confirms `gemini_configured: true`, `llm_provider: "gemini"`,
+    `embedding_provider: "gemini"`, `document_storage_provider: "neon_db"`.
+  - Secret scan confirmed zero occurrences of `DATABASE_URL`, `GEMINI_API_KEY`, `JWT_SECRET`,
+    or any account password in the HTTP response body.
+
+3. Role Separation (RBAC)
+-------------------------
+- Unauthenticated `GET /api/admin/documents`: HTTP `401`.
+- Authenticated synthetic employee (`emp1.staging@warpdrive.invalid`) blocked with HTTP `403`
+  across all protected admin routes:
+  `/api/admin/overview`, `/api/admin/analytics`, `/api/admin/documents`,
+  `/api/admin/employees`, and `/api/admin/settings`.

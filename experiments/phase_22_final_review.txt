@@ -1,0 +1,56 @@
+# Phase 22 — Final Review & Gate Verification
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+Phase Scope: Document Ingestion, Storage Abstraction (Local + Cloudflare R2), Extraction, Chunking, Embeddings, pgvector Retrieval, RAG Context Assembly & Admin Document Management APIs
+
+---
+
+## 1. Summary of Files Created and Modified
+
+### Created
+- `C:\TinyLM\alembic\versions\20261202_0002_phase22_rag_documents.py`: Reversible Alembic migration (`down_revision="20261202_0001"`) creating PostgreSQL `vector` extension, `documents`, `document_chunks` (`VECTOR(768)` on PostgreSQL, `JSON` on SQLite), `ON DELETE CASCADE`, `uq_documents_active_checksum`, `uq_document_chunks_doc_idx`, and PostgreSQL `HNSW` index (`ix_document_chunks_embedding_hnsw`).
+- `C:\TinyLM\backend\storage.py`: `DocumentStorageProvider`, `LocalDocumentStorage` (traversal-safe atomic writes), `CloudflareR2Storage` (S3/boto3 adapter), and strict upload validation (`PDF`/`DOCX`/`TXT` magic-header + DOCX anti-zip-bomb <= 50 MB + `15 MB` upload cap).
+- `C:\TinyLM\backend\ingestion.py`: `extract_pdf_pages` (PyMuPDF + `pypdf` fallback + encrypted/corrupted PDF rejection), `extract_docx_pages` (paragraphs, headings, tables), `extract_txt_pages` (`utf-8-sig`/`utf-8`/`cp1252`), `normalize_extracted_text`, and boundary-safe `chunk_extracted_pages` (`500` chars / `100` overlap default).
+- `C:\TinyLM\backend\embeddings.py`: `EmbeddingProvider` protocol (`EMBEDDING_DIM = 768`), `DeterministicHashEmbeddingProvider` (`is_semantic = False`), and `GeminiEmbeddingProvider` (`gemini-embedding-001`, `is_semantic = True`, `x-goog-api-key` header auth, sanitized error handling).
+- `C:\TinyLM\backend\rag_context.py`: `RetrievedChunk`, `CitationItem`, `BuiltRAGContext`, and `build_rag_context` with SHA-256 deduplication, prompt-boundary XML escaping, character/chunk budget truncation flags, and explicit empty-evidence status.
+- `C:\TinyLM\backend\retrieval.py`: `VectorRetriever` supporting PostgreSQL `pgvector` `cosine_distance` and SQLite cosine similarity with active-doc filtering (`status == "indexed"`), metadata filtering (`document_ids`, `file_type`, `page_number`), `top_k`, and `min_similarity`.
+- `C:\TinyLM\backend\document_schemas.py` & `C:\TinyLM\backend\document_routes.py`: Admin-only document management endpoints (`POST /api/admin/documents/upload`, `GET /api/admin/documents`, `GET /api/admin/documents/{document_id}`, `GET /api/admin/documents/{document_id}/status`, `POST /api/admin/documents/{document_id}/reindex`, `DELETE /api/admin/documents/{document_id}`).
+- `C:\TinyLM\tests\test_phase22_documents_and_rag.py`: 14 automated test cases covering schema/migrations, storage/validation/zip-bomb, extraction/chunking/embeddings, retrieval/context injection hardening, RBAC, and Admin Document API workflows.
+- `C:\TinyLM\experiments\phase_22_*.txt`: All 8 required Phase 22 reports.
+
+### Modified
+- `C:\TinyLM\requirements.txt`: Appended `pgvector>=0.3.6,<1.0.0`, `pymupdf>=1.25.0,<2.0.0`, `pypdf>=5.0.0,<7.0.0`, `python-docx>=1.1.0,<2.0.0`, `python-multipart>=0.0.12,<1.0.0`, `boto3>=1.35.0,<2.0.0`.
+- `C:\TinyLM\.env.example`: Added placeholder configuration for storage, upload ceiling, embedding provider, Gemini embedding model, and chunking settings (zero secrets).
+- `C:\TinyLM\backend\models.py`: Added `EmbeddingVector(768)`, `Document`, and `DocumentChunk`.
+- `C:\TinyLM\backend\config.py`: Added validated Phase 22 storage, upload limit, embedding, and chunking configuration settings.
+- `C:\TinyLM\backend\lifespan.py`: Wired `document_storage` and `embedding_provider` startup/shutdown health state.
+- `C:\TinyLM\backend\app.py`: Updated `RequestSizeLimitMiddleware` cleanly (retaining `16 KB` cap on `/api/generate` and JSON endpoints while allowing `15 MB + 64 KB` on `/api/admin/documents/upload`), added `DELETE` to CORS allow_methods, and mounted `document_router`.
+- `C:\TinyLM\tests\test_phase21_auth_and_db.py`: Updated `test_03_alembic_upgrade_downgrade_and_constraints` `head` table assertion cleanly to include `"documents"` and `"document_chunks"` alongside Phase 21 auth tables.
+
+---
+
+## 2. Verification & Gate Check Summary
+
+- **Full Automated Test Suite**: `.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py" -v`
+  - Result: **`Ran 167 tests in 115.778s`** -> **`OK`** (`0` failures, `0` errors, `0` skipped; includes `153` preserved prior tests + `14` new Phase 22 tests).
+- **Phase 22 Retrieval Benchmark (`phase_22_retrieval_benchmark.py`, offline SQLite + `DeterministicHashEmbeddingProvider`, 768 dims, `is_semantic=False`)**:
+  - At selected default `chunk_size=500`, `chunk_overlap=100` (`12` chunks across `6` docs): `100.0%` (`24/24`) any-expected-doc hit rate and `95.83%` (`23/24`) all-expected-docs hit rate at both `top_k=3` (`25.06 ms` avg retrieval) and `top_k=5` (`26.47 ms` avg retrieval), with `0/32` context truncations at `max_context_chars=3000`.
+- **TinyLM Checkpoint Protection (SHA-256 Verified After All Edits)**:
+  - `checkpoints/best.pt`: `074AB51BD0D237EA3CFDB59680C16FF603A96EAF172C1BB78D4E337BB9261C79`
+  - `checkpoints/latest.pt`: `913E6AD9626DFEDC45CD8B8BFF5E6C9DAA0F3A9751FB9AB772AB8EDE457A028D`
+  - `checkpoints/bpe_512/best.pt`: `A77D03C19F858E161B6D6CC1F5B61BE375F4AC682662F7B6E3F6AE15BCD91EDA`
+  - `checkpoints/bpe_512/latest.pt`: `12E5ECD9F28FCF81755D6966573FD1177AB88077A81B9BCACBA481CDDFA99932`
+  - `checkpoints/expanded/best.pt`: `068C9FFC9C03F2DA83B22AE94A3BDA71420501878D917190FCFED21B43E83807F`
+  - `checkpoints/expanded/latest.pt`: `648F87290670DA9C7FE6FA8D92BFC2EFF6B369DEC3AE89AC1B43E8323BFC09D9`
+- **No Git commits, cloud deployments, or final LLM Q&A generation wiring performed in Phase 22.**
+
+---
+
+## 3. Pending Items / Next Phase Readiness
+
+1. **Live Cloud Services (Pending Credentials)**:
+   - Execute `alembic upgrade head` against a live Neon PostgreSQL instance (`DATABASE_URL`) to verify live `pgvector` HNSW index queries end-to-end.
+   - Smoke-test `CloudflareR2Storage` (`R2_*`) and `GeminiEmbeddingProvider` (`GEMINI_API_KEY`) against live cloud endpoints.
+2. **Future Auth Alignment (Documented Audit Only in Phase 22)**:
+   - Migrate Phase 21 URL-token `invitations` flow to manual admin-approved one-time short activation codes (`email + activation_code` entry + attempt lockout) without automated email dependency.
+3. **Phase 23 Scope**: Grounded Employee Q&A endpoint (integrating `VectorRetriever` + `build_rag_context` + configured Gemini generation provider with strict citations & refusal handling) — awaiting approval before implementation.

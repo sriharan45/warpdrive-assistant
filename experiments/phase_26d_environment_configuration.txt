@@ -1,0 +1,48 @@
+PHASE 26D — ENVIRONMENT CONFIGURATION REPORT
+============================================
+Project: WarpDrive Assistant (C:\TinyLM)
+Date: 2026-12-03
+Status: Configured & Verified Without Secret Exposure
+
+1. Configuration Applied to Root `.env`
+--------------------------------------
+Updated existing `C:\TinyLM\.env` (preserving existing Neon pooled `DATABASE_URL` and
+`GEMINI_API_KEY` verbatim) with:
+- `DATABASE_URL` (preserved pooled Neon PostgreSQL URL with `sslmode=require`, `channel_binding=require`)
+- `GEMINI_API_KEY` (preserved configured Gemini API key)
+- `JWT_SECRET` (generated locally using `secrets.token_hex(32)`, 64 hex chars; never printed)
+- `DOCUMENT_STORAGE_PROVIDER=neon_db`
+- `EMBEDDING_PROVIDER=gemini`
+- `LLM_PROVIDER=gemini`
+
+Non-secret deployment/cookie guard:
+- `COOKIE_SECURE` was intentionally left at default `false` for local HTTP staging testing
+  (must be set to `true` when deployed behind HTTPS in production).
+- `.env.example` remains strictly placeholder-only and untouched by Phase 26D secrets.
+- `.gitignore` excludes `.env` and `.env.*` cleanly.
+
+2. Automatic `.env` Loading Solution (`backend/config.py`, `alembic/env.py`)
+--------------------------------------------------------------------------
+- Implemented dependency-free stdlib helper `load_project_dotenv()` in `backend/config.py`:
+  - Reads `C:\TinyLM\.env` lines (`KEY=VALUE`, ignoring comments `#`, blank lines, and matching quotes).
+  - Never overrides already-present process environment variables (`if key not in os.environ:`),
+    verified via explicit `LLM_PROVIDER=tinylm` override check.
+  - Skips `.env` auto-loading automatically when running under `unittest`/`pytest` runners
+    (unless `TINYLM_LOAD_DOTENV=true`) so all 183+ offline unit tests stay isolated from live Neon/Gemini.
+- Invoked `load_project_dotenv()` at entry of both `load_backend_settings()` (`backend/config.py`)
+  and `_resolve_sqlalchemy_url()` (`alembic/env.py`), ensuring FastAPI startup, CLI scripts
+  (`bootstrap_admin`), and Alembic share identical configuration with zero extra packages.
+
+3. Verified Settings Resolution (Non-Secret Summary)
+----------------------------------------------------
+- `database_url_present`: `true`
+- `gemini_api_key_present`: `true`
+- `jwt_secret_present`: `true` (`length: 64`)
+- `document_storage_provider`: `"neon_db"`
+- `embedding_provider`: `"gemini"`
+- `llm_provider`: `"gemini"`
+- `gemini_model`: `"gemini-3.5-flash-lite"`
+- `gemini_embedding_model`: `"gemini-embedding-001"`
+- `embedding_dimension`: `768`
+- `cookie_secure`: `false`
+- `tests\test_backend.py`: `13/13` passing cleanly in `0.865 s` confirming unit-test isolation.

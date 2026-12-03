@@ -1,0 +1,80 @@
+# Virtual environment
+.venv/
+venv/
+
+# Python cache and build artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Dataset files and downloaded data
+data/raw/*
+data/processed/*
+data/expanded/raw/*
+data/expanded/processed/*
+*.parquet
+*.arrow
+*.jsonl
+*.csv
+*.tsv
+*.zip
+*.tar
+*.tar.gz
+*.gz
+
+# Model checkpoints and weights
+checkpoints/*
+*.pt
+*.pth
+*.ckpt
+*.bin
+*.safetensors
+
+# Log files
+*.log
+logs/
+
+# Environment secrets
+.env
+.env.*
+*.pem
+*.key
+
+# Temporary and OS files
+*.tmp
+*.temp
+*.bak
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# Frontend packages and builds
+frontend/node_modules/
+frontend/dist/
+data/document_store/
+# Local databases and runtime data
+*.db
+*.sqlite
+*.sqlite3
+*.db-journal/
+
+# Test and coverage artifacts
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+
+# IDE settings
+.vscode/
+.idea/
+
+# Build artifacts
+build/
+dist/
+*.whl

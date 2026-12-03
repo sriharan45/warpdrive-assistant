@@ -1,0 +1,34 @@
+# Phase 21 — Invitation Onboarding Workflow Report
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+
+---
+
+## 1. End-to-End Invitation Flow Implemented
+
+1. **Admin Authentication**: Admin authenticates via `POST /api/auth/login` receiving a short-lived `admin` Bearer JWT.
+2. **Invitation Creation (`POST /api/auth/invitations`)**:
+   - Protected by `Depends(require_admin)` (unauthenticated -> `401`; employee -> `403`).
+   - Normalizes email (`strip().lower()`).
+   - Rejects with `409 Conflict` if an account or active non-expired pending invitation already exists for that email. If a previous invitation is expired, auto-revokes it cleanly so the admin can re-invite.
+   - Generates `raw_token = secrets.token_urlsafe(32)`, computes `token_hash = sha256(raw_token)`, stores ONLY `token_hash` in `invitations` with `expires_at = now + INVITATION_TOKEN_EXPIRE_HOURS` (default `72h`).
+3. **Controlled Delivery Abstraction (`backend/email_service.py`)**:
+   - `InvitationDeliveryProvider` protocol + `DevelopmentInvitationDelivery` passes `{frontend_base_url}/invite?token={raw_token}` back to the calling admin without logging raw tokens to stdout or audit metadata.
+4. **Invitation Validation (`GET /api/auth/invitations/validate?token=...`)**:
+   - Hashes token via SHA-256 and verifies `revoked_at IS NULL`, `accepted_at IS NULL`, `expires_at > now`, and no user exists for `invitation.email`.
+   - Returns `{valid: true, email, expires_at}` (`200`) or generic `400 Bad Request` (`"Invitation is invalid or has expired."`).
+5. **Employee Account Activation (`POST /api/auth/invitations/accept`)**:
+   - Accepts `{token, full_name, password}` (`extra="forbid"`, enforces password policy `>= 10` chars + letter & digit).
+   - Creates `User(email=invitation.email, role="employee", is_active=True)` with Argon2id hash, marks `invitation.accepted_at = now()`, records `invitation.accepted` audit log (no password/token in metadata), and returns activated `UserSummary`.
+6. **Invitation Revocation (`POST /api/auth/invitations/{invitation_id}/revoke`)**:
+   - Admin-only endpoint setting `revoked_at = now()`, blocking subsequent `validate` or `accept` calls (`400`), and recording `invitation.revoked` audit log.
+7. **No Public Registration**:
+   - Public `/api/auth/register` or self-signup routes do not exist (`404`).
+
+---
+
+## 2. Safeguards Enforced
+- Single-use enforcement (`accepted_at` checked + set atomically in DB commit).
+- Token expiry enforcement (`expires_at <= now` rejected `400`).
+- Plaintext token secrecy (`invitations.token_hash` stores SHA-256 digest only; `audit_logs` stores `recipient_email` and `invitation_id` only).
+- Duplicate active pending invitation guard (`uq_invitations_pending_email` partial unique index at PostgreSQL & SQLite DB level).

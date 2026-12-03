@@ -1,0 +1,77 @@
+TinyLM Phase 13.1 - Independent BPC Evaluation & Generation Audit Report
+Generated: 2026-12-02T12:28:00
+Python Executable: C:\TinyLM\.venv\Scripts\python.exe
+
+1. Files Audited & Verified:
+   - Evaluation script inspected: scratch/eval_phase13.py (Phase 13 BPC evaluation logic)
+   - Model & padding modules: model/tinylm.py, model/attention.py, model/padded_attention.py
+   - Tokenizers & metadata: tokenizer/char_tokenizer.py, tokenizer/char_vocab.json, tokenizer/bpe_tokenizer.py, tokenizer/bpe_vocab.json
+   - Datasets & manifest: data/expanded/processed/validation.jsonl, data/expanded/processed/dataset_statistics.json
+   - Checkpoints: checkpoints/expanded/best.pt (step=3000), checkpoints/bpe_512/best.pt (step=3000)
+
+2. Audit of BPC Calculation & Data Isolation:
+   - Same 1,500 validation stories: CONFIRMED (1,500 stories, 1,457,725 original characters).
+   - Validation isolation: CONFIRMED (char_vocab.json validation_used_for_vocab=False; bpe_vocab.json validation_used_for_vocab=False; expanded_train_val_overlap=0; expanded_val_in_baseline_train=0; expanded_val_in_baseline_val=0).
+   - Padding exclusion: CONFIRMED (CrossEntropyLoss(ignore_index=0, reduction='none') verified 0.000000 loss on all padded targets; PAD=0 absent from all encoded stories).
+   - EOS & special-token treatment: Both models encode with add_eos=True and no <BOS>, scoring targets ids[1:] (predicting 1,500 <EOS> tokens while conditioning on ids[0] per story).
+   - BPC formula verified: total_nll_nats / (character_count * ln(2)).
+   - Methodological nuances identified & tested independently:
+     (a) Phase 13 used non-overlapping 128-token chunks (stride=128), which resets left context to 0 tokens 11,400 times for Char-94 vs 4,200 times for BPE-512.
+     (b) Conditioning on ids[0] skips predicting 1,500 initial chars in Char-94 (0.10%) vs 1,500 initial subwords in BPE-512 (6,177 chars, 0.42%), while including <EOS> NLL in numerator.
+     -> Below we report BOTH stride=128 and stride=64 (sliding context >=64 tokens), AND both raw-char BPC (incl. EOS) and pure scored-char BPC (excl. EOS and excl. ids[0] chars)!
+
+3. Independently Recomputed Metrics (All 1,500 Validation Stories = 1,457,725 Chars):
+   [A] Stride=128 (Non-Overlapping Chunks — Exact Re-verification of Phase 13):
+       Char-94: chunks=12,147 | targets=1,457,725 (EOS=1500, UNK=0) | total_nll=2,212,044.19 | eos_nll=14,528.91 | token_CE=1.517463 | PPL=4.5606 | BPC(raw)=2.189237 | BPC(excl_EOS_&_tok0)=2.177098
+       BPE-512: chunks=4,968 | targets=541,364 (EOS=1500, UNK=0) | total_nll=1,571,842.38 | eos_nll=11,056.20 | token_CE=2.903485 | PPL=18.2376 | BPC(raw)=1.555636 | BPC(excl_EOS_&_tok0)=1.549768
+       Diff (BPE - Char): raw BPC = -0.633601 (-28.94%) | excl_EOS BPC = -0.627330 (-28.81%)
+
+   [B] Stride=64 (Sliding Window With >=64 Tokens Left Context After First 64):
+       Char-94: chunks=22,013 | total_nll=2,193,948.40 | eos_nll=14,462.82 | token_CE=1.505050 | PPL=4.5044 | BPC(raw)=2.171328 | BPC(excl_EOS_&_tok0)=2.159236
+       BPE-512: chunks=7,695 | total_nll=1,559,159.36 | eos_nll=10,770.43 | token_CE=2.880057 | PPL=17.8153 | BPC(raw)=1.543084 | BPC(excl_EOS_&_tok0)=1.537458
+       Diff (BPE - Char): raw BPC = -0.628244 (-28.93%) | excl_EOS BPC = -0.621778 (-28.80%)
+
+4. Fair Equal-Character-Length Generation Comparison (~500 New Chars Each; temp=0.8, top_k=40, top_p=0.9, seed=42):
+
+   === Prompt: 'Once upon a time' ===
+   [Char-94 Expanded] (new_tokens=500, new_chars=500, total_chars=516, eos=False, 162.22 tok/s):
+   Once upon a time with the clay was wonde to stop when to lower and and her could the cart. They said, "You said, Mom you momy and the had pick was hoome sungs they playing. It he foreends some of a beat and a sud the to fun comeat. He looked the porse.\n\nThe was sorry and sun the lived it her pone sand felt cound and to the sping whe funnise. Anna noted a and be and and bee forst the be was and didencited the was and fun find and he sting and the poterend and bust the creeret out too and the shoun. She sun the b
+   [BPE-512] (new_tokens=200, new_chars=486, total_chars=502, eos=False, 179.11 tok/s, 435.24 char/s):
+   Once upon a time, a big girl named Lily's mom came a cookies. She was scared and said, "Let's play with you, I love my hurt."\n\nLily was sad. She was scared and said, "I'm surpriss not like to family. I was sad. What are you have to forester. We can have anyturry and just be impreals."\n\nThe maks he compened his mar and said, "Hello, Mom. I armmanced to come on the followers."\n\nJack said, "That is not good for bear, our trucket, why. It is very bed," she said. "I'm disgange the right, and the trucks
+
+   === Prompt: 'A little girl' ===
+   [Char-94 Expanded] (new_tokens=500, new_chars=500, total_chars=513, eos=False, 176.57 tok/s):
+   A little girl not cook and say. But what shat out he was to played in the too the could her and says saw and surp and dot and to gand the bught was home foreand the had. The she start cloter to play was his mom mome. One down his the reatter the clet the best tart the gether. The said was crien.\n\nLily and she smile day. The and was trome and to peanted she bounds to folly had and the shoung big her poings. One was somethe the was to go mem beauchere and a corstach fee to what too pree the plays.\n\n"Dors the w
+   [BPE-512] (new_tokens=200, new_chars=477, total_chars=490, eos=False, 186.85 tok/s, 445.63 char/s):
+   A little girl named the family.\n\nOne day, he didn't know the polt want to find its. She said, "Oh, mom. It is not like to give my trand!"\n\nMom sticked the girl's dad told Lily. "Wow, I'm not you have a big stop, Let. What is that?"\n\nTim said, "In's not know the tircond." She said, "I'm surprise, we can use the suchacle and it is not mouse. It is a big, bunny. When you can's amore." \n\nSara said, "Okay, Come home. We's am mumber, but you have to have a garden. She thiss it is very bother
+
+   === Prompt: 'One day, a small rabbit' ===
+   [Char-94 Expanded] (new_tokens=500, new_chars=500, total_chars=523, eos=False, 156.72 tok/s):
+   One day, a small rabbit it his could and cale and sore spart to emcan the but. They have the buggether and somes the rear. She heard and the friend and case home and they smill and he so saw she for the get the was her beath and and the putter was wornger. He the worne mean they and to day scared with help and her say, and started of and was to do the birn.\n\nAst doe to the meer the rack and and a beat he had not but of her beaten the funn the sto her and the mom he he and and to the the bould for the play.\n\nOne day a
+   [BPE-512] (new_tokens=200, new_chars=525, total_chars=548, eos=False, 210.84 tok/s, 553.45 char/s):
+   One day, a small rabbit. They got home and laughed.\n\nAs the follows were very sad. He looked around and saw a big, and saw a vanaic! It was a big bird and picture of many bragananaking and put them on it.\n\nThen, the praces and fireces. It was very cry. They were happy that they were a trying.\n\nAs he was not like the surprise. The buppoccy and he couldn't try it. She said they decided to watch the by. Then they was very happy and said, "It's a might loud that you want to fixt us."\n\nThe monkey said, "We can drive the standptants. It was a big s
+
+   === Prompt: 'There was a little boy' ===
+   [Char-94 Expanded] (new_tokens=500, new_chars=500, total_chars=522, eos=False, 165.84 tok/s):
+   There was a little boy started to the pratting and and bout to live to are. He felt of the pared to look and and find the bird. She said, Tim loved and fun the call tom the see spen and the wantere to too the boing.\n\nBut and ask onew strean he say. He stippen the bight was and smiled. The said they prient was so mom. They she says tooket the wear and some the big boy. They aske sunso her his the happy a was not biget with fore, the to beathing the sun so sad he pars his hand to her the boy and somethers to doing to h
+   [BPE-512] (new_tokens=200, new_chars=619, total_chars=641, eos=False, 202.48 tok/s, 626.67 char/s):
+   There was a little boy named Tim and wanted to play in the sure. He loved her. She said he started to find her. He asked his mom for her mommy, "Hi, we need it?"\n\nThe two mummy was so excited to play. He was so proud of his friends and he would runch forgry. The boy saw that he went to his friend, he he couldn't find a sneat. He asked him if he was sad and said, "I'm very sky to tried to be more fun. The little girl looked at his mom.\n\nAs heard a little girl named Jane. He did not know what to do. He couldn't do him forgot, but he was very hill angry. He was so biggry, but he could not un't go home. He felt sad and his mom said, "You
+
+   === Prompt: 'In a beautiful forest' ===
+   [Char-94 Expanded] (new_tokens=500, new_chars=500, total_chars=521, eos=False, 182.12 tok/s):
+   In a beautiful forest of were hoper to live and and so put to good the punnise to comething. He smiled was with poll and the treet the bad her could on it her mom and starter to the so saw she can the he said.\n\nBut so she heard. Lily a bad say, "No, a clien. I want was so so her score and it the comiles. He was could and start her so wore shing the the can have the the talt one for. She said the ran saw was mom so mom. They wanted so and stopping the tree. The tat leversom buind cater to friend and cora.\n\n"Wh they s
+   [BPE-512] (new_tokens=200, new_chars=519, total_chars=540, eos=False, 169.19 tok/s, 439.05 char/s):
+   In a beautiful forest. I want to play with the take it, she got out. The boy decided to play with her and twos.\n\nBut then, she was very happy and said, "I'm sully, Ben. I'm surply." \n\nTim said, "It's mone, Lily, that are so Inside. What's arm rainber."\n\nSo, Max took the pushed and said, "Here we need someone to take the sound and clean up the picture offy. Then, they all wish tweets were so happy and he had to sound, and they had a new fished.\n\nThe little girl and the sished heazzed. She ran to the little boy and give himself. She saw
+
+5. Qualitative Generation Assessment (Equal-Length ~500-Char Outputs):
+   - Spelling: BPE-512 produces substantially fewer non-words because common English words/stems are atomic subword tokens, whereas Char-94 still exhibits frequent character-level typos over ~500-char spans.
+   - Grammar & Coherence: Both models still drift grammatically after 1-2 sentences (subject/pronoun shifts, missing prepositions), though BPE-512 maintains dialogue structure, quotation marks, and named characters over longer multi-paragraph spans.
+   - Repetition: Neither model enters degenerate greedy loops under temp=0.8/top_k=40/top_p=0.9; both show mild phrase/word repetition.
+   - Meaningful endings: Char-94 emitted <EOS> in 0/5 prompts and BPE-512 emitted <EOS> in 0/5 prompts within the ~500-char target window.
+
+6. Audit Verdict & Preservation Confirmation:
+   - Phase 13 BPC comparison is CONFIRMED VALID: BPE-512 improves BPC over Char-94 Expanded by -28.94% (stride=128 raw), -28.93% (stride=64 raw), and -28.80% (stride=64 excl. EOS & tok0).
+   - Discrepancies found: None in the arithmetic; the two methodological nuances (stride=128 chunk-boundary resets and ids[0] conditioning) do not alter the comparative conclusion.
+   - Preservation: Zero model weights, checkpoints, tokenizers, or datasets were modified.
+
+Overall Phase 13.1 Audit Status: PASS

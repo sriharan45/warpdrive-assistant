@@ -1,0 +1,39 @@
+# Phase 25 — Frontend & Backend Integration Testing
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+
+---
+
+## Integration Test Matrix
+
+- **Test ID**: `INT-01`
+  - **Description**: Public Landing Page (`/`), Admin & Employee login links, absence of self-registration.
+  - **Expected Result**: Renders cleanly with navigation links and zero public sign-up controls.
+  - **Actual Result**: Verified in Vitest (`App.test.tsx`) and live Google Chrome headless (`BRW-01`).
+  - **Status**: **PASS**
+  - **Evidence**: `App.test.tsx`, `phase_25_browser_e2e.mjs`.
+  - **Related Defect**: None.
+
+- **Test ID**: `INT-02`
+  - **Description**: Admin login, `/auth/me`, logout, and cross-role rejection on Admin Login.
+  - **Expected Result**: Admin signs in (`200`), redirects to `/admin/overview`; logout revokes refresh token & clears cookie.
+  - **Actual Result**: Verified end-to-end against live Uvicorn/FastAPI in Chrome (`BRW-02`, `BRW-04`) and in backend tests (`test_phase21_auth_and_db.py`, `test_phase24_backend_apis.py`).
+  - **Status**: **PASS**
+  - **Evidence**: `BRW-02`, `BRW-04`, `TestPhase21AuthAndInvitationAPI`.
+  - **Related Defect**: None.
+
+- **Test ID**: `INT-03`
+  - **Description**: Refresh-token rotation, replay detection, and JSON-body precedence fix.
+  - **Expected Result**: Rotating `r1 -> r2` revokes `r1`; submitting `{"refresh_token": r1}` must return `401` and revoke `r2`.
+  - **Actual Result**: Initially **FAILED** (`200 != 401`) in `test_02_adversarial_security_sqli_cors_replay_and_no_fallback` because `auth_routes.py` checked `request.cookies` before explicit `body.refresh_token`. Fixed in `backend/auth_routes.py` (lines 226 & 320); re-run passed cleanly (`401` returned & all user sessions revoked).
+  - **Status**: **PASS** (after fix)
+  - **Evidence**: `TestPhase25FullIntegrationAndSecurity.test_02`.
+  - **Related Defect**: `DEF-25-01` (Fixed in `backend/auth_routes.py`).
+
+- **Test ID**: `INT-04`
+  - **Description**: Protected routes, backend RBAC isolation, and API error/loading state translation.
+  - **Expected Result**: Unauthenticated -> redirect/`401`; employee visiting `/admin/*` -> blocked in UI (`Unauthorized Workspace`) AND rejected by backend (`403`); timeout (`504`), quota (`429`), cold-start (`0`) handled cleanly.
+  - **Actual Result**: All UI guards & backend RBAC endpoints enforced `401`/`403` cleanly.
+  - **Status**: **PASS**
+  - **Evidence**: `App.test.tsx`, `test_phase24_backend_apis.py`.
+  - **Related Defect**: None.

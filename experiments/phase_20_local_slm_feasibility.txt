@@ -1,0 +1,42 @@
+# Phase 20 — Local Small Language Model (SLM) Feasibility Assessment
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+Mode: Desk Research & Architecture Analysis Only (no weights downloaded or executed)
+
+---
+
+## 1. Candidate Lightweight Instruction-Tuned SLMs
+
+| Model | Parameters | Format (`Q4_K_M` GGUF) | Weights Size | Est. Total Runtime RAM (Weights + Context KV + FastAPI/DB/OS) | Native Context Window | License |
+|-------|------------|------------------------|--------------|---------------------------------------------------------------|-----------------------|---------|
+| **SmolLM2-360M-Instruct** | ~360M | `Q4_K_M` | ~220 MB | ~0.55 – 1.0 GB (tight; >512 MB under load/RAG) | 8,192 tokens | Apache 2.0 |
+| **Qwen2.5-0.5B-Instruct** | ~490M | `Q4_K_M` | ~350 MB | ~0.8 – 1.2 GB | 32,768 tokens | Apache 2.0 |
+| **Llama-3.2-1B-Instruct** | ~1.2B | `Q4_K_M` | ~700–800 MB | ~1.3 – 1.9 GB | 128,000 tokens | Llama 3.2 Community License (commercial allowed under MAU limits) |
+| **Qwen2.5-1.5B-Instruct** | ~1.54B | `Q4_K_M` | ~1.0 GB | ~1.6 – 2.5 GB | 32,768 tokens | Apache 2.0 |
+
+*(Note: Estimates for RAM and CPU throughput come from model card/quantization specifications and have not been executed locally or on Render in Phase 20.)*
+
+---
+
+## 2. Hosting & CPU Feasibility Analysis on Render
+
+### 2.1 Render Free Tier (`512 MB RAM`, `< 1` shared vCPU, ephemeral disk, 15-min sleep)
+1. **RAM Incompatibility**:
+   - `Qwen2.5-0.5B`, `Llama-3.2-1B`, and `Qwen2.5-1.5B` exceed `512 MB` immediately on load and trigger OS OOM kills (`SIGKILL 137`).
+   - Even `SmolLM2-360M-Instruct` (~`220 MB` file) + KV cache (~`50–120 MB` for 2K–4K context) + FastAPI/psycopg/boto3/PDF libraries (~`120–160 MB`) + Linux runtime spikes near/above `450–512 MB`, leaving near-zero headroom during concurrent requests or PDF ingestion.
+2. **CPU Speed Limitation**:
+   - `llama.cpp` / ONNX Q4 CPU inference on `< 1` shared throttled vCPU for a `0.5B–1.5B` model with `500`-token RAG prefill + `150`-token decode typically yields **slow prefill + single-digit tokens/sec** (`~5–30+ seconds` per question), frequently triggering browser/proxy HTTP timeouts and stalling concurrent users behind the CPU lock.
+3. **Cold Start & Ephemeral Storage Penalty**:
+   - Render Free wipes container disks on every redeploy and sleep wake; downloading `350 MB – 1.0 GB` GGUF weights from object storage on every 15-minute wake adds unacceptable startup latency (`40–120s+`) and risks health-check boot failures.
+
+### 2.2 Minimum Tier Required If Self-Hosting an Open-Weight Local SLM
+- To host `Qwen2.5-1.5B-Instruct` (`Apache 2.0`, strong instruction grounding compared to 360M–0.5B models) + fastembed embeddings + FastAPI safely:
+  - Minimum recommended cloud compute: **Render Standard (`1 vCPU / 2 GB RAM`, `$25/mo` ≈ `₹2,320/mo`)** — preferably `4 GB RAM` (`Pro`) if also ingesting large PDFs in-process, with model weights cached in Docker image or persistent disk.
+  - Expected latency on 1 CPU stays noticeable (`~5–20s` per response), versus `< 2s` on external APIs.
+
+---
+
+## 3. Licensing & Quality Summary
+- **Licensing**: `Apache 2.0` (`SmolLM2`, `Qwen2.5`) allows clean commercial deployment with zero MAU caps; `Llama 3.2 Community License` permits commercial SME use (requires notice attribution and applies a 700M MAU ceiling).
+- **Sub-1B Accuracy Risk**: Models `<= 0.5B` params (`SmolLM2-360M`, `Qwen2.5-0.5B`) still struggle significantly with complex multi-document policy nuance and strict refusal compared to `1.5B+` SLMs or frontier Flash APIs.
+- **Verdict**: Do **NOT** target local open-weight SLMs for a `$0–$7/mo` (`512 MB RAM`) Render deployment; reserve `Qwen2.5-1.5B-Instruct` (`Render Standard 2+ GB RAM, $25+/mo`) strictly for scenarios where zero external API data egress is legally mandated.

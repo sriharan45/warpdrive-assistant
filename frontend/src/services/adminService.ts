@@ -1,0 +1,153 @@
+import { apiRequest, uploadDocumentWithProgress } from "@/services/apiClient";
+import type {
+  AdminAnalyticsResponse,
+  AdminConversationDetailResponse,
+  AdminConversationListResponse,
+  AdminEmployeeApproveResponse,
+  AdminEmployeeListResponse,
+  AdminEmployeeRecord,
+  AdminFeedbackListResponse,
+  AdminOverviewResponse,
+  AdminSafeSettingsResponse,
+  AdminUsageResponse,
+  DocumentDeleteResponse,
+  DocumentListResponse,
+  DocumentSummary,
+} from "@/types/api";
+
+export const adminService = {
+  getOverview(signal?: AbortSignal): Promise<AdminOverviewResponse> {
+    return apiRequest<AdminOverviewResponse>("/api/admin/overview", { signal });
+  },
+
+  getAnalytics(signal?: AbortSignal): Promise<AdminAnalyticsResponse> {
+    return apiRequest<AdminAnalyticsResponse>("/api/admin/analytics", { signal });
+  },
+
+  getSettings(signal?: AbortSignal): Promise<AdminSafeSettingsResponse> {
+    return apiRequest<AdminSafeSettingsResponse>("/api/admin/settings", { signal });
+  },
+
+  listDocuments(
+    params: { status?: string; file_type?: string; search?: string; limit?: number; offset?: number } = {},
+    signal?: AbortSignal,
+  ): Promise<DocumentListResponse> {
+    const qs = new URLSearchParams();
+    if (params.status) qs.set("status", params.status);
+    if (params.file_type) qs.set("file_type", params.file_type);
+    if (params.search) qs.set("search", params.search);
+    qs.set("limit", String(params.limit ?? 100));
+    qs.set("offset", String(params.offset ?? 0));
+    return apiRequest<DocumentListResponse>(`/api/admin/documents?${qs.toString()}`, { signal });
+  },
+
+  uploadDocument: uploadDocumentWithProgress,
+
+  reindexDocument(documentId: string): Promise<DocumentSummary> {
+    return apiRequest<DocumentSummary>(`/api/admin/documents/${documentId}/reindex`, {
+      method: "POST",
+    });
+  },
+
+  deleteDocument(documentId: string): Promise<DocumentDeleteResponse> {
+    return apiRequest<DocumentDeleteResponse>(`/api/admin/documents/${documentId}`, {
+      method: "DELETE",
+    });
+  },
+
+  listEmployees(
+    params: { status?: string; search?: string; limit?: number; offset?: number } = {},
+    signal?: AbortSignal,
+  ): Promise<AdminEmployeeListResponse> {
+    const qs = new URLSearchParams();
+    if (params.status) qs.set("status", params.status);
+    if (params.search) qs.set("search", params.search);
+    qs.set("limit", String(params.limit ?? 200));
+    qs.set("offset", String(params.offset ?? 0));
+    return apiRequest<AdminEmployeeListResponse>(`/api/admin/employees?${qs.toString()}`, { signal });
+  },
+
+  approveEmployee(email: string): Promise<AdminEmployeeApproveResponse> {
+    return apiRequest<AdminEmployeeApproveResponse>("/api/admin/employees/approve", {
+      method: "POST",
+      body: { email },
+    });
+  },
+
+  revokeEmployeeActivation(invitationId: string): Promise<AdminEmployeeRecord> {
+    return apiRequest<AdminEmployeeRecord>(`/api/admin/employees/invitations/${invitationId}/revoke`, {
+      method: "POST",
+    });
+  },
+
+  suspendEmployee(userId: string): Promise<AdminEmployeeRecord> {
+    return apiRequest<AdminEmployeeRecord>(`/api/admin/employees/${userId}/suspend`, {
+      method: "POST",
+    });
+  },
+
+  reactivateEmployee(userId: string): Promise<AdminEmployeeRecord> {
+    return apiRequest<AdminEmployeeRecord>(`/api/admin/employees/${userId}/reactivate`, {
+      method: "POST",
+    });
+  },
+
+  listConversations(
+    params: {
+      employee_id?: string;
+      search?: string;
+      date_from?: string;
+      date_to?: string;
+      include_deleted?: boolean;
+      limit?: number;
+      offset?: number;
+    } = {},
+    signal?: AbortSignal,
+  ): Promise<AdminConversationListResponse> {
+    const qs = new URLSearchParams();
+    if (params.employee_id) qs.set("employee_id", params.employee_id);
+    if (params.search) qs.set("search", params.search);
+    if (params.date_from) qs.set("date_from", params.date_from);
+    if (params.date_to) qs.set("date_to", params.date_to);
+    qs.set("include_deleted", String(params.include_deleted ?? true));
+    qs.set("limit", String(params.limit ?? 50));
+    qs.set("offset", String(params.offset ?? 0));
+    return apiRequest<AdminConversationListResponse>(`/api/admin/conversations?${qs.toString()}`, {
+      signal,
+    });
+  },
+
+  getConversationDetail(conversationId: string, signal?: AbortSignal): Promise<AdminConversationDetailResponse> {
+    return apiRequest<AdminConversationDetailResponse>(
+      `/api/admin/conversations/${conversationId}`,
+      { signal },
+    );
+  },
+
+  listFeedback(
+    params: { rating?: string; employee_id?: string; date_from?: string; date_to?: string; limit?: number; offset?: number } = {},
+    signal?: AbortSignal,
+  ): Promise<AdminFeedbackListResponse> {
+    const qs = new URLSearchParams();
+    if (params.rating) qs.set("rating", params.rating);
+    if (params.employee_id) qs.set("employee_id", params.employee_id);
+    if (params.date_from) qs.set("date_from", params.date_from);
+    if (params.date_to) qs.set("date_to", params.date_to);
+    qs.set("limit", String(params.limit ?? 50));
+    qs.set("offset", String(params.offset ?? 0));
+    return apiRequest<AdminFeedbackListResponse>(`/api/admin/feedback?${qs.toString()}`, { signal });
+  },
+
+  getUsage(
+    params: { employee_id?: string; provider?: string; status?: string; limit?: number; offset?: number } = {},
+    signal?: AbortSignal,
+  ): Promise<AdminUsageResponse> {
+    const qs = new URLSearchParams();
+    if (params.employee_id) qs.set("employee_id", params.employee_id);
+    if (params.provider) qs.set("provider", params.provider);
+    if (params.status) qs.set("status", params.status);
+    qs.set("limit", String(params.limit ?? 50));
+    qs.set("offset", String(params.offset ?? 0));
+    return apiRequest<AdminUsageResponse>(`/api/admin/usage?${qs.toString()}`, { signal });
+  },
+};

@@ -1,0 +1,45 @@
+# Phase 22 — Vector Retrieval & RAG Context Benchmark Report
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+Modules: `C:\TinyLM\backend\retrieval.py`, `C:\TinyLM\backend\rag_context.py`
+Benchmark Script: `<appDataDir>\brain\b446542f-595c-46ed-bbd2-3cf747268987\scratch\phase_22_retrieval_benchmark.py`
+
+---
+
+## 1. Retrieval & Context Assembly Capabilities Implemented
+
+### `VectorRetriever` (`backend/retrieval.py`)
+- SQLAlchemy query over `DocumentChunk` joined with `Document` filtered strictly to `Document.status == "indexed"` (excluding `uploaded`, `processing`, `failed`, and `deleted` documents).
+- Supports metadata pre-filtering: `document_ids`, `file_type`, and `page_number`.
+- Supports configurable `top_k` and `min_similarity` relevance threshold (`[-1.0, 1.0]`).
+- **PostgreSQL / Neon execution path**: uses SQL `1.0 - cosine_distance` via `pgvector` operator (`HNSW` index on `document_chunks.embedding`).
+- **SQLite test isolation path**: computes exact cosine similarity across active indexed rows with deterministic tie-breaking (`-similarity_score`, `document_id`, `chunk_index`).
+
+### `build_rag_context` (`backend/rag_context.py`)
+- Deduplicates normalized chunk texts via SHA-256 content hashes.
+- Enforces `max_chunks` and `max_context_chars` caps while recording explicit `context_truncated: bool` and `dropped_chunks_count: int`.
+- Hardens prompt boundaries against indirect prompt injection by escaping XML/HTML markers (`<`, `>`, `&`) inside untrusted chunk titles, headings, and body content within `<document_excerpt>` tags.
+- Produces structured `CitationItem` objects (`document_id`, `chunk_id`, `title`, `original_filename`, `page_number`, `chunk_index`, `section_heading`, `similarity_score`, `snippet`).
+- Returns explicit empty-evidence state (`has_evidence = False`, `context_text = ""`, `no_evidence_reason = ...`) when no chunks meet threshold or budget.
+
+---
+
+## 2. Empirical Retrieval Benchmark Results (SQLite + DeterministicHashEmbeddingProvider, 768-dim)
+
+Evaluation corpus: **6 synthetic company policy documents**, **32 benchmark questions** (`24` answerable across direct/multi-fact/cross-doc/misleading; `8` unanswerable across missing-info/refusal) identical to Phase 20.
+
+Note: This benchmark measures the offline **`DeterministicHashEmbeddingProvider` (`is_semantic=False`)** pipeline end-to-end (extraction -> chunking -> embedding -> DB persistence -> `VectorRetriever` -> `build_rag_context`). Live Gemini semantic embedding (`is_semantic=True`) & Neon pgvector HNSW timings are not claimed here because `GEMINI_API_KEY` and `DATABASE_URL` were absent.
+
+| Chunk Config | `top_k` | Any-Doc Hit (24) | All-Docs Hit (24) | Keyword Hit (24) | Missed QIDs | Ans Top-1 Sim (Mean / Min / Max) | Unans Top-1 Sim (Mean / Max) | Avg / P95 Retrieval (ms) | Avg Context Chars | Truncated (of 32) |
+|---|---:|---:|---:|---:|---|---|---|---:|---:|---:|
+| `300 / 50` (19 chunks) | `3` | `100.0%` (24/24) | `95.83%` (23/24) | `95.83%` (23/24) | `Q21` | `0.2387 / 0.1294 / 0.4633` | `0.1282 / 0.1752` | `34.54 / 42.00` | `1205.6` | `0` |
+| `300 / 50` (19 chunks) | `5` | `100.0%` (24/24) | `95.83%` (23/24) | `95.83%` (23/24) | `Q21` | `0.2387 / 0.1294 / 0.4633` | `0.1282 / 0.1752` | `35.23 / 40.84` | `2011.9` | `0` |
+| `500 / 100` (12 chunks) | `3` | `100.0%` (24/24) | `95.83%` (23/24) | `95.83%` (23/24) | `Q21` | `0.2198 / 0.1283 / 0.3783` | `0.1310 / 0.1873` | `25.06 / 28.67` | `1639.2` | `0` |
+| `500 / 100` (12 chunks) | `5` | `100.0%` (24/24) | `95.83%` (23/24) | `95.83%` (23/24) | `Q21` | `0.2198 / 0.1283 / 0.3783` | `0.1310 / 0.1873` | `26.47 / 31.52` | `2728.3` | `0` |
+| `800 / 150` (6 chunks) | `3` | `100.0%` (24/24) | `95.83%` (23/24) | `95.83%` (23/24) | `Q21` | `0.2042 / 0.1159 / 0.3406` | `0.1201 / 0.1790` | `16.00 / 19.47` | `2494.0` | `0` |
+| `800 / 150` (6 chunks) | `5` | `100.0%` (24/24) | `100.0%` (24/24) | `100.0%` (24/24) | None | `0.2042 / 0.1159 / 0.3406` | `0.1201 / 0.1790` | `15.88 / 20.42` | `2494.0` | `30` |
+
+### Comparison vs Phase 20 TF-IDF Baseline
+- Phase 20 TF-IDF (`top_k=3`, 18 paragraph chunks): `100.0%` any-doc & `100.0%` all-docs hit rate (`0.253 ms` in-memory).
+- Phase 22 offline hash embedder (`is_semantic=False`, `500/100`): `100.0%` any-doc hit rate and `95.83%` all-docs hit rate (`Q21` cross-doc overtime + hotel cap missed second doc because unweighted n-gram hashing gave meal-reimbursement `DOC-04` chunk slightly higher collision score than the overtime `DOC-03` chunk at `top_5`), plus overlapping answerable min (`0.1283`) vs unanswerable max (`0.1873`) similarity scores.
+- **Architectural Takeaway**: This empirical result proves why Phase 22 pairs the SQL retrieval stack with **`GeminiEmbeddingProvider` (`gemini-embedding-001`, 768 dims, `is_semantic=True`)** for production semantic retrieval & cleaner confidence thresholding, while retaining `DeterministicHashEmbeddingProvider` strictly for offline tests and CI.

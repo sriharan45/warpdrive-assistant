@@ -1,0 +1,32 @@
+PHASE 26D — NEON MIGRATION EXECUTION REPORT
+===========================================
+Project: WarpDrive Assistant (C:\TinyLM)
+Date: 2026-12-03
+Status: Migration Succeeded Cleanly Against Verified Fresh Neon Database
+
+1. Preflight Verification Before Execution
+------------------------------------------
+- Verified all 6 TinyLM checkpoints (`best.pt`, `bpe_512/best.pt`, `bpe_512/latest.pt`,
+  `expanded/best.pt`, `expanded/latest.pt`, `latest.pt`) unchanged via SHA-256.
+- Confirmed target database was the fresh Neon PostgreSQL 18.7 database `neondb` (`public`
+  schema had `0` tables, `alembic_version` absent, size `7608 kB`).
+- Confirmed Neon pooled URL (`postgresql+psycopg`, `sslmode=require`, `channel_binding=require`).
+- Confirmed `.env` excluded by `.gitignore` and `.env.example` placeholder-only.
+
+2. Command Executed & Observed Alembic Chain
+--------------------------------------------
+Command:
+`.venv\Scripts\python.exe -m alembic upgrade head` (run against live Neon with network enabled)
+
+Observed execution log (exit code 0):
+1. `Running upgrade -> 20261202_0001`: Phase 21: Create `users`, `invitations`, `refresh_tokens`, and `audit_logs` tables.
+2. `Running upgrade 20261202_0001 -> 20261202_0002`: Phase 22: Create `documents` and `document_chunks` tables with pgvector HNSW index.
+3. `Running upgrade 20261202_0002 -> 20261202_0003`: Phase 23: Create `conversations`, `messages`, `message_citations`, `feedback`, and `usage_events` tables.
+4. `Running upgrade 20261202_0003 -> 20261202_0004`: Phase 24: Add one-time activation code hash and lockout fields to `invitations`.
+5. `Running upgrade 20261202_0004 -> 20261203_0005`: Phase 26B: Create isolated `document_blobs` table for PostgreSQL BYTEA / SQLite LargeBinary storage.
+
+3. Downgrade / Destructive Operations Check
+-------------------------------------------
+- Confirmed: Migration completed forward cleanly on first run with zero failures.
+- No downgrade, reset, table drop, or destructive repair was executed.
+- Post-migration Neon database size: `8937472` bytes (`8728 kB`, `+1.09 MB` schema/index metadata).

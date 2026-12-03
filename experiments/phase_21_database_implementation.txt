@@ -1,0 +1,35 @@
+# Phase 21 — Database & Alembic Implementation Report
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+
+---
+
+## 1. Files Implemented for Database & Migrations
+
+- `C:\TinyLM\backend\database.py`:
+  - `normalize_database_url()`: converts `postgres://` and `postgresql://` URLs to `postgresql+psycopg://` for psycopg 3 compatibility while keeping `sqlite://` intact for offline tests.
+  - `create_db_engine()`: configures Neon-friendly connection pooling (`pool_pre_ping=True`, `pool_recycle=300`, `pool_size=5`, `max_overflow=5`) for PostgreSQL, and attaches `PRAGMA foreign_keys=ON` connect listener for SQLite tests.
+  - `create_session_factory()`, `check_db_health()` (`SELECT 1`), FastAPI dependency `get_db_session()` (auto-rollback on exception, `503` when DB unconfigured/down), and `session_scope()`.
+- `C:\TinyLM\backend\models.py`:
+  - SQLAlchemy 2.x Declarative `Base` with naming conventions, UTC `utcnow()`, `User`, `Invitation`, `RefreshToken`, and `AuditLog` (`metadata` column mapped safely via `metadata_json` to avoid shadowing `Base.metadata`).
+- `C:\TinyLM\alembic.ini` & `C:\TinyLM\alembic\env.py`:
+  - Reads `DATABASE_URL` dynamically from environment (or `sqlalchemy.url`), enables `with connectable.begin() as connection:` so SQLAlchemy 2.x commits DDL cleanly across both PostgreSQL and SQLite, and sets `render_as_batch=True` when SQLite dialect is used.
+- `C:\TinyLM\alembic\versions\20261202_0001_phase21_auth_core.py`:
+  - Reversible initial migration `20261202_0001` creating `users`, `invitations`, `refresh_tokens`, `audit_logs`, all foreign keys, check constraints, and indexes (`upgrade()` and `downgrade()`).
+- `C:\TinyLM\.env.example`:
+  - Safe placeholder template containing `DATABASE_URL`, `JWT_SECRET`, `ACCESS_TOKEN_EXPIRE_MINUTES`, `REFRESH_TOKEN_EXPIRE_DAYS`, `FRONTEND_BASE_URL`, `CORS_ALLOWED_ORIGINS`, `INVITATION_TOKEN_EXPIRE_HOURS`, and commented bootstrap placeholders.
+- `C:\TinyLM\requirements.txt`:
+  - Installed and added `sqlalchemy>=2.0.0,<3.0.0` (`2.1.9`), `alembic>=1.13.0,<2.0.0` (`1.20.1`), `psycopg[binary]>=3.2.0,<4.0.0` (`3.3.9`), `argon2-cffi>=23.1.0,<26.0.0` (`25.1.0`), `PyJWT>=2.9.0,<3.0.0` (`2.15.1`), preserving `torch==2.15.0+cpu` and `datasets`.
+
+---
+
+## 2. Migration Verification Results
+
+1. **PostgreSQL DDL Compilation (`test_02_postgresql_dialect_ddl_compilation`)**:
+   - Compiled all 4 tables against `sqlalchemy.dialects.postgresql.dialect()`, verifying native `UUID`, `TIMESTAMP WITH TIME ZONE`, `JSONB`, `ON DELETE RESTRICT`, `ON DELETE CASCADE`, and `ON DELETE SET NULL`.
+2. **Alembic Upgrade -> Downgrade -> Re-Upgrade (`test_03_alembic_upgrade_downgrade_and_constraints`)**:
+   - Verified `alembic upgrade head` creates `{alembic_version, users, invitations, refresh_tokens, audit_logs}` on empty isolated DB.
+   - Verified `alembic downgrade base` drops all 4 application tables cleanly leaving only `{alembic_version}`.
+   - Verified re-running `alembic upgrade head` restores schema and enforces unique `users.email` and `CHECK (role IN ('admin', 'employee'))` via `IntegrityError`.
+3. **Neon Live Execution Status**:
+   - Pending `DATABASE_URL` Neon PostgreSQL credentials from project owner; run `alembic upgrade head` and `python -m backend.bootstrap_admin` once Neon `DATABASE_URL` is configured in `.env` / Render env vars.

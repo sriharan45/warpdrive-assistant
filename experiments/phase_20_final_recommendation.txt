@@ -1,0 +1,59 @@
+# Phase 20 — Final Recommendation & Acceptance Gate Decision
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+Evaluation Date: 2026-12-02
+
+---
+
+## 1. Direct Answers to All Evaluation Questions
+
+1. **Can existing TinyLM realistically support company-document Q&A?**
+   - **No.** In controlled benchmark testing across `6` synthetic policy docs (`100%` Top-3 chunk retrieval accuracy) and `32` questions, existing `TinyLM` (`940,800` params, `checkpoints/bpe_512/best.pt`) scored **`0.0%` (`0 / 24`) answer accuracy**, **`0.0%` (`0 / 8`) refusal rate**, **`0.0%` groundedness**, and **`100%` context truncation** (avg `539.3` prompt tokens vs `128`-token context limit). Even on ultra-short `41–60` token untruncated prompts (`context_truncated=False`), it scored **`0 / 5` (`0.0%`)**, generating TinyStories children's prose instead of answering questions.
+
+2. **What are TinyLM's main limitations?**
+   - Fixed `128`-token positional context window (`~4x` too small for multi-chunk RAG prompts).
+   - Small `940,800`-parameter capacity pretrained purely on synthetic TinyStories narratives (zero instruction-following, reading comprehension, numerical precision, or refusal alignment).
+   - Near-zero natural `<EOS>` stopping (`< 0.1%`).
+
+3. **Does Gemini perform better in the benchmark?**
+   - **Untested via live execution (`GEMINI_API_KEY` not configured)** — per Phase 20 rules, no external API calls were run and zero benchmark numbers are fabricated.
+   - **Documented capability assessment**: Instruction-tuned Flash/Flash-Lite models (`gemini-3.5-flash-lite` / `gemini-3.1-flash-lite`, `1,000,000+` token context window) remove the `128`-token bottleneck completely (`0%` truncation on `539`-token prompts) and are explicitly built for instruction-following RAG grounded Q&A. **A live 32-question Gemini benchmark MUST be executed once the project owner provisions a valid key before production rollout.**
+
+4. **Can both providers coexist?**
+   - **Yes**, cleanly via the proposed `ModelProvider` interface (`TinyLMProvider` + `GeminiProvider` + future `LocalSLMProvider`), preserving TinyLM cleanly for Phase 1–18 standalone/demo functionality without polluting RAG services.
+
+5. **Which provider should be the default for WarpDrive Assistant?**
+   - **`GeminiProvider` (Paid-tier Flash-Lite / Flash model)** once verified on the `32`-question benchmark with a valid owner-configured Paid API key (or `LocalSLMProvider` on `>= 2 GB` compute if company policy forbids any external API). TinyLM must NOT be the default for employee policy Q&A.
+
+6. **Should external-provider fallback be allowed?**
+   - **NO — strictly prohibited.** Never silently forward employee questions or confidential company excerpts from a local provider (`tinylm` / `local_slm`) to an external API (`gemini`) as an automatic fallback. Fail explicitly (`503`) if the configured provider is unavailable.
+
+7. **Can the proposed free hosting architecture support the application?**
+   - **Partially / Conditionally YES — with three critical changes**:
+     - **Vercel Hobby cannot be used** for a company tool (commercial use banned in Vercel ToS) -> use **Cloudflare Pages Free (`$0`)** or **Render Static Site (`$0`)**, or upgrade to **Vercel Pro (`$20/mo`)**.
+     - **Render Free (`512 MB RAM`)** cannot safely host PyTorch + TinyLM + local `sentence-transformers` + FastAPI + PDF parsing simultaneously without OOM risk (`> 512 MB`), and sleeps after `15` min (`30–60s` wake). Running **API-based inference + API embeddings** (keeping heavy PyTorch/ML weights out of the Render web container, `< 180 MB` RSS) fits cleanly in `512 MB` Free/Starter (`$0–$7/mo`).
+     - **Neon Free (`1 GB`, `pgvector`) + Cloudflare R2 Free (`10 GB`, `$0` egress)** fit MVP storage cleanly (adding scheduled `pg_dump` to R2 since Neon Free has no automated backups).
+
+8. **What changes are required before Phase 21?**
+   1. Approve switching the default RAG answer provider architecture from `TinyLM` to `ModelProvider` with **`GeminiProvider` (Paid tier for confidential company docs)** or budget `>= $25/mo` compute for a `>= 1.5B` local SLM.
+   2. Confirm frontend hosting choice (**Cloudflare Pages Free** vs **Vercel Pro `$20/mo`**).
+   3. Separate optional standalone `TinyLM` demo dependencies (`torch`) from the slim production RAG web runtime (`requirements-rag.txt`) if targeting Render `512 MB` Free/Starter tiers.
+   4. Obtain owner-configured **Paid-tier** Gemini API key in private `.env` (never committed) to execute the pending `32`-question live Gemini benchmark validation gate.
+
+---
+
+## 2. Final Acceptance Gate Decision
+
+### **Decision: `CONDITIONAL PASS`**
+
+**Supporting Evidence**:
+- **Passed / Verified**:
+  - Core RAG retrieval mechanics (chunking + cosine search) achieved **`100%` Top-3 recall (`24/24`)** across all direct, multi-fact, and cross-document test cases at `0.253 ms`.
+  - Existing `TinyLMInference` + FastAPI infrastructure (`Phase 15–18`) is stable, tested (`141/141`), and cleanly modular for wrapping behind `ModelProvider`.
+  - Neon `pgvector` + Cloudflare R2 + Render Free/Starter architecture is feasible once PyTorch weights are decoupled from the `512 MB` web container.
+- **Blocking Conditions Resolved Only by Explicit Owner Sign-Off Before Phase 21**:
+  1. **Model Gap**: Existing 940K TinyLM failed RAG Q&A completely (`0%` accuracy / `100%` narrative hallucination) and cannot ship as the company policy assistant.
+  2. **Gemini Live Benchmark Pending**: External API key was absent (`GEMINI_API_KEY_SET=False`), so Gemini RAG accuracy/latency remain unexecuted pending secure owner key setup under Paid-tier data privacy terms.
+  3. **Hosting ToS & RAM Adjustments**: Replace Vercel Hobby with Cloudflare Pages Free (or Vercel Pro) for commercial compliance, and avoid loading PyTorch + local transformer embedders inside `512 MB` Render containers.
+
+**Recommended Next Phase**: Once the conditions above are confirmed (and optional live Gemini key benchmark is run on the 32 synthetic questions), proceed to **Phase 21: Neon PostgreSQL Schema, Alembic Migrations & Invitation Auth Core**.

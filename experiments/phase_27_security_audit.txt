@@ -1,0 +1,110 @@
+PHASE 27 — AUDIT A: PRODUCTION SECURITY REPORT
+==============================================
+Project: WarpDrive Assistant (C:\TinyLM)
+Mode: Read-Only Security Audit
+Date: 2026-12-03
+
+1. Executive Security Summary
+-----------------------------
+Core cryptographic primitives (Argon2id, HS256 JWT with `token_version`, SHA-256 refresh
+token rotation with reuse detection, RBAC, parameterized SQLAlchemy queries, XML/HTML escaping
+for RAG context, upload magic-byte + traversal guards, audit metadata redaction) are strongly
+implemented. However, cross-origin production deployment (Vercel <-> Render), unauthenticated
+legacy Phase 18 routes, reverse-proxy IP handling, CSRF protections, and one High npm CVE
+pose remediable security risks prior to production exposure.
+
+2. Itemized Security Assessment (19 Controls)
+---------------------------------------------
+1) Authentication & session management (`backend/auth_routes.py`, `backend/auth_dependencies.py`):
+   Implemented. `get_current_user` validates Bearer JWT signature, `exp`/`iat`, active `User`
+   flag, and exact `user.token_version` match against PostgreSQL on every request.
+2) JWT generation, expiry, and validation (`backend/security.py:159-216`):
+   Implemented. Enforces `len(jwt_secret) >= 32`, `HS256` explicit algorithm allowlist,
+   15-min access TTL, required claims `sub/role/ver/type/exp/iat`, and `jti` UUID.
+   Note: Verify `jwt_secret` length enforcement at startup when `fail_fast_on_startup=False`.
+3) Refresh-token rotation & replay detection (`backend/auth_routes.py:215-308`):
+   Implemented. Stores SHA-256 hash only; rotates on every `/api/auth/refresh`. Replay of a
+   previously rotated/revoked token revokes all active `RefreshToken` rows for the user and
+   logs `auth.refresh_reuse_detected`.
+   MEDIUM RISK: `LoginResponse` and `RefreshResponse` return plaintext `refresh_token` in JSON
+   body (`auth_routes.py:209,306`) alongside the `HttpOnly` cookie, enlarging exposure surface
+   if any XSS or client logger inspects API JSON payloads (though frontend `apiClient.ts` does
+   not persist it to `localStorage`).
+4) Argon2 password hashing (`backend/security.py:50-111`):
+   Implemented cleanly with Argon2id (`time_cost=2`, `memory_cost=19_456` / 19 MiB,
+   `parallelism=1`, constant-time verify). Minimum password length `10` chars + letter + digit.
+5) Admin & employee RBAC (`backend/auth_dependencies.py:65-72`):
+   Implemented. `require_admin` checks `current_user.role == "admin"` (`403` otherwise); employee
+   routes scope queries by `employee_id == current_user.id`. Verified `401`/`403`/`404` in
+   Phase 26D smoke tests.
+6) Employee activation-code security (`backend/security.py:135-156`, `backend/auth_routes.py:598-738`):
+   Implemented. 8-char `WD-XXXX-XXXX` high-entropy code (`32^8`), SHA-256 bound to email,
+   constant-time comparison, single-use, 72h expiry, and DB-backed 5-attempt lockout
+   (`failed_attempts`, `locked_at`). Notice `admin_employee_routes` uses in-app `Invitation`
+   code reveal to Admin rather than email delivery in v1.
+7) Cookie configuration & `COOKIE_SECURE=true` (`backend/auth_routes.py:62-81`, `backend/config.py`):
+   Verified: `COOKIE_SECURE=true` sets `secure=True`, `httponly=True`, `path="/api/auth"`, and
+   `samesite="none"` (`samesite="none" if settings.cookie_secure else "lax"`).
+   - Over HTTPS production (`Vercel <-> Render`), `COOKIE_SECURE=true` is correctly supported for
+     cross-site credentialed requests.
+   - IMPORTANT DEPENDENCY: Changing `COOKIE_SECURE=true` locally over HTTP breaks cookie delivery;
+     must ONLY be enabled on HTTPS origins.
+8) CORS configuration & wildcard protection (`backend/app.py:175-181`, `backend/config.py:62-90`):
+   Verified. `_parse_origins` explicitly rejects `"*"` (`Wildcard '*' CORS origin is prohibited`),
+   requires `http://` or `https://`, and strips trailing slashes. Defaults in
+   `DEFAULT_ALLOWED_ORIGINS` include only localhost/127.0.0.1 ports 5173/3000; production Vercel
+   URL MUST be configured explicitly via `TINYLM_ALLOWED_ORIGINS`.
+9) CSRF protection & browser session behavior (`backend/auth_routes.py:216-338`, `app.py:176-181`):
+   HIGH RISK: When `COOKIE_SECURE=true` sets `SameSite=None`, browsers attach
+   `warpdrive_refresh_token` automatically to cross-origin `POST /api/auth/refresh` and
+   `POST /api/auth/logout` requests. Although `CORSMiddleware` prevents third-party sites from
+   reading the response, `/api/auth/refresh` and `/api/auth/logout` accept requests without
+   verifying `Origin` header or a CSRF header/double-submit token. A cross-site `fetch(..., {mode: 'no-cors'})`
+   or form submission could trigger forced refresh rotation (invalidating legitimate tokens) or
+   forced logout.
+10) API rate limiting (`backend/security.py`, `backend/chat_routes.py`, `backend/auth_routes.py`):
+   MEDIUM RISK: `LoginRateLimiter` and `SlidingWindowRateLimiter` are **in-process memory only**.
+   They reset whenever Render spins down/restarts and do not share state across multiple workers.
+   Also, legacy `POST /api/generate` (`backend/routes.py:100`) lacks authentication and rate-limit
+   protection beyond a 4-concurrency guard, allowing unauthenticated CPU exhaustion on Render Free.
+11) Login & activation brute-force protection (`auth_routes.py`):
+   `LoginRateLimiter` (`5` failures / `300s`) keys on `f"{ip}|{body.email}"`.
+   HIGH RISK BEHIND PROXY: `_client_ip()` reads only `request.client.host`. Behind Render's TLS
+   reverse proxy without trusted Uvicorn `--proxy-headers` handling, every user shares the
+   proxy's IP, allowing distributed lockouts or global rate-limit collisions.
+12) SQL injection protection (`backend/retrieval.py`, `document_routes.py`, `storage.py`):
+   Implemented. All database access uses SQLAlchemy ORM/Core parameterized statements; zero raw
+   string interpolation of user inputs into SQL.
+13) XSS & prompt injection defenses (`frontend/src/`, `backend/rag_context.py`, `backend/rag_answer.py`):
+   - Frontend: React JSX escaping used across components; `Select-String` confirmed `0`
+     uses of `dangerouslySetInnerHTML`. However, `frontend/index.html` defines no HTTP
+     Content-Security-Policy (CSP), `X-Frame-Options`, or `Referrer-Policy` headers (must be added
+     via `vercel.json` / security middleware).
+   - RAG Prompt Injection: Untrusted chunks wrapped in `<document_excerpt>` with XML entity
+     escaping (`html.escape`) inside `<retrieved_documents>` + strict system prompt rules. Passed
+     live injection test in Phase 26D.
+14) File upload validation & size limits (`backend/storage.py:60-120`, `backend/app.py:47-135`):
+   Implemented. Enforces `15 MB` (`15,728,640` bytes) + MIME/magic-header inspection (`%PDF-`,
+   DOCX ZIP structure + 50 MB decompression bomb cap, TXT UTF-8/null-byte validation). Rejects
+   oversized bodies in `RequestSizeLimitMiddleware` cleanly with `413`.
+15) Path traversal protection (`backend/storage.py:122-138`):
+   Implemented. Storage keys ignore uploaded filenames (`documents/<uuid>/<sha16>.<ext>`);
+   `validate_storage_key` rejects `..`, `\`, `:`, leading `/`, and control characters.
+16) Secret management (`.env`, `.gitignore`, `backend/admin_analytics_routes.py`):
+   Implemented locally: `.env` excluded by `.gitignore`, `.env.example` placeholder-only,
+   frontend bundle scan `0` hits, `/api/admin/settings` verified leak-free.
+17) Error messages & information disclosure (`backend/app.py:183-219`, `backend/document_routes.py`):
+   Implemented. Unhandled server exceptions return generic JSON without stack traces or file
+   paths; extraction errors sanitized (`_sanitize_processing_error`). Note: `POST /api/auth/employee/check-email`
+   intentionally reveals status (`not_approved`/`pending_activation`/`activated`/`suspended`) as a
+   product-design lookup (trade-off: slight email enumeration risk on employee sign-in).
+18) Audit logs & admin access (`backend/models.py`, `backend/security.py:219-244`):
+   Implemented. `AuditLog` records auth/admin/document lifecycle events with `sanitize_audit_metadata`
+   stripping sensitive keys recursively.
+19) Dependency vulnerabilities (`pip list`, `npm audit --omit=dev`):
+   - Frontend (`npm audit --omit=dev`): **`1` High vulnerability** — `zod <4.6.6` (`GHSA-mrhx-c7xc-m3w5`:
+     memory exhaustion validating oversized constrained collections). Current `package.json`: `"zod": "^3.25.76"`.
+   - Python (`pip list`): `pip-audit` is not installed (`pip_audit: NOT EXECUTED`); core frameworks
+     are recent releases (`fastapi 0.165.0`, `starlette 1.10.0`, `SQLAlchemy 2.1.9`,
+     `psycopg 3.3.9`, `PyJWT 2.15.1`, `argon2-cffi 25.1.0`, `pypdf 6.21.4`, `httpx 0.29.0`).
+     Dedicated CVE scan with `pip-audit` should be run in CI/pre-deploy.

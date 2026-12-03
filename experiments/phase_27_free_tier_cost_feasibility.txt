@@ -1,0 +1,59 @@
+PHASE 27 — AUDIT G: FREE-TIER COST AND FEASIBILITY REPORT
+=========================================================
+Project: WarpDrive Assistant (C:\TinyLM)
+Target Monthly Budget: ₹0 ($0)
+Date: 2026-12-03
+
+Note: Official provider documentation limits cited below are marked `[VERIFIED DOCS]`;
+internal workload sizing figures are labeled `[ESTIMATE]`.
+
+1. Provider-by-Provider ₹0 Budget & Eligibility Evaluation
+----------------------------------------------------------
+1) Neon PostgreSQL Free Tier:
+   - `[VERIFIED DOCS]`: `1 GB` project storage (upgraded from legacy 0.5 GB cap),
+     `100 CU-hours/month` compute (scales up to 2 CU, auto-suspends after 5 min idle),
+     up to 10 branches. No credit card required; zero overage charges (compute pauses if capped).
+   - Suitability: **SUITABLE** for learning, synthetic testing, and tiny pilot datasets (<100–250 MB
+     raw PDF/DOCX/TXT + vectors/indexes). **NOT SUITABLE** once document storage approaches 1 GB
+     or `100 CU-hrs` (~1–2 hours active compute/day if kept awake; continuous `/health` polling can
+     prematurely exhaust 100 CU-hrs!).
+
+2) Render Free Web Service:
+   - `[VERIFIED DOCS]`: `512 MB RAM`, `0.1 vCPU`, `750` free instance hours/month per workspace,
+     spins down after **15 minutes** of inactivity (~30–60s cold start), ephemeral local disk.
+   - Suitability: **SUITABLE ONLY FOR PERSONAL DEMOS / LEARNING**. Memory margin is tight (`256 MB`
+     RSS when PyTorch loads eagerly vs `512 MB` limit), and 30–60s wake delays degrade employee UX.
+
+3) Vercel Hobby Plan:
+   - `[VERIFIED DOCS]`: **Strictly non-commercial** per Terms of Service (`Hobby` forbids company,
+     client, or business-internal apps — requires Pro `$20/mo/seat` for commercial use!).
+     Includes `100 GB/month` Fast Data Transfer, `10 GB/month` Fast Origin Transfer, `1,000,000`
+     CDN requests; exceeding caps **pauses** the project rather than charging overages.
+   - Suitability: **SUITABLE FOR PERSONAL LEARNING DEMO ONLY; POLICY-INELIGIBLE FOR COMMERCIAL USE.**
+
+4) Google Gemini Developer API Free Tier (`gemini-3.5-flash-lite`, `gemini-embedding-001`):
+   - `[VERIFIED DOCS]`: Unpaid quota carries strict RPM / TPM / RPD caps (resets midnight PT).
+     AI Credit Overages are NOT enabled and no billing card is attached -> `$0` billing risk.
+   - **CRITICAL DATA PRIVACY RISK (`[VERIFIED DOCS]`)**: Under Google's Gemini API Terms of
+     Service for unpaid services, prompts, retrieved company policy text, uploaded excerpts, and
+     responses **may be reviewed by humans and used to train/improve Google models** (outside
+     regions with special default legal exemptions). Never submit proprietary or PII documents on
+     the unpaid Free Tier!
+
+2. Egress, Storage & Hidden Cost / Operational Risks
+----------------------------------------------------
+- Zero accidental monetary charges at ₹0 if billing accounts remain unlinked across all four
+  services (projects/endpoints pause or return `HTTP 429` rather than charging a card).
+- Primary hidden "cost" is **availability & compliance risk**, not cash spend:
+  1) Vercel Hobby ToS violation if rolled out to a real company.
+  2) Gemini Free Tier training exposure if real internal policies are uploaded.
+  3) Render 15-min cold starts + `/health` keeping Neon compute awake draining `100 CU-hrs/mo`.
+  4) Frontend `dist` (~271 kB gzipped per load) comfortably fits 100 GB Vercel Hobby (~360,000+ loads
+     theoretically `[ESTIMATE]`).
+
+3. Feasibility Verdict at ₹0 Budget
+-----------------------------------
+- For **personal learning, academic portfolio, and synthetic staging**: **FEASIBLE at ₹0/month**
+  (with `TinyLM` eager load removed or single worker, `vercel.json` added, and security fixes applied).
+- For **real commercial company / confidential enterprise employee deployment**: **NOT FEASIBLE at ₹0/month**
+  due to Vercel Hobby non-commercial ToS and Gemini Free Tier data-training terms.

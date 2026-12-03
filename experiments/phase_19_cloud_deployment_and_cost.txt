@@ -1,0 +1,103 @@
+# WarpDrive Assistant — Phase 19: Cloud Deployment, Resource Constraints & Cost Analysis
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+Mode: Evaluation & Cost Analysis Only (no services purchased or provisioned)
+Exchange Rate Assumption: `1 USD ≈ ₹92.80 INR` (observed market range ₹92.45–₹93.18; actual card/bank FX fees may add 1–3.5%).
+
+---
+
+## 1. Provider Evaluation & Platform Constraints
+
+### 1.1 Vercel (Frontend Hosting)
+- **Free ("Hobby") Tier**: `$0/mo`, 100 GB Fast Data Transfer, 1 dev seat.
+  - **CRITICAL COMMERCIAL RESTRICTION**: Vercel's Terms of Service **strictly prohibit commercial and internal business use** on the Hobby plan, and allow AI/ML training on Hobby content by default. Because **WarpDrive Assistant** is an internal company employee/admin knowledge tool, **Vercel Hobby is NOT eligible**.
+- **Vercel Pro**: **`$20/seat/month` (`~₹1,856/mo`)** — permits commercial use, includes 1 TB bandwidth, $20 usage credit, and opt-out of AI training.
+- **Compliant Free Static Alternatives**:
+  - **Cloudflare Pages (Free)**: **$0/mo**, **commercial use explicitly permitted**, unlimited static bandwidth, 500 builds/mo, max 20,000 files (<=25 MiB each), automatic SSL.
+  - **Render Static Sites (Free)**: **$0/mo**, **commercial use permitted**, 100 GB pooled workspace bandwidth, integrated Git deploys alongside Render Web Services.
+
+### 1.2 Render (Backend Compute)
+- **Free Web Service (`$0/mo`)**: `512 MB RAM`, `< 1` shared vCPU (`~0.1–0.2 vCPU`), 750 free instance hours/month, **ephemeral disk** (lost on every deploy/restart), **spins down after 15 min inactivity** (`30–60s` cold boot delay on next request).
+- **Starter Web Service (`$7/mo`, `~₹650/mo`)**: `512 MB RAM`, `0.5 vCPU`, always-on (zero sleep), still ephemeral disk (or add paid Persistent Disk separately if needed, though R2 avoids local disk state). Available on Render's $0 Hobby Workspace without paying a workspace fee.
+- **Standard Web Service (`1c-2g`, `$25/mo`, `~₹2,320/mo`)**: `2 GB RAM`, `1 full vCPU`, always-on — comfortable headroom for PyTorch + local CPU models.
+
+### 1.3 Neon PostgreSQL (Database + pgvector)
+- **Free Tier (`$0/mo`)**: `1 GB` storage per project, `100 CU-hours/mo` (scales up to 2 CU / 8 GB RAM during active queries; auto-suspends after `5 min` inactivity), `5 GB` egress/mo, `10` branches, **native `pgvector` included**, `6`-hour history window + `1` manual snapshot (**no automated scheduled backups on Free**).
+- **Launch Plan (Pay-as-you-go)**: Compute `$0.106 / CU-hour`, Storage `$0.35 / GB-month`, History `$0.20 / GB-month` (up to 7 days PITR), Automated scheduled backups + snapshots at `$0.09 / GB-month`. Light team usage typically runs `~$5–$19/mo` depending on auto-suspend hours.
+
+### 1.4 Cloudflare R2 (Persistent Object Storage)
+- **Free Tier (`$0/mo`, permanent)**: `10 GB-month` standard storage, `1 million` Class A ops (uploads/lists), `10 million` Class B ops (reads/downloads), **$0 internet egress fees**.
+- **Paid Overages**: `$0.015 / GB-month`, `$4.50 / 1M Class A`, `$0.36 / 1M Class B`. Ideal for company documents (and optionally frozen checkpoint downloads).
+
+---
+
+## 2. Critical Memory Audit: Can Render Free / Starter (`512 MB RAM`) Run PyTorch + FastAPI + RAG?
+
+**Measured Evidence from Phase 16 (`C:\TinyLM`)**:
+- `checkpoints/bpe_512/best.pt`: `11.36 MB` on disk (`940,800` FP32 params).
+- FastAPI/Python/PyTorch CPU process RSS in Phase 16: `195.92 MB` baseline -> **`215.21 MB` after loading TinyLM** -> **`226.34 MB` peak RSS** across 80 generation runs (plus ~`40–70 MB` added for FastAPI/Uvicorn/SQLAlchemy/psycopg/pypdf runtime).
+
+**Critical Risk Assessment**:
+1. **If running TinyLM (`torch==2.15.0+cpu`) + lightweight ONNX/API embeddings inside `512 MB RAM`**:
+   - Base Python + PyTorch + FastAPI + TinyLM uses `~260–310 MB RSS`.
+   - Adding an API-based embedding call adds `< 10 MB` -> total **`~280–340 MB`**, which **fits inside `512 MB`** IF PDF parsing streams pages cleanly (`pypdf` / `python-docx`) and `max_concurrent_requests` is small (`2–4`) with 1 Uvicorn worker (`--workers 1`).
+   - **HOWEVER**, adding `sentence-transformers` + a second PyTorch model in-process inside `512 MB RAM` will push RSS over `512 MB` and trigger **Linux OOM kills (SIGKILL 137)** during document ingestion or concurrent requests!
+2. **If Phase 20 RAG evaluation selects a larger local open-weight LLM (e.g., 1B–3B param model)** OR runs local `sentence-transformers`:
+   - `512 MB RAM` is **strictly impossible** (`1B` int8/fp16 requires `1.5–4+ GB RAM`); Render Standard (`2 GB RAM`, `$25/mo`) or an external LLM API (`< 100 MB` RAM without PyTorch!) is required.
+3. **Cold Start & Model Availability on Render**:
+   - Local Windows laptop measurements (`252.86 ms` load, `213 tok/s`) will NOT match Render Free (`<1` shared vCPU, cold container boot `30–60s`, plus downloading `11.4 MB` checkpoint from R2 if not baked into Docker image, or slow image build if PyTorch CPU wheel `~180 MB` is unpacked on deploy).
+
+---
+
+## 3. Three Deployment Cost Scenarios
+
+*(Note: Estimates exclude domain registration `~$10–$15/yr`. INR rounded at `₹92.80 / USD`.)*
+
+### Scenario A: Maximum Free-Tier Approach (MVP / Demo / Commercial-Compliant)
+- **Frontend**: Cloudflare Pages Free (`$0`, commercial-use permitted) OR Render Static Site (`$0`) *(Avoid Vercel Hobby for company production due to commercial-use ban)*.
+- **Backend**: Render Free Web Service (`$0`, 512 MB RAM, 15-min sleep, 30–60s cold wake, 750 hrs/mo covers 1 service 24/7).
+- **Database**: Neon Free (`$0`, 1 GB storage + pgvector, 100 CU-hr/mo, 5-min auto-suspend).
+- **Object Storage**: Cloudflare R2 Free (`$0`, 10 GB storage, $0 egress).
+- **Embeddings & Inference**:
+  - Path A1: Existing `TinyLM` (if Phase 20 passes) + Gemini/OpenAI free-tier or tiny API embeddings (`~$0–$1/mo`), OR ONNX `fastembed` (must benchmark peak RSS < 450 MB).
+  - Path A2: Lightweight External LLM API (e.g., Gemini Developer Free/low-volume API, `torch` removed -> `< 150 MB` RAM!).
+- **Estimated Monthly Cost**: **`$0 – $2 / month`** (**`₹0 – ₹186 / month`**).
+- **Limitations**: 30–60s backend wake latency after 15 min idle, Neon 5-min cold wake (~0.5–2s), 512 MB RAM OOM sensitivity, manual/scripted GitHub Actions DB backups only, strict rate-limit/usage ceilings.
+
+### Scenario B: Low-Cost Practical Production Approach (Recommended for Small Internal Team)
+- **Frontend**: Cloudflare Pages Free (`$0`, commercial-compliant, global CDN, unlimited static bandwidth) — OR Vercel Pro (`$20/mo`) only if Vercel-specific SSR features are required (unnecessary for Vite React SPA).
+- **Backend**: **Render Starter (`$7/mo`)** — always-on (no sleep), `512 MB RAM`, `0.5 vCPU`.
+- **Database**: Neon Free initially (`$0`, until >1 GB or automated Neon backups needed) or **Neon Launch (`~$5–$12/mo`)** with automated daily snapshots + 7-day PITR.
+- **Object Storage**: Cloudflare R2 Free (`$0` under 10 GB).
+- **Inference**: External LLM + Embedding API pay-as-you-go (e.g., Gemini Flash / OpenAI mini; at 5,000 internal questions/month × ~1,500 input tokens + 250 output tokens = ~7.5M in + 1.25M out ≈ **`$2–$10/mo`** depending on provider/model, while dropping backend RAM usage below `180 MB` so `$7` Render Starter runs fast and reliably!).
+- **Estimated Monthly Cost**: **`$9 – $29 / month`** (**`₹835 – ₹2,690 / month`**) *(Add `+$20/mo` = `₹1,856` if choosing Vercel Pro over Cloudflare Pages)*.
+- **Benefits**: Zero backend cold starts, commercial-compliant licensing, low OOM risk, automated DB backups (with Neon Launch), high RAG answer accuracy.
+
+### Scenario C: Always-On Higher-Capacity Approach (Self-Hosted Models / Higher Traffic)
+- **Frontend**: Vercel Pro (`$20/seat/mo`) or Cloudflare Pages Free (`$0`).
+- **Backend**: Render Standard (`1c-2g`, **`$25/mo`**) for `2 GB RAM` + `1 vCPU` (capable of hosting PyTorch + TinyLM + local `fastembed`/sentence-transformer embeddings in-process, or heavier PDF OCR/worker concurrency).
+- **Database**: Neon Launch (`~$15–$25/mo`, dedicated headroom, automated backups, 7-day PITR).
+- **Object Storage**: Cloudflare R2 (`$0–$2/mo`).
+- **LLM API (optional hybrid)**: `~$5–$20/mo`.
+- **Estimated Monthly Cost**:
+  - With Cloudflare Pages Free: **`$45 – $72 / month`** (**`₹4,175 – ₹6,680 / month`**).
+  - With Vercel Pro (`+$20/mo`): **`$65 – $92 / month`** (**`₹6,030 – ₹8,540 / month`**).
+
+---
+
+## 4. Production Deployment & Operations Workflow
+
+1. **Frontend Deployment**: Build Vite SPA (`npm run build`), configure `VITE_API_BASE_URL` pointing to Render backend HTTPS URL, deploy to Cloudflare Pages (or Vercel Pro if licensed) with preview deployments on PRs and production auto-deploy on `main`.
+2. **Backend Deployment (Render)**: Dockerfile / Python 3.12 build running `alembic upgrade head` in release command/pre-deploy step, then `uvicorn backend.main:app --host 0.0.0.0 --port $PORT --workers 1` (`--workers 1` critical on 512 MB RAM to avoid duplicate model/process memory).
+3. **Database Provisioning & Migrations**: Provision Neon PostgreSQL project (`pgvector` extension enabled), run versioned SQL migrations via **Alembic** (`CREATE EXTENSION IF NOT EXISTS vector;`), verify migration on Neon branch first before applying to `main` branch.
+4. **Environment Variables & Secrets Management**:
+   - Store secrets strictly in Render/Neon encrypted environment variables (`DATABASE_URL`, `JWT_SIGNING_SECRET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME`, `R2_ENDPOINT_URL`, optional `LLM_API_KEY`, `BOOTSTRAP_ADMIN_EMAIL`, `TINYLM_ALLOWED_ORIGINS`). Never commit `.env` or secrets to Git.
+5. **CORS Configuration**: Set `TINYLM_ALLOWED_ORIGINS` strictly to exact production frontend origin (e.g., `https://warpdrive.pages.dev` or custom domain).
+6. **Model Artifact Storage (when TinyLM is used)**: Either bundle `checkpoints/bpe_512/best.pt` (`11.4 MB`) + `tokenizer/` into the Docker build context OR fetch once from private R2 bucket on container boot using SHA-256 verification into `/tmp/tinylm_cache/` (since Render disk resets on deploy).
+7. **Health Checks, Logging & Monitoring**:
+   - Render Health Check Path: `GET /health` (checks DB `SELECT 1` + R2 client config + active inference provider readiness).
+   - Structured JSON logs to stdout (captured by Render logs + optional Better Stack / Sentry free tier for uncaught `500` error alerts).
+8. **Backups, Recovery & Rollback**:
+   - **Rollback**: Render instant 1-click rollback to prior immutable Docker/Git deploy; Alembic downward migration scripts + Neon PITR branching prior to schema changes.
+   - **Recovery**: Restore Neon snapshot/branch (`RPO <= 24h` with daily cron `pg_dump` to R2 or `< 1s` with Neon Launch PITR) + re-sync missing chunks from intact R2 raw documents via Admin Re-index.
+   - **Zero Laptop Dependency**: All services (CDN, Render API, Neon DB, Cloudflare R2) run in managed cloud regions 24/7.

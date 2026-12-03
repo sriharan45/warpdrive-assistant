@@ -1,0 +1,30 @@
+# Phase 26A — Security & Performance Evaluation
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+
+---
+
+## 1. Security Evaluation for `NeonDocumentStorage`
+
+1. **Strict Admin-Only Authorization**:
+   - Upload (`POST /api/admin/documents/upload`), re-index, delete, and any future download endpoint (`GET /api/admin/documents/{id}/download`) MUST strictly enforce `Depends(require_admin)`. Active employees receive `403`, unauthenticated callers `401`.
+   - Original document bytes are NEVER exposed via public URLs, unauthenticated endpoints, or employee RAG responses (employees receive chunk excerpts only via controlled citations).
+2. **Download Response Hardening (if added later)**:
+   - Serve strictly with `Content-Disposition: attachment; filename="..."` (sanitized filename), `X-Content-Type-Options: nosniff`, `Cache-Control: private, no-store`, and exact stored MIME type (`application/pdf`, DOCX MIME, `text/plain; charset=utf-8`). Never render untrusted uploaded files `inline`.
+3. **Upload Size, Signature & Integrity Verification**:
+   - Preserve `RequestSizeLimitMiddleware` (`15 MB + 64 KB`), `validate_upload_file` (`15 MB` cap, magic header & anti-zip-bomb `50 MB` checks), SQLAlchemy bound-parameter queries (immune to SQL injection on `storage_key` / binary bytes), and re-verify `sha256` on `get_bytes` / download if strict tamper detection is desired.
+4. **Memory Exhaustion Mitigation**:
+   - Guard concurrent uploads/downloads with a bounded semaphore (e.g., max `2–4` simultaneous `15 MB` blob operations) so `512 MB` Render Free containers cannot OOM from multiple concurrent `15 MB` `BYTEA` transfers.
+5. **Backup Security**:
+   - Because `document_blobs` stores uploaded policy binaries inside Neon alongside auth/chat tables, `pg_dump` backups become larger (`+200 MB` per 100 docs) and contain full binary files — any database export/snapshot must be encrypted at rest (`TLS` in transit, private encrypted storage if exported). Note also Neon Free's 6-hour restore window means accidental bulk drops past 6h cannot be rolled back from Neon alone without external `pg_dump`.
+
+---
+
+## 2. End-to-End Performance Trade-Offs (`100 × 2 MB` Baseline)
+
+| Operation | Neon `BYTEA` (`NeonDocumentStorage`) | Cloudflare R2 (`CloudflareR2Storage`) |
+|---|---|---|
+| **Upload (`2 MB` PDF)** | Single DB write (~`50–250 ms` WAN) + indexing; zero R2 network hop | S3 HTTPS PUT (~`100–300 ms`) + DB metadata write; risk of orphan S3 object on mid-failure |
+| **Re-index (`get_bytes`)** | SQL `SELECT content_bytes WHERE storage_key = ?` (~`50–150 ms` WAN; uses `5 GB` Neon egress quota) | S3 `GetObject` (~`80–250 ms`; `$0` egress) |
+| **Chat RAG Queries** | Zero impact if `document_blobs` is a separate table; slight risk only during concurrent heavy blob downloads (`shared_buffers`) | Zero impact on Postgres RAM or connections |
+| **Soft Delete Storage Reclaim** | Immediate `DELETE FROM document_blobs` reclaims Neon space cleanly | `DeleteObject` frees R2 cleanly (`10 GB` limit) |

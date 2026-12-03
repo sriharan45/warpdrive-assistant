@@ -1,0 +1,43 @@
+# Phase 22 — Embedding Provider Architecture & Evaluation Report
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+Module: `C:\TinyLM\backend\embeddings.py`
+
+---
+
+## 1. Pluggable Embedding Abstraction
+
+- Standardized vector dimension: `EMBEDDING_DIM = 768` (compatible with standard pgvector `HNSW` index <= 2,000-dim ceiling and storage-efficient on Neon 1 GB free tier).
+- `EmbeddingProvider` Protocol:
+  - `provider_name: str`
+  - `model_name: str`
+  - `dimensions: int`
+  - `is_semantic: bool`
+  - `embed_texts(texts: list[str], task_type: Literal["document", "query"] = "document") -> EmbeddingResult`
+  - `embed_query(query: str) -> list[float]`
+- Factory `create_embedding_provider(...)` strictly honors explicit configuration (`deterministic` or `gemini`), raising `EmbeddingConfigError` cleanly if `GEMINI_API_KEY` is missing rather than silently falling back or faking semantic quality.
+
+---
+
+## 2. Implemented Providers
+
+### A. `DeterministicHashEmbeddingProvider` (Local Tests / CI Only)
+- `provider_name = "deterministic_hash"`, `model_name = "blake2b-ngram-hash-768"`, `is_semantic = False`.
+- Hashes lowercased word unigrams, word bigrams, and 3-char subword n-grams into signed `768`-dim buckets via `hashlib.blake2b`, followed by unit L2 normalization (`l2_normalize`).
+- **Explicit Limitation (`is_semantic = False`)**: Captures lexical & subword similarity offline cleanly and reproducibly with zero external dependencies, but does **not** capture true semantic synonymy (e.g., `"remuneration"` vs `"salary"`) and can yield modest cosine collisions on common function/domain words. Never advertised as semantic quality.
+
+### B. `GeminiEmbeddingProvider` (Cloud Semantic Embeddings)
+- `provider_name = "gemini"`, `model_name = "gemini-embedding-001"` (configurable via `GEMINI_EMBEDDING_MODEL`), `dimensions = 768`, `is_semantic = True`.
+- Uses `https://generativelanguage.googleapis.com/v1beta/models/{model_name}:batchEmbedContents`.
+- **Security**: Passes `GEMINI_API_KEY` exclusively in HTTP request header `x-goog-api-key` (never in URL query parameters), validates response dimension count (`== 768`), L2-normalizes vectors, and sanitizes `401`/`403`/`429`/timeout errors into `EmbeddingConfigError`/`EmbeddingError` without including key material.
+
+---
+
+## 3. Verification Results
+
+- Verified `DeterministicHashEmbeddingProvider`: L2 unit norm (`1.00000` within `1e-5`), deterministic repeatability, `is_semantic == False`.
+- Verified `GeminiEmbeddingProvider` with `httpx.MockTransport`:
+  - `create_embedding_provider("gemini", api_key=None)` raises `EmbeddingConfigError`.
+  - HTTP `200` batch embed sends `x-goog-api-key` header (not URL query string), sets `outputDimensionality = 768`, normalizes vectors, and sets `is_semantic == True`.
+  - HTTP `401` and `429` error paths sanitize exceptions so `GEMINI_API_KEY` never leaks into exception strings.
+- Live Gemini API latency & semantic quality benchmark remains pending `GEMINI_API_KEY` setup.

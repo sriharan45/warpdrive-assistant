@@ -1,0 +1,85 @@
+PHASE 27 — AUDIT C: PERFORMANCE AND SCALABILITY REPORT
+======================================================
+Project: WarpDrive Assistant (C:\TinyLM)
+Mode: Read-Only Performance & Scalability Audit
+Date: 2026-12-03
+
+Note: Measured metrics are explicitly marked `[MEASURED]`; capacity projections under
+Render Free / Neon Free constraints are explicitly labeled `[ESTIMATE]`.
+
+1. Concurrency & Compute Evaluation
+-----------------------------------
+- Concurrent Employee Logins (`backend/security.py`, `auth_routes.py`):
+  Argon2id hashes use `time_cost=2`, `19 MiB` RAM, `parallelism=1` in synchronous FastAPI route
+  functions (FastAPI runs sync `def` endpoints in AnyIO threadpool).
+  - `[ESTIMATE]` On Render Free (`0.1 vCPU`, `512 MB` RAM), each concurrent login uses `~19 MiB`
+    transiently and competes for 0.1 vCPU; bursts >5–10 simultaneous logins can queue significantly
+    or elevate CPU throttling. Single-worker RAM stays safe (`< 450 MB`) for typical <5 concurrent logins.
+- Concurrent Chat Requests:
+  `POST /api/chat/ask` is synchronous `def` (`chat_routes.py`), executing in FastAPI threadpool.
+  Each turn executes 1 Gemini embedding query (`~696 ms` `[MEASURED]` Phase 26C), 1 pgvector
+  SQL query, 1 Gemini generation (`758–1508 ms` `[MEASURED]` Phase 26D), and DB writes.
+  - Under Render Free `0.1 vCPU` I/O wait dominates, so `[ESTIMATE]` ~5–10 concurrent chats are
+    handled cleanly at thread level if Neon pool (`5 + 5 = 10` connections) and Gemini Free-Tier
+    RPM (typically ~15 RPM for many Flash/embedding tiers) are respected. Gemini RPM is the primary
+    bottleneck before PostgreSQL.
+- Gemini API Latency `[MEASURED]` (Phase 26D):
+  - Single chat smoke call: `758 ms`
+  - 32 benchmark questions (`gemini-3.5-flash-lite`): mean `1039.9 ms` (`min 763 ms`, `max 1508 ms`)
+  - Prompt injection probe: `884 ms`
+- Embedding Generation Latency `[MEASURED]`:
+  - Single query (`gemini-embedding-001`, 768 dims): `696 ms` (Phase 26C)
+  - 6 synthetic docs (12 chunks total ingest + DB commit): `1287 ms` (Phase 26D)
+
+2. Vector Retrieval & HNSW Scaling (`backend/retrieval.py`)
+-----------------------------------------------------------
+- Current small corpus (`12` chunks) `[MEASURED]`: PostgreSQL planner uses sequential scan
+  (`cost=23.68..23.69`); forcing `enable_seqscan = off` confirmed `Index Scan using
+  ix_document_chunks_embedding_hnsw` works as intended.
+- Growing corpus behavior `[ESTIMATE]`: As `document_chunks` scales into thousands/tens of thousands
+  of 768-dim vectors (`~3 KB` raw vector/row + HNSW graph overhead), HNSW transitions retrieval
+  to sub-10 ms–30 ms approximate nearest-neighbor lookups, while HNSW index memory footprint grows
+  (~50–150 MB per ~10k–25k vectors). Also note `VectorRetriever` appends `WHERE Document.status == 'indexed'`
+  after JOIN; highly selective filters (`file_type`) alongside post-filtered HNSW on pgvector 0.8.x
+  can under-return top-k if filtered classes are small.
+
+3. Connection Pool & `NeonDocumentStorage` Concurrency
+------------------------------------------------------
+- SQLAlchemy pool (`backend/database.py`): `pool_size=5`, `max_overflow=5` (`10` max connections/worker).
+- `NeonDocumentStorage` (`backend/storage.py`): `BoundedSemaphore(max_concurrent_transfers=2)` ensures
+  at most 2 simultaneous large `BYTEA` read/write transfers, reserving remaining pool connections
+  for auth/chat queries cleanly. `exists()` runs `SELECT 1` without fetching `content_bytes`
+  (`[MEASURED]` in Phase 26B: `162.87 ms` over 100 blobs, `+0.16 MB` RSS delta).
+
+4. Memory Footprint & 15 MB Document Upload Boundary
+----------------------------------------------------
+- Base process memory `[MEASURED]` (`phase_27_mem_probe.py`):
+  `python_only_mb = 16.04 MB` -> `after_fastapi_torch_imports_mb = 238.00 MB` ->
+  `after_lifespan_tinylm_loaded_rss_mb = 256.12 MB`.
+- Binary blob benchmark (`100 x 2 MB`, local SQLite proxy) `[MEASURED]` (Phase 26B):
+  - `100 x 2 MB` loop: `tracemalloc` peak `7.487 MB`, RSS delta `+8.473 MB` (`86.54 MB/s`).
+  - Single `15 MB` `put_bytes` / `get_bytes`: `tracemalloc` peak `~30.53 MB` (`~2x` transient payload).
+- Full FastAPI `/api/admin/documents/upload` at 15 MB `[CONCERN FOUND IN CODE]`:
+  `RequestSizeLimitMiddleware` (`app.py:124`) buffers the entire upload (`full_body = b"".join(chunks)`),
+  then `document_routes.py:178` reads `raw_bytes = await file.read()` simultaneously before passing
+  `raw_bytes` into `storage.put_bytes` and `fitz`/`python-docx` extraction. Peak transient spike
+  is estimated at `~45–75 MB` per 15 MB upload (`~310–335 MB` RSS on Render Free `512 MB` base, or
+  `>400 MB` under 2 concurrent 15 MB uploads — tight margin before 512 MB OOM!).
+- Document Chunking & Indexing:
+  - Small/medium docs (10–30 pages): completes cleanly in 1–5s.
+  - Huge dense TXT (e.g., 15 MB plain text with `chunk_size=500`) produces ~37,500 chunks and
+    375 Gemini `batchEmbedContents` calls — hitting HTTP timeout or Gemini RPM limits synchronously.
+    Chunking + embedding for multi-MB documents should eventually move to background jobs.
+
+5. Chat History, Analytics Queries & Frontend Scaling
+-----------------------------------------------------
+- Chat History (`backend/chat_routes.py`): Paginated `limit/offset` with `selectinload` (scalable).
+- Admin Conversations (`backend/admin_chat_routes.py:77-83`): **Minor N+1 query** fetching `COUNT(*)`
+  for `Message` per conversation row in the returned page (`up to 50–200 queries` per page).
+- Admin Analytics (`backend/admin_analytics_routes.py:229-286`): **HIGH SCALABILITY GAP** —
+  `get_admin_analytics` fetches **ALL `UsageEvent` and ALL `Document` rows** into Python memory
+  instead of using SQL `COUNT`/`SUM`/`AVG` `GROUP BY DATE(...)` aggregations! Over months of usage,
+  this will degrade analytics response latency and consume substantial Render RAM.
+- Frontend (`frontend/dist/` built in Phase 26B): Single JS bundle `954.97 kB` (`271.15 kB` gzipped),
+  rendered fast in headless Chrome with zero console errors; code-splitting (`React.lazy`) would
+  further shrink initial mobile download on Vercel.

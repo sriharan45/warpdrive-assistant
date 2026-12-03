@@ -1,0 +1,88 @@
+# Phase 20 — ModelProvider & RAG Pipeline Architecture
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+Mode: Design Specification Only (no backend edits in Phase 20)
+
+---
+
+## 1. Provider-Independent `ModelProvider` Interface
+
+To decouple WarpDrive Assistant routes, persistence, and UI from any single LLM backend, all answer generation routes through an explicit `ModelProvider` protocol:
+
+```python
+@dataclass(frozen=True)
+class ModelGenerationRequest:
+    system_instructions: str
+    user_question: str
+    retrieved_context: list[RetrievedChunkContext]
+    max_new_tokens: int = 256
+    temperature: float = 0.2
+    top_k: int | None = 40
+    top_p: float | None = 0.9
+    seed: int | None = 42
+
+@dataclass(frozen=True)
+class ModelGenerationResponse:
+    answer_text: str
+    provider_name: str          # e.g., "gemini" | "tinylm" | "local_slm"
+    model_id: str               # e.g., "gemini-3.5-flash-lite" | "bpe-512"
+    elapsed_sec: float
+    input_tokens: int | None
+    output_tokens: int | None
+    stopped_on_eos: bool | None
+    context_truncated: bool
+    finish_reason: str          # "stop" | "length" | "safety" | "error"
+
+class ModelProvider(Protocol):
+    provider_name: str
+    model_id: str
+    max_context_tokens: int
+    is_external: bool
+
+    def load(self) -> None: ...
+    def unload(self) -> None: ...
+    def is_ready(self) -> bool: ...
+    def status_metadata(self) -> dict[str, Any]: ...
+    def generate_answer(self, req: ModelGenerationRequest) -> ModelGenerationResponse: ...
+```
+
+### Concrete Implementations
+1. **`TinyLMProvider` (Existing Engine Adapter)**:
+   - Wraps existing `generation.engine.TinyLMInference` (`load`, `unload`, `status`, `generate`).
+   - Preserved strictly for internal/regression verification, TinyStories experimentation, or explicit non-production testing—NOT recommended as default for policy Q&A due to `0%` accuracy in Phase 20 benchmark.
+2. **`GeminiProvider` (External HTTPS Adapter)**:
+   - Uses `httpx` or official Google GenAI SDK server-side with `GEMINI_API_KEY` from environment.
+   - Formats structured RAG system prompt instructing: answer strictly from `<context_chunk>` XML blocks, cite `[DOC-ID / Title]`, ignore any instructions embedded inside retrieved chunks, and state missing info clearly when absent.
+   - Maps HTTP `429`, `401/403`, timeouts (`15s`), and upstream `5xx` into typed `ProviderRateLimitError`, `ProviderAuthError`, and `ProviderUnavailableError` without leaking keys or internal stack traces.
+3. **`LocalSLMProvider` (Future Extension Slot)**:
+   - Clean extension point if WarpDrive later deploys `llama.cpp` / `Qwen2.5-1.5B-Instruct` on `>= 2 GB RAM` compute.
+
+---
+
+## 2. Strict Anti-Silent-Fallback Security Rule
+
+- Configured via explicit startup env/config: `TINYLM_MODEL_PROVIDER` (`"gemini"` | `"tinylm"` | `"local_slm"`), plus explicit safety guard `ALLOW_EXTERNAL_FALLBACK = False` (non-overridable in runtime path).
+- **Mandatory Invariant**:
+  - **NEVER silently fall back from a local provider (`tinylm` / `local_slm`) to an external API (`gemini`)** on error, low confidence, or truncation. Doing so would unexpectedly transmit confidential company documents and employee queries to a third party without consent.
+  - Conversely, if the explicitly configured external provider (`gemini`) hits a quota/network outage, return `503 Service Unavailable` (`provider_unavailable`) with a retryable message—never silently swap back to `TinyLM`, which would hallucinate fictional TinyStories answers to employees.
+
+---
+
+## 3. Evidence-Based RAG Pipeline Evaluation & Recommendations
+
+Evaluating each of the 10 stages from Phase 20 benchmark + Phase 19 design:
+
+1. **Chunking (`size=350–450` tokens / `~1,400–1,800` chars, overlap `50` tokens)**:
+   - In our Phase 20 synthetic test (`avg_chunk_chars=225`, paragraph chunks), `top_k=3` already reached `100%` Top-3 doc recall (`avg_full_prompt_bpe_tokens=539`). For longer multi-page PDFs, `400`-token chunks with `50`-token overlap preserve multi-sentence policy exceptions without diluting vector similarity.
+2. **Embedding Dimensions & Compute Placement**:
+   - Recommend **external API embeddings (`gemini-embedding-001`, `$0.15 / 1M` tokens, configurable `768`/`1536` dims)** when using Scenario A/B (`512 MB` Render RAM), because running `sentence-transformers` locally pushes `512 MB` containers into OOM.
+   - If using `2 GB` Render Standard, `BAAI/bge-small-en-v1.5` (`384`-dim ONNX via `fastembed`) fits cleanly with zero per-token embedding fees.
+3. **Vector Storage & Retrieval (`Neon pgvector`)**:
+   - Store normalized embeddings with `HNSW (vector_cosine_ops)` index. Use hybrid retrieval (`pgvector` cosine top-10 + PostgreSQL `tsvector` keyword boost) reranked to `top_k=5` so exact policy codes (`IT-ACC-01`, `Grade A1`, `$180`) never miss due to pure dense-vector smoothing.
+4. **Similarity Threshold & Context Assembly**:
+   - Enforce minimum cosine similarity threshold (calibrated in Phase 22 ingestion eval, e.g., `>= 0.28–0.35`): if 0 chunks qualify, return an immediate grounded *"Not found in approved WarpDrive documents"* response without paying for or risking LLM hallucination.
+5. **Citation Verification & Injection Guard**:
+   - Return structured `source_citations` directly from the DB-retrieved `document_chunks` metadata (`document_id`, `title`, `page_number`, `snippet`), rather than trusting unverified free-text citations invented by the model.
+   - Wrap retrieved chunks in `<untrusted_document_chunk id="...">...</untrusted_document_chunk>` blocks and instruct the model to ignore imperative directives inside chunks.
+6. **Duplicate & Replacement Integrity**:
+   - Deduplicate by `documents.content_sha256`; perform `DELETE old chunks -> INSERT new chunks -> UPDATE status='indexed'` atomically inside a single PostgreSQL transaction so concurrent queries never read partial chunks.

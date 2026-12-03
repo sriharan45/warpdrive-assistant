@@ -1,0 +1,59 @@
+# Phase 24 — Existing System Audit & API Integration Matrix
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+Scope: Backend API audit, endpoint mismatch/gap closure before UI implementation, and complete Frontend-to-Backend integration matrix.
+
+---
+
+## 1. Repository & Environment Audit
+
+- **Backend Framework**: FastAPI + SQLAlchemy 2.x + Alembic migrations (`20261202_0001` through `20261202_0004`).
+- **Node/Frontend Runtime Verified**: Node `v26.13.0`, npm `11.20.0` (invoked via `npm.cmd` cleanly).
+- **Cookie & CORS Contract (`backend/auth_routes.py`, `backend/app.py`)**:
+  - Refresh tokens stored via HttpOnly cookie `warpdrive_refresh_token` (`path=/api/auth`, `httponly=True`, `samesite="lax"` in HTTP dev / `"none"` when `COOKIE_SECURE=true`).
+  - Access JWT held strictly in React memory (`Authorization: Bearer <token>`), refreshed silently via `POST /api/auth/refresh` (with `credentials: "include"`). Zero tokens written to `localStorage` or `sessionStorage`.
+  - CORS allows `http://localhost:5173`, `http://127.0.0.1:5173`, `http://localhost:3000`, `http://127.0.0.1:3000` with `allow_credentials=True` and methods `GET, POST, PATCH, DELETE, OPTIONS`.
+
+---
+
+## 2. Backend Gaps Found & Closed Before UI Integration
+
+Auditing Phases 21–23 against Phase 24 UI requirements revealed **3 missing backend groups** which were implemented and tested in Stage A rather than mocking data on the frontend:
+1. **Employee Email Check & One-Time Activation Code Flow (Sections 7 & 8)**:
+   - Phase 21 only shipped tokenized invitation URLs (`/api/auth/invitations/validate?token=...`, `/accept`).
+   - Added Alembic migration `20261202_0004` (`activation_code_hash`, `failed_attempts`, `locked_at` on `invitations`), `POST /api/auth/employee/check-email` (IP rate-limited step-1 check returning `activated` | `pending_activation` | `suspended` | `not_approved`), and `POST /api/auth/employee/activate` (5-attempt lockout, email-bound SHA-256 verification, single-use activation + session creation).
+   - Preserved legacy Phase 21 `/api/auth/invitations*` endpoints unchanged.
+2. **Admin Employee Lifecycle Endpoints (`backend/admin_employee_routes.py`)**:
+   - Added `GET /api/admin/employees`, `POST /api/admin/employees/approve` (generates `WD-XXXX-XXXX` code shown once, stores SHA-256 hash only), `POST /api/admin/employees/invitations/{id}/revoke`, `POST /api/admin/employees/{id}/suspend` (bumps `token_version` and revokes refresh tokens immediately), and `POST /api/admin/employees/{id}/reactivate`.
+3. **Admin Overview, Analytics & Safe Settings (`backend/admin_analytics_routes.py`)**:
+   - Added `GET /api/admin/overview` (employee/document/question/feedback counts + recent `audit_logs`), `GET /api/admin/analytics` (real Recharts daily question/latency series, feedback totals, employee/document distributions, provider metrics), and `GET /api/admin/settings` (non-secret provider/RAG config flags).
+
+---
+
+## 3. Complete Frontend <-> Backend API Integration Matrix
+
+| Frontend Feature | Endpoint | Method | Auth | Request Fields | Expected Response | Status |
+|---|---|---|---|---|---|---|
+| Health / Cold-Start Banner | `/health` | `GET` | Public | None | `{status, model_loaded, ready, detail}` | Existing |
+| Admin / Password Login | `/api/auth/login` | `POST` | Public | `{email, password}` | `{access_token, expires_in, user}` + Cookie | Existing |
+| Token Refresh | `/api/auth/refresh` | `POST` | Cookie | `{}` (or cookie) | `{access_token, expires_in}` | Existing |
+| Logout | `/api/auth/logout` | `POST` | Cookie | `{}` | `{logged_out: true}` | Existing |
+| Current Profile | `/api/auth/me` | `GET` | User JWT | None | `{id, email, full_name, role, is_active, ...}` | Existing |
+| Emp Step-1 Email Check | `/api/auth/employee/check-email` | `POST` | Public | `{email}` | `{email, status, expires_at?}` | Added Ph24 |
+| Emp Step-3 Activation | `/api/auth/employee/activate` | `POST` | Public | `{email, activation_code, full_name, password}` | `{access_token, expires_in, user}` + Cookie | Added Ph24 |
+| Ask RAG Assistant | `/api/chat/ask` | `POST` | User JWT | `{question, conversation_id?}` | `ChatAskResponse` (`answer, grounded, citations, ...`) | Existing Ph23 |
+| List My Conversations | `/api/chat/conversations` | `GET` | User JWT | Query `limit, offset` | `{items: ConversationSummary[], total}` | Existing Ph23 |
+| Get Conversation Detail | `/api/chat/conversations/{id}` | `GET` | User JWT | Path `id` | `ConversationDetailResponse` (`messages` + `citations` + `feedback`) | Existing Ph23 |
+| Rename Conversation | `/api/chat/conversations/{id}` | `PATCH` | User JWT | `{title}` | `ConversationSummary` | Existing Ph23 |
+| Soft-Delete Conversation | `/api/chat/conversations/{id}` | `DELETE` | User JWT | Path `id` | `{deleted, id, deleted_at, retained_for_admin_audit, detail}` | Existing Ph23 |
+| Submit Answer Feedback | `/api/chat/messages/{id}/feedback` | `POST` | User JWT | `{rating, reason?}` | `FeedbackOut` | Existing Ph23 |
+| Inspect Citations | `/api/chat/messages/{id}/citations` | `GET` | User JWT | Path `id` | `{message_id, citations}` | Existing Ph23 |
+| Admin Overview Metrics | `/api/admin/overview` | `GET` | Admin JWT | None | Counts + `recent_activity` | Added Ph24 |
+| Admin Analytics Charts | `/api/admin/analytics` | `GET` | Admin JWT | None | `questions_per_day`, breakdowns, `provider_usage` | Added Ph24 |
+| Admin Safe Settings | `/api/admin/settings` | `GET` | Admin JWT | None | Non-secret config & `gemini_configured`/`llm_ready` | Added Ph24 |
+| Upload Document | `/api/admin/documents/upload` | `POST` | Admin JWT | FormData `file, title?, replace_existing?` | `DocumentSummary` | Existing Ph22 |
+| List / Get / Reindex / Delete Doc | `/api/admin/documents*` | `GET/POST/DELETE` | Admin JWT | Query/Path filters | `DocumentListResponse` / `DocumentSummary` / `DocumentDeleteResponse` | Existing Ph22 |
+| Admin List Employees | `/api/admin/employees` | `GET` | Admin JWT | Query `status?, search?, limit, offset` | `{items: AdminEmployeeRecord[], total}` | Added Ph24 |
+| Approve + Gen Code | `/api/admin/employees/approve` | `POST` | Admin JWT | `{email}` | `{employee, activation_code, expires_at, notice}` | Added Ph24 |
+| Revoke / Suspend / Reactivate | `/api/admin/employees/*` | `POST` | Admin JWT | Path ID | `AdminEmployeeRecord` | Added Ph24 |
+| Admin Conversations / Feedback / Usage | `/api/admin/conversations*`, `/feedback`, `/usage` | `GET` | Admin JWT | Search, employee, date, status filters | Full transcripts + feedback + usage summary | Existing Ph23 |

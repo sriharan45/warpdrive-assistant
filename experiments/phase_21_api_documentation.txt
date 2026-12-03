@@ -1,0 +1,65 @@
+# Phase 21 — API Documentation (Authentication, Invitations & Health)
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+Scope: Contracts implemented in `backend/routes.py` and `backend/auth_routes.py` for future React SPA integration
+
+---
+
+## 1. Preserved Phase 18 Endpoints
+
+- **`GET /health`** (`Public`)
+  - Checks `TinyLMInference.is_loaded` AND `SELECT 1` against DB when `DATABASE_URL` is configured.
+  - `200 OK`: `{"status": "ok", "model_loaded": true, "ready": true, "detail": null}`
+  - `503 Service Unavailable`: `{"status": "degraded", "model_loaded": <bool>, "ready": false, "detail": "<safe reason>"}`
+- **`GET /api/model/status`** & **`POST /api/generate`**: Preserved intact from Phase 18.
+
+---
+
+## 2. Authentication & Session Endpoints (`/api/auth`)
+
+### `POST /api/auth/login` (Public)
+- **Request JSON**: `{"email": "user@company.com", "password": "string"}` (`extra="forbid"`)
+- **Success (`200 OK`)**: Sets `HttpOnly` cookie `warpdrive_refresh_token` (`Path=/api/auth`) and returns:
+  `{"access_token": "<jwt>", "refresh_token": "<opaque>", "token_type": "bearer", "expires_in": 900, "user": {id, email, full_name, role, is_active, created_at, last_login_at}}`
+- **Errors**: `401` (`"Invalid email or password."` for bad credentials or inactive user), `422` validation error, `429` login rate limit, `503` DB/auth unconfigured.
+
+### `POST /api/auth/refresh` (Cookie or Refresh Token)
+- **Request**: Reads `warpdrive_refresh_token` cookie or optional JSON `{"refresh_token": "<opaque>"}`.
+- **Success (`200 OK`)**: Rotates DB token (`revoked_at` + `replaced_by_token_id`), updates cookie, returns `{"access_token", "refresh_token", "token_type": "bearer", "expires_in"}`.
+- **Errors**: `401` (expired, revoked, or replayed token -> revokes all user active tokens).
+
+### `POST /api/auth/logout` (Cookie or Refresh Token)
+- **Success (`200 OK`)**: Marks presented refresh token revoked in DB, clears cookie, returns `{"logged_out": true}`.
+
+### `GET /api/auth/me` (Authenticated — `Bearer <access_token>`)
+- **Success (`200 OK`)**: Returns `UserSummary` (`{id, email, full_name, role, is_active, created_at, last_login_at}`).
+- **Errors**: `401` missing/expired/tampered JWT, inactive user, or stale `token_version`.
+
+---
+
+## 3. Invitation Onboarding Endpoints (`/api/auth/invitations`)
+
+### `POST /api/auth/invitations` (Admin Only — `Bearer` with `role="admin"`)
+- **Request JSON**: `{"email": "employee@company.com"}`
+- **Success (`201 Created`)**:
+  `{"invitation": {id, email, invited_by, expires_at, accepted_at, revoked_at, created_at}, "invitation_url": "<FRONTEND_BASE_URL>/invite?token=<raw> | null"}`
+- **Errors**: `401` unauthenticated, `403` non-admin employee, `409` active user or unexpired pending invitation already exists, `422` invalid email.
+
+### `POST /api/auth/invitations/{invitation_id}/revoke` (Admin Only)
+- **Success (`200 OK`)**: Marks pending invitation revoked (`revoked_at`) and returns `InvitationSummary`.
+- **Errors**: `401`, `403`, `404` not found, `409` already accepted or revoked.
+
+### `GET /api/auth/invitations/validate?token=<raw_token>` (Public Token Check)
+- **Success (`200 OK`)**: `{"valid": true, "email": "employee@company.com", "expires_at": "..."}`
+- **Errors**: `400` (`"Invitation is invalid or has expired."` for invalid, revoked, accepted, or expired tokens).
+
+### `POST /api/auth/invitations/accept` (Public Token Activation)
+- **Request JSON**: `{"token": "<raw>", "full_name": "Jane Doe", "password": "<>=10 chars letter+digit>"}`
+- **Success (`200 OK`)**: Creates active `employee` user (`role="employee"`), marks invitation `accepted_at`, returns `{"activated": true, "user": UserSummary}`.
+- **Errors**: `400` invalid/expired/revoked/used token, `409` email already exists, `422` password/name policy failure.
+
+---
+
+## 4. Initial Admin Bootstrap CLI (No Public HTTP Endpoint)
+- Command: `.venv\Scripts\python.exe -m backend.bootstrap_admin`
+- Reads `BOOTSTRAP_ADMIN_EMAIL`, `BOOTSTRAP_ADMIN_FULL_NAME`, `BOOTSTRAP_ADMIN_PASSWORD` or prompts interactively; fails permanently once `COUNT(users WHERE role='admin') > 0`.

@@ -1,0 +1,49 @@
+TinyLM Phase 9.1 - Validation Independence & Final Dataset Integrity Audit
+Generated: 2026-12-02T11:28:51
+Python Executable: C:\TinyLM\.venv\Scripts\python.exe
+
+1. Problem Addressed:
+   - Phase 9 initial validation split (1,500 stories) contained 419 stories overlapping with baseline data (371 in baseline train + 48 in baseline validation).
+
+2. Correction Executed:
+   - Preserved all 15,000 expanded training stories unchanged (SHA256=dfa9643a4fa4d8370b2a3f7b2c3ead2f1d792112ea7694ffe621cb4248fa30bc).
+   - Kept 1,081 non-overlapping stories from the initial expanded validation split.
+   - Replaced all 419 overlapping stories with 419 new qualifying stories streamed from roneneldan/TinyStories (indices > 17,593) under identical Phase 9 quality and near-duplicate filters.
+   - Updated data/expanded/raw/tinystories_expanded.jsonl (16,500 records) to match the final 16,500 unique stories 1-to-1.
+
+3. Pre-Change & Post-Change Integrity Hashes:
+   - expanded train.jsonl (pre & post unchanged): dfa9643a4fa4d8370b2a3f7b2c3ead2f1d792112ea7694ffe621cb4248fa30bc
+   - expanded validation.jsonl (pre Phase 9):       459bf4cdbe2be130ae7a2a4c59076448d34472602fcd27944635a564400e07ab
+   - expanded validation.jsonl (post Phase 9.1):    949e3a04449b942b37517ead91ac7d37105e152fca3980427bca84cbd81d87ce
+   - expanded raw tinystories_expanded.jsonl (pre): 23f6ad7c2a979e952d2a71f20ca8c849fb569c13389a0b086f02354de2689e35
+   - expanded raw tinystories_expanded.jsonl (post): dd78f9a0cba71a162cf19b2bc0d7a96a11ba1dcadf78ccfd227948d5e39d9d1c
+
+4. Verification Checklist (12/12 PASS):
+   [PASS] 1. Training stories: 15,000
+   [PASS] 2. Validation stories: 1,500
+   [PASS] 3. Zero exact/fingerprint duplicates within each split (15,000/15,000 train, 1,500/1,500 val)
+   [PASS] 4. Zero expanded train/validation overlap (0)
+   [PASS] 5. Zero expanded validation overlap with baseline training (0)
+   [PASS] 6. Zero expanded validation overlap with baseline validation (0)
+   [PASS] 7. Strict UTF-8 integrity (0 replacement chars, 0 mojibake)
+   [PASS] 8. All Phase 9 selection criteria satisfied on all 16,500 stories
+   [PASS] 9. Story-boundary-safe NextTokenDataset verified (train=11,511,620 windows, val=1,267,225 windows, short_skipped=0)
+   [PASS] 10. Manifest record counts, file sizes, and SHA256 hashes match disk
+   [PASS] 11. Reproducible deterministic pipeline with seed=42 verified
+   [PASS] 12. Full test suite: Ran 76 tests in 9.601s - OK
+
+5. Baseline Preservation (Unmodified):
+   - data/raw/tinystories_subset.jsonl: 8c5c6260c1aa5e09fa6899e0e5851b853afb780d7917a6b872d2c6a877200723
+   - data/processed/train.jsonl: 45489a68ccbf7d416f65d98bdb6de5012d76a35a416046ef4c98c524bc7c4a41
+   - data/processed/validation.jsonl: 4bf3a41270a0a82a7ba62e696c182f5cef2bad5c4f9f841459d9b4aa297851b9
+   - data/processed/dataset_manifest.json: 43412b1b7eec5d335bea88014b552469a9f831c7a2b2b86743ed7e53ec314eeb
+   - data/processed/dataset_statistics.json: f7b75a2b17a57329f9ce0f1c189516c13df40d3febf6c2be6f45e3348a0d59af
+   - checkpoints/best.pt: 074ab51bd0d237ea3cfdb59680c16ff603a96eaf172c1bb78d4e337bb9261c79
+   - checkpoints/latest.pt: 913e6ad9626dfedc45cd8b8bff5e6c9daa0f3a9751fb9ab772ab8ede457a028d
+   - tokenizer/char_vocab.json: 0cfa2458b413e89487feccb62862ad17780a75cbed06d319f13b4c99fc77ab5d
+
+6. Vocabulary & Training Status:
+   - 94-token vocabulary preserved unchanged (6 unseen rare punctuation chars, 11 occurrences mapped to <UNK>).
+   - Model training was NOT started. Ready for review before Phase 10.
+
+Overall Phase 9.1 Status: PASS

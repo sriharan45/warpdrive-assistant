@@ -1,0 +1,40 @@
+# WarpDrive Assistant — Phase 19: Phased Implementation Roadmap
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+Baseline: Phase 18 (`141 / 141` passing tests, CPU `TinyLMInference`, FastAPI scaffold)
+
+---
+
+## Phase Overview & Execution Sequence
+
+Each phase ends with explicit automated tests, preservation checks, and written verification before advancing.
+
+### Phase 20 — Model & RAG Feasibility Benchmark (Critical Decision Gate)
+- **Objective**: Empirically test whether existing `TinyLMInference` (`940,800` params, `context_length=128`) + RAG can satisfy enterprise policy Q&A accuracy vs. local quantized SLM vs. External LLM API, and finalize embedding model + chunking parameters.
+- **Deliverables**: Synthetic sample WarpDrive policy docs (`.pdf/.docx/.txt`), evaluation dataset (`25–40` Q&A + unanswerable + prompt-injection cases), `ModelProvider` abstraction design, benchmark runner, and formal go/no-go decision report (`phase_20_rag_evaluation_report.txt`).
+- **Exit Criteria**: Quantified comparison table and selected inference + embedding provider approved by user; memory footprint verified against 512 MB vs 2 GB hosting budgets.
+
+### Phase 21 — Neon PostgreSQL Schema, Alembic Migrations & Auth/RBAC Core
+- **Objective**: Implement PostgreSQL + `pgvector` schema (`users`, `invitations`, `refresh_tokens`, `password_reset_tokens`, `conversations`, `messages`, `documents`, `document_chunks`, `feedback`, `usage_events`, `audit_logs`), secure admin bootstrap (`bootstrap_admin`), invitation workflow, JWT + rotating HttpOnly refresh auth, RBAC dependencies, and login rate limiting.
+- **Dependencies**: `sqlalchemy[asyncio]` / `psycopg[binary]`, `alembic`, `pgvector`, `argon2-cffi`, `PyJWT` (or `python-jose`).
+- **Exit Criteria**: Alembic migrations pass on Neon/test PostgreSQL, all auth/RBAC/isolation unit & integration tests pass, `141` prior tests remain green.
+
+### Phase 22 — Object Storage (Cloudflare R2), Document Ingestion & Vector Retrieval
+- **Objective**: Integrate `boto3` S3 client for private Cloudflare R2 storage, implement PDF (`pypdf`/`pymupdf`), DOCX (`python-docx`), and TXT extraction + validation (magic bytes, size limits, zip-bomb caps), duplicate SHA-256 handling, text chunker, batch embedder, pgvector cosine retriever, and Admin document endpoints (upload, list, replace, re-index, delete).
+- **Exit Criteria**: End-to-end document lifecycle verified (`pending` -> `indexed`, error handling -> `failed`, cascade delete removes chunks/vectors & R2 object, access-scope enforcement tested).
+
+### Phase 23 — Persistent RAG Chat, Citations, Feedback & Admin Analytics API
+- **Objective**: Implement `/api/conversations`, `/api/conversations/{id}/messages` (retrieval + grounded `ModelProvider` call + `usage_events` logging + citation persistence), `/api/messages/{id}/feedback`, `/api/admin/questions`, `/api/admin/feedback`, `/api/admin/analytics/overview`, `/api/admin/employees`, and `/api/admin/audit-logs`.
+- **Exit Criteria**: Employee isolation tests pass, bounded capacity `429` & feedback review workflows tested, live Uvicorn API end-to-end verification complete.
+
+### Phase 24 — React + TypeScript Frontend & Design System (`frontend/`)
+- **Objective**: Scaffold Vite + React + TypeScript + Tailwind + shadcn/ui + Lucide + Recharts workspace implementing Public Landing Page, Admin/Employee Login, Invite Acceptance, responsive Light/Dark theme toggle, Employee Chat Portal (history, search, markdown + source citation drawer, copy, thumbs up/down + reason popover, clear confirmation), and all 9 Admin Portal views.
+- **Exit Criteria**: Responsive desktop/mobile UI audit, WCAG AA contrast check, Vitest/Playwright component & auth flow checks against FastAPI backend.
+
+### Phase 25 — End-to-End Security Hardening & Regression Audit
+- **Objective**: Execute full security test checklist (SQLi, CORS, cross-tenant IDOR, RBAC escalation, spoofed uploads, prompt injection inside docs, token replay, chunked body overflow, secret redaction in logs) and load/latency check.
+- **Exit Criteria**: Zero critical/high security findings; full backend + existing TinyLM regression suite green.
+
+### Phase 26 — Cloud Provisioning, Staging Verification & Production Rollout
+- **Objective**: Configure Neon main/staging branches, private Cloudflare R2 bucket, Render Web Service (with selected tier from Phase 20 RAM audit), and Cloudflare Pages (or Vercel Pro if commercial-licensed) with production CORS, secrets, automated R2 `pg_dump` backup workflow, and health monitoring.
+- **Exit Criteria**: Live HTTPS smoke tests across Landing, Invite, Employee Chat, Document Upload/Query, and Admin Analytics passing cleanly with zero dependency on local laptop.

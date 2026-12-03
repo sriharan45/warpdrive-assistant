@@ -1,0 +1,19 @@
+{
+  "batch_size": 8,
+  "max_steps": 3000,
+  "learning_rate": 0.0003,
+  "weight_decay": 0.01,
+  "eval_interval": 100,
+  "eval_batches": 10,
+  "log_interval": 10,
+  "gradient_clip": 1.0,
+  "seed": 42,
+  "device": "cpu",
+  "checkpoint_dir": "checkpoints/bpe_512",
+  "early_stopping_patience": 5,
+  "train_path": "data/expanded/processed/train.jsonl",
+  "val_path": "data/expanded/processed/validation.jsonl",
+  "model_config_path": "configs/bpe_512.json",
+  "vocab_path": "tokenizer/bpe_vocab.json",
+  "log_dir": "experiments"
+}

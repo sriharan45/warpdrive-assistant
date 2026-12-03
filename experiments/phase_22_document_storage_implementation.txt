@@ -1,0 +1,50 @@
+# Phase 22 — Document Storage Abstraction & Validation Report
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+Module: `C:\TinyLM\backend\storage.py`
+
+---
+
+## 1. Storage Provider Architecture
+
+- `DocumentStorageProvider` (`typing.Protocol`):
+  - `provider_name: str`
+  - `put_bytes(storage_key: str, data: bytes, content_type: str | None = None) -> str`
+  - `get_bytes(storage_key: str) -> bytes`
+  - `delete_object(storage_key: str) -> bool`
+  - `exists(storage_key: str) -> bool`
+- `LocalDocumentStorage`:
+  - Persists objects atomically (`.tmp` + `os.replace`) beneath configured `local_document_dir` (default `C:\TinyLM\data\document_store`).
+  - Resolves every key strictly with `Path.resolve()` containment check against resolved root, rejecting any traversal attempts (`..`, backslashes, leading slashes, null bytes).
+- `CloudflareR2Storage`:
+  - S3-compatible client using `boto3.client("s3", endpoint_url=..., aws_access_key_id=..., aws_secret_access_key=..., region_name="auto")`.
+  - Raises explicit `StorageConfigError` if any of `R2_ENDPOINT_URL`, `R2_BUCKET_NAME`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` are missing.
+  - Accepts injected `s3_client` for deterministic offline unit testing.
+  - Wraps upstream SDK exceptions into safe `StorageError` messages without leaking credentials.
+
+---
+
+## 2. Upload Validation & Hardening Rules
+
+- `ALLOWED_FILE_TYPES = {"pdf", "docx", "txt"}`
+- `MAX_UPLOAD_FILE_BYTES = 15 * 1024 * 1024` (15 MB strict upload limit; configurable via `MAX_UPLOAD_FILE_BYTES`).
+- `MAX_DOCX_UNCOMPRESSED_BYTES = 50 * 1024 * 1024` (anti-zip-bomb ceiling checked before DOCX XML parsing).
+- Content-signature verification in `validate_upload_file`:
+  - Rejects empty (`0`-byte) payloads with `InvalidUploadError`.
+  - Rejects oversized payloads (`> max_bytes`) with `UploadTooLargeError` (mapped to HTTP `413`).
+  - Strips path components (`sanitize_display_filename`) before inspecting extension; only `storage_key = build_safe_storage_key(document_id, checksum, file_type)` is used for disk/object writes (`documents/{uuid}_{sha256[:16]}.{ext}`). Raw filenames NEVER touch the filesystem.
+  - **PDF**: checks `%PDF-` header signature in leading header window.
+  - **DOCX**: verifies `PK\x03\x04` ZIP magic header, presence of `[Content_Types].xml` and `word/document.xml`, and decompressed entry size sum <= `50 MB`.
+  - **TXT**: rejects known binary signatures (`%PDF-`, `PK\x03\x04`, `\x7fELF`, `MZ`), rejects null bytes (`\x00`), and verifies valid text decoding (`utf-8-sig`, `utf-8`, or `cp1252`).
+
+---
+
+## 3. Verification Summary
+
+- Verified via `TestPhase22StorageAndValidation`:
+  - Valid PDF, DOCX, and TXT acceptance + SHA-256 checksum computation.
+  - Rejection of empty files, `.exe` extensions, spoofed PDF/DOCX/TXT payloads, null bytes, and `> 15 MB` uploads.
+  - Anti-zip-bomb test: compressed `< 15 MB` DOCX containing `51 MB` uncompressed XML rejected safely.
+  - Local path traversal vectors (`../escape.txt`, `documents/../../escape.txt`, `/abs/path.txt`, `a\b.txt`) blocked.
+  - Cloudflare R2 missing-credential `StorageConfigError` and mocked `s3_client` upload/download/exists/delete cycle verified.
+  - Live Cloudflare R2 bucket upload/delete remains pending cloud R2 credentials.

@@ -1,0 +1,31 @@
+# Phase 25 — Admin Dashboard Testing Report
+
+Project: `C:\TinyLM` -> **WarpDrive Assistant**
+
+---
+
+## Admin Console Verification Matrix
+
+- **Test ID**: `ADM-01`
+  - **Description**: Admin Overview (`GET /api/admin/overview`) & Analytics (`GET /api/admin/analytics`) compute genuine database metrics.
+  - **Expected Result**: Overview counts (`active_employees`, `total_documents`, `total_questions`, `helpful_feedback_count`) and Analytics charts match exact test transactions rather than hardcoded placeholders.
+  - **Actual Result**: Observed exact counts (`active_employees=2`, `total_documents=5`, `total_questions=34`, `helpful_feedback_count=1`, `deleted=1`) matching inserted records.
+  - **Status**: **PASS**
+  - **Evidence**: `test_phase25_full_integration.py::test_01`, `test_phase24_backend_apis.py::test_02`.
+  - **Related Defect**: None.
+
+- **Test ID**: `ADM-02`
+  - **Description**: Admin Employee approval, one-time code modal, revocation, suspend, reactivate, and search filters.
+  - **Expected Result**: Full employee lifecycle updates live directory statuses and revokes suspended tokens immediately.
+  - **Actual Result**: Verified in `test_phase24_backend_apis.py` and headless Chrome (`BRW-04`).
+  - **Status**: **PASS**
+  - **Evidence**: `test_phase24_backend_apis.py`, `BRW-04`.
+  - **Related Defect**: None.
+
+- **Test ID**: `ADM-03`
+  - **Description**: Admin Documents, Conversations audit (`include_deleted=True`), Feedback review, and Non-secret Settings.
+  - **Expected Result**: All 7 Admin pages connect to protected `/api/admin/*` endpoints (`require_admin`); `/api/admin/settings` redacts API keys & JWT secrets.
+  - **Actual Result**: Verified non-admin employees get `403` across all admin endpoints; `/api/admin/settings` excludes secrets cleanly.
+  - **Status**: **PASS**
+  - **Evidence**: `test_phase25_full_integration.py`, `test_phase24_backend_apis.py`, `BRW-03`, `BRW-04`.
+  - **Related Defect**: None.

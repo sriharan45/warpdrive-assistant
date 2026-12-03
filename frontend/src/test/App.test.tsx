@@ -1,0 +1,539 @@
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter } from "react-router-dom";
+import { AuthProvider } from "@/app/AuthContext";
+import { ThemeProvider } from "@/app/ThemeContext";
+import { AppRoutes } from "@/App";
+import { ApiError, getFriendlyErrorMessage, setAccessToken } from "@/services/apiClient";
+
+function renderAppAt(initialEntries: string[]) {
+  const qc = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  return render(
+    <QueryClientProvider client={qc}>
+      <ThemeProvider>
+        <AuthProvider>
+          <MemoryRouter initialEntries={initialEntries}>
+            <AppRoutes />
+          </MemoryRouter>
+        </AuthProvider>
+      </ThemeProvider>
+    </QueryClientProvider>,
+  );
+}
+
+describe("WarpDrive Assistant Frontend", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    document.documentElement.classList.remove("dark");
+    setAccessToken(null);
+    vi.restoreAllMocks();
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("renders landing page without self-registration and persists dark/light theme", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 401 }));
+    const user = userEvent.setup();
+    renderAppAt(["/"]);
+
+    expect(
+      screen.getByText(/Instant answers from approved company documents/i),
+    ).toBeInTheDocument();
+    expect(screen.getAllByRole("link", { name: /Admin Login/i }).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole("link", { name: /Employee Login/i }).length).toBeGreaterThan(0);
+    expect(screen.queryByRole("link", { name: /sign up|register/i })).not.toBeInTheDocument();
+
+    const toggle = screen.getByRole("button", { name: /switch to dark theme/i });
+    await user.click(toggle);
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
+    expect(window.localStorage.getItem("warpdrive_ui_theme")).toBe("dark");
+  });
+
+  it("protects admin routes when unauthenticated or when signed in as employee", async () => {
+    // 1. Unauthenticated -> redirects to Admin Login
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 401 }));
+    renderAppAt(["/admin/overview"]);
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: /Administrator Login/i })).toBeInTheDocument();
+    });
+
+    cleanup();
+
+    // 2. Employee role visiting /admin/overview -> renders Unauthorized Workspace
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/auth/refresh")) {
+        return new Response(
+          JSON.stringify({ access_token: "emp-jwt", refresh_token: "r", token_type: "bearer", expires_in: 900 }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/api/auth/me")) {
+        return new Response(
+          JSON.stringify({
+            id: "u-emp",
+            email: "emp@warp.test",
+            full_name: "Bob Employee",
+            role: "employee",
+            is_active: true,
+            created_at: "2026-12-02T00:00:00Z",
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    renderAppAt(["/admin/overview"]);
+    await waitFor(() => {
+      expect(screen.getByText(/Unauthorized Workspace/i)).toBeInTheDocument();
+    });
+  });
+
+  it("handles Admin login with password toggle and redirects to Admin Overview", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/auth/refresh")) return new Response(null, { status: 401 });
+      if (url.endsWith("/api/auth/login")) {
+        return new Response(
+          JSON.stringify({
+            access_token: "adm-jwt",
+            refresh_token: "adm-ref",
+            token_type: "bearer",
+            expires_in: 900,
+            user: {
+              id: "u-adm",
+              email: "admin@warp.test",
+              full_name: "Alice Admin",
+              role: "admin",
+              is_active: true,
+              created_at: "2026-12-02T00:00:00Z",
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/api/admin/overview")) {
+        return new Response(
+          JSON.stringify({
+            total_employees: 4,
+            active_employees: 3,
+            suspended_employees: 0,
+            pending_activation_employees: 1,
+            total_documents: 6,
+            indexed_documents: 6,
+            failed_documents: 0,
+            total_questions: 12,
+            helpful_feedback_count: 8,
+            unhelpful_feedback_count: 1,
+            recent_activity: [],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    renderAppAt(["/login/admin"]);
+    await waitFor(() => expect(screen.getByLabelText(/Email address/i)).toBeInTheDocument());
+
+    const pwdInput = screen.getByLabelText(/^Password$/i);
+    expect(pwdInput).toHaveAttribute("type", "password");
+    await user.click(screen.getByRole("button", { name: /Show password/i }));
+    expect(pwdInput).toHaveAttribute("type", "text");
+
+    await user.type(screen.getByLabelText(/Email address/i), "admin@warp.test");
+    await user.type(pwdInput, "StrongAdmin123");
+    await user.click(screen.getByRole("button", { name: /Sign In to Admin Console/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: /Workspace Overview/i })).toBeInTheDocument();
+    });
+    expect(screen.getByText("12")).toBeInTheDocument();
+  });
+
+  it("drives step-by-step Employee approval check, first-time activation, chat, citations, and feedback", async () => {
+    const user = userEvent.setup();
+    let activeMessages: Array<Record<string, unknown>> = [];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/auth/refresh")) return new Response(null, { status: 401 });
+      if (url.endsWith("/api/auth/employee/check-email")) {
+        const body = JSON.parse(String(init?.body)) as { email: string };
+        if (body.email === "denied@warp.test") {
+          return new Response(JSON.stringify({ email: body.email, status: "not_approved" }), { status: 200 });
+        }
+        return new Response(
+          JSON.stringify({ email: body.email, status: "pending_activation", expires_at: "2026-12-05T00:00:00Z" }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/api/auth/employee/activate")) {
+        return new Response(
+          JSON.stringify({
+            access_token: "emp-jwt-2",
+            refresh_token: "emp-ref-2",
+            token_type: "bearer",
+            expires_in: 900,
+            user: {
+              id: "emp-2",
+              email: "new.hire@warp.test",
+              full_name: "New Hire",
+              role: "employee",
+              is_active: true,
+              created_at: "2026-12-02T00:00:00Z",
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/api/chat/conversations?")) {
+        return new Response(
+          JSON.stringify({
+            items: activeMessages.length
+              ? [{ id: "conv-1", title: "PTO Question", message_count: 2, created_at: "2026-12-02T00:00:00Z", updated_at: "2026-12-02T00:00:00Z" }]
+              : [],
+            total: activeMessages.length ? 1 : 0,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/api/chat/ask")) {
+        activeMessages = [
+          {
+            id: "m-user-1",
+            role: "user",
+            content: "How many annual PTO days do employees get?",
+            citations: [],
+            created_at: "2026-12-02T00:00:00Z",
+          },
+          {
+            id: "m-asst-1",
+            role: "assistant",
+            content: "Full-time employees accrue 18 PTO days per calendar year.",
+            provider: "gemini",
+            model_name: "gemini-3.5-flash-lite",
+            latency_ms: 420,
+            citations: [
+              {
+                id: "cit-1",
+                document_id: "doc-1",
+                document_title: "Leave Policy 2025",
+                chunk_id: "chunk-123456",
+                original_filename: "leave_policy.pdf",
+                page_number: 2,
+                supporting_excerpt: "Employees accrue 18 PTO days annually.",
+                source_relevance_score: 0.91,
+              },
+            ],
+            feedback: null,
+            created_at: "2026-12-02T00:00:01Z",
+          },
+        ];
+        return new Response(
+          JSON.stringify({
+            conversation_id: "conv-1",
+            conversation_title: "PTO Question",
+            user_message_id: "m-user-1",
+            assistant_message_id: "m-asst-1",
+            answer: "Full-time employees accrue 18 PTO days per calendar year.",
+            grounded: true,
+            citations: activeMessages[1].citations,
+            provider: "gemini",
+            model_name: "gemini-3.5-flash-lite",
+            latency_ms: 420,
+            input_tokens: 150,
+            output_tokens: 14,
+            context_truncated: false,
+            created_at: "2026-12-02T00:00:01Z",
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/api/chat/conversations/conv-1")) {
+        return new Response(
+          JSON.stringify({
+            id: "conv-1",
+            title: "PTO Question",
+            created_at: "2026-12-02T00:00:00Z",
+            updated_at: "2026-12-02T00:00:01Z",
+            messages: activeMessages,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/api/chat/messages/m-asst-1/feedback")) {
+        activeMessages[1].feedback = {
+          id: "fb-1",
+          message_id: "m-asst-1",
+          employee_id: "emp-2",
+          rating: "helpful",
+          reason: "Accurate",
+          created_at: "2026-12-02T00:00:02Z",
+          updated_at: "2026-12-02T00:00:02Z",
+        };
+        return new Response(JSON.stringify(activeMessages[1].feedback), { status: 201 });
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    renderAppAt(["/login/employee"]);
+    await waitFor(() => expect(screen.getByLabelText(/Work email address/i)).toBeInTheDocument());
+
+    // Step 1: unapproved email blocked
+    await user.type(screen.getByLabelText(/Work email address/i), "denied@warp.test");
+    await user.click(screen.getByRole("button", { name: /Continue/i }));
+    await waitFor(() => expect(screen.getByText(/Access Not Approved/i)).toBeInTheDocument());
+
+    // Retry with approved pending email -> Step 3 activation
+    await user.click(screen.getByRole("button", { name: /Try a different email/i }));
+    await user.type(screen.getByLabelText(/Work email address/i), "new.hire@warp.test");
+    await user.click(screen.getByRole("button", { name: /Continue/i }));
+
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { name: /Activate Employee Account/i })).toBeInTheDocument(),
+    );
+    await user.type(screen.getByLabelText(/One-time activation code/i), "WD-7K9M-P4X2");
+    await user.type(screen.getByLabelText(/Full name/i), "New Hire");
+    await user.type(screen.getByLabelText(/New password/i), "StrongEmployee123");
+    await user.type(screen.getByLabelText(/Confirm password/i), "StrongEmployee123");
+    await user.click(screen.getByRole("button", { name: /Activate & Enter Dashboard/i }));
+
+    await waitFor(() =>
+      expect(screen.getByText(/Ask about approved company documents/i)).toBeInTheDocument(),
+    );
+
+    // Ask question -> grounded answer + citation button + source inspector modal + feedback
+    await user.type(screen.getByLabelText(/Ask a question/i), "How many annual PTO days?");
+    await user.click(screen.getByRole("button", { name: /Send/i }));
+
+    await waitFor(() =>
+      expect(screen.getByText(/Full-time employees accrue 18 PTO days per calendar year/i)).toBeInTheDocument(),
+    );
+    await user.click(screen.getByText("Leave Policy 2025"));
+    await waitFor(() =>
+      expect(screen.getByText(/Employees accrue 18 PTO days annually/i)).toBeInTheDocument(),
+    );
+    await user.click(screen.getByRole("button", { name: /Close dialog/i }));
+
+    // Submit helpful feedback
+    await user.click(screen.getByRole("button", { name: /Thumbs up/i }));
+    await user.type(screen.getByLabelText(/Feedback reason/i), "Accurate");
+    await user.click(screen.getByRole("button", { name: /Submit feedback/i }));
+    await waitFor(() => expect(screen.getByText(/Feedback: helpful/i)).toBeInTheDocument());
+  });
+
+  it("tests Admin Employee approval code reveal, Document validation, Analytics, Settings, and error translation", async () => {
+    const user = userEvent.setup({ applyAccept: false });
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/auth/refresh")) {
+        return new Response(
+          JSON.stringify({ access_token: "adm-jwt", refresh_token: "r", token_type: "bearer", expires_in: 900 }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/api/auth/me")) {
+        return new Response(
+          JSON.stringify({
+            id: "adm-1",
+            email: "admin@warp.test",
+            full_name: "Alice Admin",
+            role: "admin",
+            is_active: true,
+            created_at: "2026-12-02T00:00:00Z",
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/api/admin/employees/approve")) {
+        return new Response(
+          JSON.stringify({
+            employee: {
+              id: "inv:1",
+              user_id: null,
+              invitation_id: "inv-1",
+              email: "sam@warp.test",
+              full_name: null,
+              status: "pending_activation",
+              is_active: false,
+              has_activation_code: true,
+              expires_at: "2026-12-05T00:00:00Z",
+              created_at: "2026-12-02T00:00:00Z",
+              last_login_at: null,
+            },
+            activation_code: "WD-9X4L-Q2M8",
+            expires_at: "2026-12-05T00:00:00Z",
+            notice: "Copy now; stored hashed only.",
+          }),
+          { status: 201 },
+        );
+      }
+      if (url.includes("/api/admin/employees")) {
+        return new Response(JSON.stringify({ items: [], total: 0 }), { status: 200 });
+      }
+      if (url.includes("/api/admin/documents")) {
+        return new Response(JSON.stringify({ items: [], total: 0 }), { status: 200 });
+      }
+      if (url.includes("/api/admin/analytics")) {
+        return new Response(
+          JSON.stringify({
+            questions_per_day: [{ date: "2026-12-02", questions: 5, avg_latency_ms: 410 }],
+            feedback_summary: { helpful: 4, unhelpful: 1, total: 5 },
+            employee_summary: { active: 3, suspended: 0, pending_activation: 1 },
+            document_summary: { indexed: 2, failed: 0, processing: 0, uploaded: 0, deleted: 0, by_file_type: { pdf: 2 } },
+            provider_usage: [
+              {
+                provider: "gemini",
+                model_name: "gemini-3.5-flash-lite",
+                requests: 5,
+                success_count: 4,
+                no_evidence_count: 1,
+                error_count: 0,
+                avg_latency_ms: 410,
+                total_input_tokens: 900,
+                total_output_tokens: 120,
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/api/admin/settings")) {
+        return new Response(
+          JSON.stringify({
+            llm_provider: "gemini",
+            gemini_model: "gemini-3.5-flash-lite",
+            gemini_configured: true,
+            llm_ready: true,
+            embedding_provider: "deterministic",
+            embedding_model: "blake2b-ngram-hash-768",
+            embedding_dimension: 768,
+            document_storage_provider: "local",
+            r2_configured: false,
+            max_upload_file_bytes: 15728640,
+            chunk_size: 500,
+            chunk_overlap: 100,
+            rag_top_k: 5,
+            rag_min_similarity: 0.15,
+            rag_max_context_chars: 3000,
+            max_output_tokens: 512,
+            gemini_timeout_seconds: 20,
+            chat_max_question_chars: 2000,
+            chat_rate_limit_max_requests: 20,
+            chat_rate_limit_window_seconds: 60,
+            tinylm_loaded: true,
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    renderAppAt(["/admin/employees"]);
+    await waitFor(() => expect(screen.getByLabelText(/Employee work email/i)).toBeInTheDocument());
+
+    await user.type(screen.getByLabelText(/Employee work email/i), "sam@warp.test");
+    await user.click(screen.getByRole("button", { name: /Approve & Generate Activation Code/i }));
+    await waitFor(() => expect(screen.getByText("WD-9X4L-Q2M8")).toBeInTheDocument());
+    await user.click(screen.getByRole("button", { name: /Close dialog/i }));
+
+    // Navigate to Documents and test invalid extension error banner
+    await user.click(screen.getByRole("link", { name: /^Documents$/i }));
+    await waitFor(() => expect(screen.getByLabelText(/File \(PDF, DOCX, TXT/i)).toBeInTheDocument());
+    const badFile = new File(["binary"], "malware.exe", { type: "application/octet-stream" });
+    await user.upload(screen.getByLabelText(/File \(PDF, DOCX, TXT/i), badFile);
+    expect(screen.getByText(/Unsupported file extension/i)).toBeInTheDocument();
+
+    // Navigate to Analytics & Settings
+    await user.click(screen.getByRole("link", { name: /^Analytics$/i }));
+    await waitFor(() => expect(screen.getByText(/Provider Usage Breakdown/i)).toBeInTheDocument());
+    expect(screen.getByText("gemini-3.5-flash-lite")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("link", { name: /^Settings$/i }));
+    await waitFor(() => expect(screen.getByText(/Key Configured/i)).toBeInTheDocument());
+
+    // Error translation helper checks
+    expect(getFriendlyErrorMessage(new ApiError("timeout", 504))).toMatch(/timed out/i);
+    expect(getFriendlyErrorMessage(new ApiError("quota", 429, "rate_limited", 15))).toMatch(/15s/);
+    expect(getFriendlyErrorMessage(new ApiError("down", 0))).toMatch(/cold sleep/i);
+  });
+
+  it("supports responsive navigation drawers and employee conversation soft-delete modal", async () => {
+    const user = userEvent.setup();
+    let conversations = [
+      {
+        id: "c-hist-1",
+        title: "Hybrid Policy Q",
+        message_count: 2,
+        created_at: "2026-12-02T00:00:00Z",
+        updated_at: "2026-12-02T00:00:00Z",
+      },
+    ];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/auth/refresh")) {
+        return new Response(
+          JSON.stringify({ access_token: "emp-jwt", refresh_token: "r", token_type: "bearer", expires_in: 900 }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/api/auth/me")) {
+        return new Response(
+          JSON.stringify({
+            id: "u-emp",
+            email: "emp@warp.test",
+            full_name: "Bob Employee",
+            role: "employee",
+            is_active: true,
+            created_at: "2026-12-02T00:00:00Z",
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/api/chat/conversations?")) {
+        return new Response(
+          JSON.stringify({ items: conversations, total: conversations.length }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/api/chat/conversations/c-hist-1") && init?.method === "DELETE") {
+        conversations = [];
+        return new Response(
+          JSON.stringify({
+            deleted: true,
+            id: "c-hist-1",
+            deleted_at: "2026-12-02T01:00:00Z",
+            retained_for_admin_audit: true,
+            detail: "Removed from view.",
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    renderAppAt(["/employee/chat"]);
+    await waitFor(() => expect(screen.getByText("Hybrid Policy Q")).toBeInTheDocument());
+
+    // Mobile drawer opens & closes cleanly
+    await user.click(screen.getByRole("button", { name: /Open conversations menu/i }));
+    expect(screen.getByRole("button", { name: /Close sidebar/i })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Close sidebar/i }));
+
+    // Soft-delete modal opens with administrative retention disclosure and removes from history
+    await user.click(screen.getByRole("button", { name: /Delete Hybrid Policy Q/i }));
+    expect(screen.getByText(/Administrative Audit Notice/i)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Remove from view/i }));
+    await waitFor(() => expect(screen.queryByText("Hybrid Policy Q")).not.toBeInTheDocument());
+  });
+});

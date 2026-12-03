@@ -1,0 +1,74 @@
+TinyLM Phase 8 - Generated Samples
+Generated: 2026-12-02T11:08:15
+Checkpoint: checkpoints/best.pt (step=1000, best_val_loss=2.075402)
+
+========================================================================
+Default Sampling (temp=0.8, top_k=40, top_p=0.9, seed=42)
+========================================================================
+
+--- Sample 1 | Prompt: 'Once upon a time' ---
+Stats: tokens=200, stopped_on_eos=False, time=1.2169s, speed=164.36 tok/s
+Output:
+Once upon a time haled che was a bed. The sthe she to shay ar the wad say and. She perad aly, fend thit an lo cand. She he cin ar athe ir il ang learint he he shit he gil ackiled.
+
+
+The mithe f thand sitt hire he co
+
+--- Sample 2 | Prompt: 'A little girl' ---
+Stats: tokens=200, stopped_on_eos=False, time=1.5903s, speed=125.76 tok/s
+Output:
+A little girle heto pich. The het wathe wang ay to ase file imen ingesoun.
+
+
+An cate wa she the thit was sad tha the bug. She to bile to it se llaill se be a sthe thil se wand ppery a pit the apy and at weerart li
+
+--- Sample 3 | Prompt: 'One day, a small rabbit' ---
+Stats: tokens=200, stopped_on_eos=False, time=1.3975s, speed=143.11 tok/s
+Output:
+One day, a small rabbit was lir. He cas belid sto his she sol gofouled filed oth therof o foreeren mope p thithe cin it lare pet f frerea bor. Once the ighe whe hey tory. The past the as thas it wa the tor the tie arel.
+
+T
+
+--- Sample 4 | Prompt: 'There was a little boy' ---
+Stats: tokens=200, stopped_on_eos=False, time=1.6022s, speed=124.83 tok/s
+Output:
+There was a little boy was cald hing say fis sto he sorst ored. Ont ay che orig the fra aplllyed fare hed tapp bise in coul pethe in so the be to ithild blat.
+
+
+Be stha the find ther be to beren and feind be ar. Hey he co
+
+--- Sample 5 | Prompt: 'In a beautiful forest' ---
+Stats: tokens=200, stopped_on_eos=False, time=1.4078s, speed=142.07 tok/s
+Output:
+In a beautiful forest buner peind the poous at the sa plite a puppe flet inte pleaied. Th sate an and leanged the po thare felain f so the come.
+
+The ce hen wasit t as the fund tare the so ley sthe plin and to wiles f pl
+
+========================================================================
+Greedy Decoding (argmax)
+========================================================================
+
+--- Sample 1 | Prompt: 'Once upon a time' ---
+Stats: tokens=200, stopped_on_eos=False, time=1.1786s, speed=169.69 tok/s
+Output:
+Once upon a time the the the the the the the the to the the the the the to the the the to the the the the the the the the the the st the the the the the the st the the the the the the sthe the the the the the the the
+
+--- Sample 2 | Prompt: 'A little girl' ---
+Stats: tokens=200, stopped_on_eos=False, time=1.3855s, speed=144.35 tok/s
+Output:
+A little girled the the the the the the to the to the the the to the the the the to the the to the the the the the the the the the the st the the the the the the st the the the the the the sthe the the the the the
+
+--- Sample 3 | Prompt: 'One day, a small rabbit' ---
+Stats: tokens=200, stopped_on_eos=False, time=1.5669s, speed=127.64 tok/s
+Output:
+One day, a small rabbit the the the sand sand the sand the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the
+
+--- Sample 4 | Prompt: 'There was a little boy' ---
+Stats: tokens=200, stopped_on_eos=False, time=1.7929s, speed=111.55 tok/s
+Output:
+There was a little boy the the the sand the the to the the the the to the the the the to the the the the the the the the the the st the the the the the st the the the the the the sthe the the the the the the the the the th
+
+--- Sample 5 | Prompt: 'In a beautiful forest' ---
+Stats: tokens=200, stopped_on_eos=False, time=1.3632s, speed=146.71 tok/s
+Output:
+In a beautiful forest the the the the the the the the the the to the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the
