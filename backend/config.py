@@ -471,8 +471,12 @@ def load_backend_settings(config_path: str | Path | None = None) -> BackendSetti
         port=(
             _parse_int_env("TINYLM_PORT", os.environ["TINYLM_PORT"])
             if "TINYLM_PORT" in os.environ
-            else raw.get("port", 8000)
-        ),
+            else (
+                _parse_int_env("PORT", os.environ["PORT"])
+                if "PORT" in os.environ
+                else raw.get("port", 8000)
+            )
+    ),
         checkpoint_path=os.environ.get("TINYLM_CHECKPOINT_PATH", raw.get("checkpoint_path", "checkpoints/bpe_512/best.pt")),
         vocab_path=os.environ.get("TINYLM_VOCAB_PATH", raw.get("vocab_path", "tokenizer/bpe_vocab.json")),
         merges_path=merges_val,

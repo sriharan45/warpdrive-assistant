@@ -78,14 +78,37 @@ async def health_check(request: Request) -> JSONResponse:
     return JSONResponse(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, content=payload.model_dump())
 
 
+
 @router.get("/api/model/status", response_model=ModelStatusResponse)
 async def model_status(request: Request) -> ModelStatusResponse:
-    """Return sanitized metadata for the loaded TinyLM model (no filesystem paths)."""
-    engine = _get_engine_or_503(request)
+    """Return sanitized metadata for the TinyLM runtime."""
     settings: BackendSettings = request.app.state.settings
+    defaults = settings.default_generation
+
+    if getattr(request.app.state, "tinylm_disabled", False):
+        return ModelStatusResponse(
+            loaded=False,
+            model_name="TinyLM (disabled)",
+            tokenizer_type="disabled",
+            vocab_size=0,
+            context_length=0,
+            parameter_count=0,
+            checkpoint_step=None,
+            device=settings.device,
+            max_allowed_tokens=settings.max_allowed_tokens,
+            default_generation=DefaultGenerationSchema(
+                max_new_tokens=defaults.max_new_tokens,
+                temperature=defaults.temperature,
+                top_k=defaults.top_k,
+                top_p=defaults.top_p,
+                greedy=defaults.greedy,
+                seed=defaults.seed,
+            ),
+        )
+
+    engine = _get_engine_or_503(request)
     raw_status = engine.status()
 
-    defaults = settings.default_generation
     return ModelStatusResponse(
         loaded=True,
         model_name="TinyLM-BPE-512" if raw_status.get("tokenizer_type") == "bpe" else "TinyLM",
@@ -105,7 +128,6 @@ async def model_status(request: Request) -> ModelStatusResponse:
             seed=defaults.seed,
         ),
     )
-
 
 @router.post("/api/generate", response_model=GenerateResponse)
 async def generate_text(request: Request, body: GenerateRequest) -> GenerateResponse:
