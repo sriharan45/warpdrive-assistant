@@ -212,6 +212,108 @@ def extract_txt_pages(data: bytes) -> list[ExtractedPage]:
     ]
 
 
+def decode_raw_txt_preserving_formatting(data: bytes) -> str:
+    """Decode original plain-text bytes while preserving original spacing, tabs, and line breaks."""
+    if b"\x00" in data:
+        raise ExtractionError("TXT file contains invalid null bytes.")
+    for encoding in ("utf-8", "utf-8-sig", "cp1252"):
+        try:
+            decoded = data.decode(encoding)
+            return decoded.replace("\r\n", "\n").replace("\r", "\n")
+        except UnicodeDecodeError:
+            continue
+    raise ExtractionError("Unable to decode original TXT document bytes.")
+
+
+def extract_pdf_page_count(data: bytes) -> int | None:
+    """Inspect original PDF page count safely without mutating document bytes."""
+    try:
+        import fitz
+
+        doc = fitz.open(stream=data, filetype="pdf")
+        try:
+            if getattr(doc, "needs_pass", False) or getattr(doc, "is_encrypted", False):
+                return None
+            return len(doc)
+        finally:
+            doc.close()
+    except Exception:
+        pass
+    try:
+        from pypdf import PdfReader
+
+        reader = PdfReader(io.BytesIO(data))
+        if reader.is_encrypted:
+            return None
+        return len(reader.pages)
+    except Exception:
+        return None
+
+
+def extract_docx_preview_blocks(data: bytes) -> list[dict[str, Any]]:
+    """Parse original DOCX XML body into formatted headings, runs, lists, and tables in reading order."""
+    try:
+        import docx
+        from docx.oxml.ns import qn
+        from docx.table import Table
+        from docx.text.paragraph import Paragraph
+
+        document = docx.Document(io.BytesIO(data))
+    except Exception as exc:
+        raise ExtractionError(f"Corrupted or unreadable DOCX document ({type(exc).__name__}).") from exc
+
+    blocks: list[dict[str, Any]] = []
+    for child in document.element.body:
+        tag = child.tag
+        if tag == qn("w:p"):
+            para = Paragraph(child, document)
+            runs = [
+                {
+                    "text": run.text.replace("\x00", ""),
+                    "bold": bool(run.bold),
+                    "italic": bool(run.italic),
+                    "underline": bool(run.underline),
+                }
+                for run in para.runs
+                if run.text
+            ]
+            if not any(r["text"].strip() for r in runs):
+                raw_fallback = (para.text or "").replace("\x00", "")
+                if not raw_fallback.strip():
+                    continue
+                runs = [{"text": raw_fallback, "bold": False, "italic": False, "underline": False}]
+
+            style_name = (getattr(getattr(para, "style", None), "name", "") or "").strip()
+            lower_style = style_name.lower()
+            if lower_style.startswith("heading"):
+                level = 2
+                for token in style_name.split():
+                    if token.isdigit():
+                        level = max(1, min(4, int(token)))
+                        break
+                blocks.append({"kind": "heading", "level": level, "runs": runs})
+                continue
+
+            has_num_pr = child.find(".//" + qn("w:numPr")) is not None
+            if "list" in lower_style or has_num_pr:
+                ordered = "number" in lower_style or "decimal" in lower_style
+                blocks.append({"kind": "list_item", "ordered": ordered, "runs": runs})
+                continue
+
+            blocks.append({"kind": "paragraph", "runs": runs})
+        elif tag == qn("w:tbl"):
+            table = Table(child, document)
+            rows: list[list[str]] = []
+            for row in table.rows:
+                cells = [cell.text.replace("\x00", "").strip() for cell in row.cells]
+                if any(cells):
+                    rows.append(cells)
+            if rows:
+                blocks.append({"kind": "table", "rows": rows})
+
+    return blocks
+
+
 def extract_document_pages(data: bytes, file_type: str) -> list[ExtractedPage]:
     """Dispatch document extraction by validated file type."""
     if file_type == "pdf":

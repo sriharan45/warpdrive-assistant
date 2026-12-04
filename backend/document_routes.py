@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import hmac
 from pathlib import Path
+from urllib.parse import quote
 import uuid
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile, status
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
@@ -14,12 +16,24 @@ from backend.config import BackendSettings
 from backend.database import get_db_session
 from backend.document_schemas import (
     DocumentDeleteResponse,
+    DocumentExtractedChunkOut,
+    DocumentExtractedTextResponse,
     DocumentListResponse,
+    DocumentOriginalPreviewResponse,
     DocumentStatusResponse,
     DocumentSummary,
+    DocxInlineRun,
+    DocxPreviewBlock,
 )
 from backend.embeddings import EmbeddingError, EmbeddingProvider
-from backend.ingestion import ExtractionError, chunk_extracted_pages, extract_document_pages
+from backend.ingestion import (
+    ExtractionError,
+    chunk_extracted_pages,
+    decode_raw_txt_preserving_formatting,
+    extract_document_pages,
+    extract_docx_preview_blocks,
+    extract_pdf_page_count,
+)
 from backend.models import AuditLog, Document, DocumentChunk, User, utcnow
 from backend.security import sanitize_audit_metadata
 from backend.storage import (
@@ -28,6 +42,7 @@ from backend.storage import (
     StorageError,
     UploadTooLargeError,
     build_safe_storage_key,
+    compute_sha256_hex,
     content_type_for_extension,
     validate_upload_file,
 )
@@ -392,6 +407,220 @@ def get_document_status(
         indexed_at=doc.indexed_at,
         updated_at=doc.updated_at,
         error_message=doc.error_message,
+    )
+
+
+def _safe_content_disposition(disposition: str, original_filename: str, fallback_ext: str) -> str:
+    """Build an injection-safe RFC 5987 Content-Disposition header with original filename."""
+    base = Path(original_filename or f"document.{fallback_ext}").name
+    cleaned = "".join("_" if (ord(ch) < 32 or ch in {'"', ";", "\\"}) else ch for ch in base).strip()
+    if not cleaned:
+        cleaned = f"document.{fallback_ext}"
+    ascii_fallback = cleaned.encode("ascii", errors="ignore").decode("ascii").strip() or f"document.{fallback_ext}"
+    utf8_encoded = quote(cleaned, safe="")
+    return f'{disposition}; filename="{ascii_fallback}"; filename*=UTF-8\'\'{utf8_encoded}'
+
+
+def _load_verified_original_bytes(
+    request: Request,
+    session: Session,
+    document_id: uuid.UUID,
+) -> tuple[Document, bytes, str]:
+    """Load and verify original stored binary bytes cleanly; never falls back to chunk text."""
+    settings: BackendSettings = request.app.state.settings
+    storage = _get_storage_or_503(request)
+
+    doc = session.scalar(select(Document).where(Document.id == document_id))
+    if doc is None or doc.status == "deleted":
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
+
+    if doc.file_type not in {"pdf", "docx", "txt"}:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Unsupported document format.")
+    if doc.file_size <= 0 or doc.file_size > settings.max_upload_file_bytes:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Stored document size exceeds bounds.")
+
+    try:
+        raw_bytes = storage.get_bytes(doc.storage_key)
+    except FileNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Original uploaded document file is unavailable in storage for this record.",
+        ) from exc
+    except StorageError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Stored original document binary could not be retrieved or verified.",
+        ) from exc
+
+    if not raw_bytes or len(raw_bytes) > settings.max_upload_file_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Stored original document binary failed size validation.",
+        )
+
+    actual_checksum = compute_sha256_hex(raw_bytes)
+    if not hmac.compare_digest(actual_checksum.encode("ascii"), doc.checksum.encode("ascii")):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Stored original document binary failed checksum verification.",
+        )
+
+    try:
+        validated_type, _, _ = validate_upload_file(
+            filename=doc.original_filename,
+            data=raw_bytes,
+            max_bytes=settings.max_upload_file_bytes,
+        )
+    except (InvalidUploadError, UploadTooLargeError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Stored original document binary failed file validation.",
+        ) from exc
+
+    if validated_type != doc.file_type:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Stored original document file type mismatch.",
+        )
+
+    return doc, raw_bytes, content_type_for_extension(doc.file_type)
+
+
+@document_router.get("/{document_id}/download")
+def download_original_document(
+    request: Request,
+    document_id: uuid.UUID,
+    _admin_user: User = Depends(require_admin),
+    session: Session = Depends(get_db_session),
+) -> Response:
+    """Admin-only download of the exact original uploaded file with safe headers."""
+    doc, raw_bytes, content_type = _load_verified_original_bytes(request, session, document_id)
+    return Response(
+        content=raw_bytes,
+        media_type=content_type,
+        headers={
+            "Content-Disposition": _safe_content_disposition("attachment", doc.original_filename, doc.file_type),
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+            "Content-Security-Policy": "default-src 'none'; sandbox",
+        },
+    )
+
+
+@document_router.get("/{document_id}/original")
+def stream_original_document_inline(
+    request: Request,
+    document_id: uuid.UUID,
+    _admin_user: User = Depends(require_admin),
+    session: Session = Depends(get_db_session),
+) -> Response:
+    """Admin-only inline delivery of original stored document bytes for embedded PDF/raw preview."""
+    doc, raw_bytes, content_type = _load_verified_original_bytes(request, session, document_id)
+    return Response(
+        content=raw_bytes,
+        media_type=content_type,
+        headers={
+            "Content-Disposition": _safe_content_disposition("inline", doc.original_filename, doc.file_type),
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+            "X-Frame-Options": "SAMEORIGIN",
+        },
+    )
+
+
+@document_router.get("/{document_id}/preview", response_model=DocumentOriginalPreviewResponse)
+def preview_original_document(
+    request: Request,
+    document_id: uuid.UUID,
+    _admin_user: User = Depends(require_admin),
+    session: Session = Depends(get_db_session),
+) -> DocumentOriginalPreviewResponse:
+    """Admin-only structured preview rendered directly from original stored document bytes."""
+    doc, raw_bytes, content_type = _load_verified_original_bytes(request, session, document_id)
+
+    page_count: int | None = None
+    raw_text: str | None = None
+    docx_blocks: list[DocxPreviewBlock] | None = None
+
+    try:
+        if doc.file_type == "pdf":
+            page_count = extract_pdf_page_count(raw_bytes)
+        elif doc.file_type == "txt":
+            raw_text = decode_raw_txt_preserving_formatting(raw_bytes)
+        elif doc.file_type == "docx":
+            parsed = extract_docx_preview_blocks(raw_bytes)
+            docx_blocks = [
+                DocxPreviewBlock(
+                    kind=b["kind"],
+                    level=b.get("level"),
+                    ordered=b.get("ordered"),
+                    runs=[DocxInlineRun(**r) for r in b.get("runs", [])],
+                    rows=b.get("rows", []),
+                )
+                for b in parsed
+            ]
+    except ExtractionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"Original document could not be rendered for preview: {exc}",
+        ) from exc
+
+    return DocumentOriginalPreviewResponse(
+        id=doc.id,
+        title=doc.title,
+        original_filename=doc.original_filename,
+        file_type=doc.file_type,  # type: ignore[arg-type]
+        file_size=doc.file_size,
+        content_type=content_type,
+        page_count=page_count,
+        raw_text=raw_text,
+        docx_blocks=docx_blocks,
+    )
+
+
+@document_router.get("/{document_id}/extracted-text", response_model=DocumentExtractedTextResponse)
+def get_document_extracted_text(
+    document_id: uuid.UUID,
+    _admin_user: User = Depends(require_admin),
+    session: Session = Depends(get_db_session),
+) -> DocumentExtractedTextResponse:
+    """Admin-only view of indexed extracted text chunks (separate from original files)."""
+    doc = session.scalar(select(Document).where(Document.id == document_id))
+    if doc is None or doc.status == "deleted":
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
+
+    chunks = session.scalars(
+        select(DocumentChunk)
+        .where(DocumentChunk.document_id == doc.id)
+        .order_by(DocumentChunk.chunk_index.asc())
+    ).all()
+
+    return DocumentExtractedTextResponse(
+        id=doc.id,
+        title=doc.title,
+        original_filename=doc.original_filename,
+        file_type=doc.file_type,  # type: ignore[arg-type]
+        status=doc.status,  # type: ignore[arg-type]
+        total_chunks=len(chunks),
+        chunks=[
+            DocumentExtractedChunkOut(
+                id=c.id,
+                chunk_index=c.chunk_index,
+                page_number=(
+                    int(c.metadata_json["page_number"])
+                    if isinstance((c.metadata_json or {}).get("page_number"), int)
+                    else None
+                ),
+                section_heading=(
+                    str(c.metadata_json["section_heading"])
+                    if (c.metadata_json or {}).get("section_heading")
+                    else None
+                ),
+                token_count=c.token_count,
+                content=c.content,
+            )
+            for c in chunks
+        ],
     )
 
 

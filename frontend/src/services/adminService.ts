@@ -1,4 +1,4 @@
-import { apiRequest, uploadDocumentWithProgress } from "@/services/apiClient";
+import { apiRequest, apiRequestBlob, uploadDocumentWithProgress } from "@/services/apiClient";
 import type {
   AdminAnalyticsResponse,
   AdminConversationDetailResponse,
@@ -11,7 +11,9 @@ import type {
   AdminSafeSettingsResponse,
   AdminUsageResponse,
   DocumentDeleteResponse,
+  DocumentExtractedTextResponse,
   DocumentListResponse,
+  DocumentOriginalPreviewResponse,
   DocumentSummary,
 } from "@/types/api";
 
@@ -43,6 +45,29 @@ export const adminService = {
 
   uploadDocument: uploadDocumentWithProgress,
 
+  previewOriginalDocument(documentId: string, signal?: AbortSignal): Promise<DocumentOriginalPreviewResponse> {
+    return apiRequest<DocumentOriginalPreviewResponse>(
+      `/api/admin/documents/${documentId}/preview`,
+      { signal },
+    );
+  },
+
+  fetchOriginalDocumentBlob(
+    documentId: string,
+    mode: "inline" | "download" = "inline",
+    signal?: AbortSignal,
+  ): Promise<{ blob: Blob; contentType: string }> {
+    const endpoint = mode === "download" ? "download" : "original";
+    return apiRequestBlob(`/api/admin/documents/${documentId}/${endpoint}`, { signal });
+  },
+
+  getDocumentExtractedText(documentId: string, signal?: AbortSignal): Promise<DocumentExtractedTextResponse> {
+    return apiRequest<DocumentExtractedTextResponse>(
+      `/api/admin/documents/${documentId}/extracted-text`,
+      { signal },
+    );
+  },
+
   reindexDocument(documentId: string): Promise<DocumentSummary> {
     return apiRequest<DocumentSummary>(`/api/admin/documents/${documentId}/reindex`, {
       method: "POST",
@@ -67,11 +92,25 @@ export const adminService = {
     return apiRequest<AdminEmployeeListResponse>(`/api/admin/employees?${qs.toString()}`, { signal });
   },
 
+  generateInvitation(email: string): Promise<AdminEmployeeApproveResponse> {
+    return apiRequest<AdminEmployeeApproveResponse>("/api/admin/employees/invitations", {
+      method: "POST",
+      body: { email },
+    });
+  },
+
   approveEmployee(email: string): Promise<AdminEmployeeApproveResponse> {
     return apiRequest<AdminEmployeeApproveResponse>("/api/admin/employees/approve", {
       method: "POST",
       body: { email },
     });
+  },
+
+  regenerateEmployeeInvitation(invitationId: string): Promise<AdminEmployeeApproveResponse> {
+    return apiRequest<AdminEmployeeApproveResponse>(
+      `/api/admin/employees/invitations/${invitationId}/regenerate`,
+      { method: "POST" },
+    );
   },
 
   revokeEmployeeActivation(invitationId: string): Promise<AdminEmployeeRecord> {

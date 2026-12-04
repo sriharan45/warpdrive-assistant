@@ -137,21 +137,16 @@ def list_employees(
     )
 
 
-@admin_employee_router.post(
-    "/approve",
-    response_model=AdminEmployeeApproveResponse,
-    status_code=status.HTTP_201_CREATED,
-)
-def approve_employee(
-    request: Request,
-    body: AdminEmployeeApproveRequest,
-    admin_user: User = Depends(require_admin),
-    session: Session = Depends(get_db_session),
+def _issue_invitation_for_email(
+    session: Session,
+    *,
+    email: str,
+    admin_user: User,
+    settings: BackendSettings,
+    allow_replace_pending: bool = False,
 ) -> AdminEmployeeApproveResponse:
-    """Approve an employee email and issue a single-use hashed activation code shown once."""
-    settings: BackendSettings = request.app.state.settings
-
-    existing_user = session.scalar(select(User).where(User.email == body.email))
+    """Create a unique hashed single-use activation code for an email while blocking duplicate active invites."""
+    existing_user = session.scalar(select(User).where(User.email == email))
     if existing_user is not None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -161,7 +156,7 @@ def approve_employee(
     now = utcnow()
     existing_pending = session.scalar(
         select(Invitation).where(
-            Invitation.email == body.email,
+            Invitation.email == email,
             Invitation.accepted_at.is_(None),
             Invitation.revoked_at.is_(None),
         )
@@ -171,21 +166,21 @@ def approve_employee(
             existing_pending.locked_at is not None
             or existing_pending.failed_attempts >= MAX_ACTIVATION_FAILED_ATTEMPTS
         )
-        if not is_locked and ensure_utc(existing_pending.expires_at) > now:
+        if not allow_replace_pending and not is_locked and ensure_utc(existing_pending.expires_at) > now:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail="An active activation code already exists for this email. Revoke it first to generate a new code.",
+                detail="An active invitation already exists for this email. Revoke or regenerate it instead.",
             )
         existing_pending.revoked_at = now
         session.flush()
 
     _, internal_token_hash = generate_secure_token(32)
     raw_code = generate_activation_code()
-    code_hash = hash_activation_code(body.email, raw_code)
+    code_hash = hash_activation_code(email, raw_code)
     expires_at = now + timedelta(hours=settings.invitation_token_expire_hours)
 
     invitation = Invitation(
-        email=body.email,
+        email=email,
         token_hash=internal_token_hash,
         activation_code_hash=code_hash,
         failed_attempts=0,
@@ -199,7 +194,7 @@ def approve_employee(
         session.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="An active activation code already exists for this email.",
+            detail="An active invitation already exists for this email.",
         ) from exc
 
     _record_audit(
@@ -220,6 +215,76 @@ def approve_employee(
             "Copy and share this one-time activation code securely now. Only a cryptographic hash is "
             "stored, so the plain code cannot be viewed again."
         ),
+    )
+
+
+@admin_employee_router.post(
+    "/invitations",
+    response_model=AdminEmployeeApproveResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def generate_employee_invitation(
+    request: Request,
+    body: AdminEmployeeApproveRequest,
+    admin_user: User = Depends(require_admin),
+    session: Session = Depends(get_db_session),
+) -> AdminEmployeeApproveResponse:
+    """Issue a unique hashed one-time activation invitation immediately for an employee email."""
+    return _issue_invitation_for_email(
+        session,
+        email=body.email,
+        admin_user=admin_user,
+        settings=request.app.state.settings,
+    )
+
+
+@admin_employee_router.post(
+    "/approve",
+    response_model=AdminEmployeeApproveResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def approve_employee(
+    request: Request,
+    body: AdminEmployeeApproveRequest,
+    admin_user: User = Depends(require_admin),
+    session: Session = Depends(get_db_session),
+) -> AdminEmployeeApproveResponse:
+    """Backward-compatible alias issuing a hashed one-time employee activation code."""
+    return _issue_invitation_for_email(
+        session,
+        email=body.email,
+        admin_user=admin_user,
+        settings=request.app.state.settings,
+    )
+
+
+@admin_employee_router.post(
+    "/invitations/{invitation_id}/regenerate",
+    response_model=AdminEmployeeApproveResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def regenerate_employee_invitation(
+    request: Request,
+    invitation_id: uuid.UUID,
+    admin_user: User = Depends(require_admin),
+    session: Session = Depends(get_db_session),
+) -> AdminEmployeeApproveResponse:
+    """Replace a pending, expired, or locked invitation with a fresh hashed one-time activation code."""
+    inv = session.scalar(select(Invitation).where(Invitation.id == invitation_id))
+    if inv is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invitation record not found.")
+    if inv.accepted_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This invitation has already been activated.",
+        )
+
+    return _issue_invitation_for_email(
+        session,
+        email=inv.email,
+        admin_user=admin_user,
+        settings=request.app.state.settings,
+        allow_replace_pending=True,
     )
 
 

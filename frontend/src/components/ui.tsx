@@ -129,12 +129,14 @@ export function Dialog({
   onClose,
   title,
   description,
+  size = "md",
   children,
 }: {
   open: boolean;
   onClose: () => void;
   title: string;
   description?: string;
+  size?: "md" | "xl";
   children: React.ReactNode;
 }) {
   if (!open) return null;
@@ -145,10 +147,15 @@ export function Dialog({
       aria-modal="true"
       aria-labelledby="dialog-title"
     >
-      <div className="w-full max-w-lg rounded-xl border border-border bg-card p-6 shadow-xl">
-        <div className="mb-4 flex items-start justify-between gap-4">
-          <div>
-            <h2 id="dialog-title" className="text-lg font-semibold text-foreground">
+      <div
+        className={cn(
+          "flex max-h-[90vh] w-full flex-col rounded-xl border border-border bg-card p-6 shadow-xl",
+          size === "xl" ? "max-w-4xl" : "max-w-lg",
+        )}
+      >
+        <div className="mb-4 flex shrink-0 items-start justify-between gap-4">
+          <div className="min-w-0">
+            <h2 id="dialog-title" className="truncate text-lg font-semibold text-foreground">
               {title}
             </h2>
             {description && <p className="mt-1 text-sm text-muted-foreground">{description}</p>}
@@ -157,7 +164,7 @@ export function Dialog({
             Close
           </Button>
         </div>
-        {children}
+        <div className="min-h-0 overflow-y-auto">{children}</div>
       </div>
     </div>
   );

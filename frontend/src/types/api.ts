@@ -107,6 +107,52 @@ export interface DocumentDeleteResponse {
   chunks_removed: number;
 }
 
+export interface DocxInlineRun {
+  text: string;
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+}
+
+export interface DocxPreviewBlock {
+  kind: "heading" | "paragraph" | "list_item" | "table";
+  level: number | null;
+  ordered: boolean | null;
+  runs: DocxInlineRun[];
+  rows: string[][];
+}
+
+export interface DocumentOriginalPreviewResponse {
+  id: string;
+  title: string;
+  original_filename: string;
+  file_type: "pdf" | "docx" | "txt";
+  file_size: number;
+  content_type: string;
+  page_count: number | null;
+  raw_text: string | null;
+  docx_blocks: DocxPreviewBlock[] | null;
+}
+
+export interface DocumentExtractedChunkOut {
+  id: string;
+  chunk_index: number;
+  page_number: number | null;
+  section_heading: string | null;
+  token_count: number;
+  content: string;
+}
+
+export interface DocumentExtractedTextResponse {
+  id: string;
+  title: string;
+  original_filename: string;
+  file_type: "pdf" | "docx" | "txt";
+  status: DocumentStatus;
+  total_chunks: number;
+  chunks: DocumentExtractedChunkOut[];
+}
+
 export interface CitationOut {
   id: string;
   document_id: string;

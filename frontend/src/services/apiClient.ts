@@ -126,7 +126,10 @@ export interface ApiRequestOptions {
   retryOnUnauthorized?: boolean;
 }
 
-export async function apiRequest<T>(path: string, options: ApiRequestOptions = {}): Promise<T> {
+async function fetchWithAuth(
+  path: string,
+  options: ApiRequestOptions = {},
+): Promise<Response> {
   const {
     method = "GET",
     body,
@@ -171,7 +174,7 @@ export async function apiRequest<T>(path: string, options: ApiRequestOptions = {
   if (res.status === 401 && !skipAuth && retryOnUnauthorized) {
     const renewed = await refreshAccessToken();
     if (renewed) {
-      return apiRequest<T>(path, {
+      return fetchWithAuth(path, {
         ...options,
         retryOnUnauthorized: false,
       });
@@ -184,7 +187,22 @@ export async function apiRequest<T>(path: string, options: ApiRequestOptions = {
     throw await parseErrorResponse(res);
   }
 
+  return res;
+}
+
+export async function apiRequest<T>(path: string, options: ApiRequestOptions = {}): Promise<T> {
+  const res = await fetchWithAuth(path, options);
   return (await res.json()) as T;
+}
+
+export async function apiRequestBlob(
+  path: string,
+  options: Omit<ApiRequestOptions, "body"> = {},
+): Promise<{ blob: Blob; contentType: string }> {
+  const res = await fetchWithAuth(path, options);
+  const contentType = res.headers.get("content-type") ?? "application/octet-stream";
+  const blob = await res.blob();
+  return { blob, contentType };
 }
 
 export function uploadDocumentWithProgress(

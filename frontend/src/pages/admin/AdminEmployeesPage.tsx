@@ -22,6 +22,15 @@ function statusBadgeVariant(status: EmployeeLifecycleStatus) {
   return "neutral" as const;
 }
 
+function formatEmployeeStatusLabel(status: EmployeeLifecycleStatus): string {
+  if (status === "active") return "Activated";
+  if (status === "pending_activation") return "Pending";
+  if (status === "expired") return "Expired";
+  if (status === "locked") return "Locked";
+  if (status === "suspended") return "Suspended";
+  return "Revoked";
+}
+
 export function AdminEmployeesPage() {
   const queryClient = useQueryClient();
   const [searchTerm, setSearchTerm] = useState("");
@@ -43,11 +52,23 @@ export function AdminEmployeesPage() {
       ),
   });
 
-  const approveMutation = useMutation({
-    mutationFn: (email: string) => adminService.approveEmployee(email),
+  const inviteMutation = useMutation({
+    mutationFn: (email: string) => adminService.generateInvitation(email),
     onSuccess: (res) => {
       setActionError(null);
       form.reset();
+      setIssuedApproval(res);
+      setCopiedCode(false);
+      void queryClient.invalidateQueries({ queryKey: ["admin-employees"] });
+      void queryClient.invalidateQueries({ queryKey: ["admin-overview"] });
+    },
+    onError: (err) => setActionError(getFriendlyErrorMessage(err)),
+  });
+
+  const regenerateMutation = useMutation({
+    mutationFn: (invId: string) => adminService.regenerateEmployeeInvitation(invId),
+    onSuccess: (res) => {
+      setActionError(null);
       setIssuedApproval(res);
       setCopiedCode(false);
       void queryClient.invalidateQueries({ queryKey: ["admin-employees"] });
@@ -100,23 +121,23 @@ export function AdminEmployeesPage() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-bold tracking-tight text-foreground">Employee Access &amp; Approvals</h1>
+        <h1 className="text-2xl font-bold tracking-tight text-foreground">Employee Invitations &amp; Access</h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          Approve employees manually and issue one-time activation codes to share securely (no automatic emails).
+          Enter an employee&apos;s work email to generate a secure one-time activation code to share directly.
         </p>
       </div>
 
-      {/* Manual Approval Form */}
+      {/* Generate Invitation Form */}
       <Card className="p-5">
         <h2 className="mb-3 flex items-center gap-2 text-base font-semibold text-foreground">
           <UserPlus className="h-4 w-4 text-primary" aria-hidden="true" />
-          Approve Employee Email
+          Invite Employee
         </h2>
 
         {actionError && <ErrorBanner title="Action error" message={actionError} className="mb-4" />}
 
         <form
-          onSubmit={form.handleSubmit((vals) => approveMutation.mutate(vals.email))}
+          onSubmit={form.handleSubmit((vals) => inviteMutation.mutate(vals.email))}
           className="flex flex-col gap-3 sm:flex-row sm:items-end"
           noValidate
         >
@@ -132,13 +153,13 @@ export function AdminEmployeesPage() {
               <p className="text-xs text-destructive">{form.formState.errors.email.message}</p>
             )}
           </div>
-          <Button type="submit" disabled={approveMutation.isPending}>
-            {approveMutation.isPending ? (
+          <Button type="submit" disabled={inviteMutation.isPending}>
+            {inviteMutation.isPending ? (
               <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
             ) : (
               <UserPlus className="h-4 w-4" aria-hidden="true" />
             )}
-            Approve &amp; Generate Activation Code
+            Generate Invitation
           </Button>
         </form>
       </Card>
@@ -163,8 +184,8 @@ export function AdminEmployeesPage() {
           className="h-10 rounded-md border border-input bg-background px-3 text-sm"
         >
           <option value="">All statuses</option>
-          <option value="active">Active</option>
-          <option value="pending_activation">Pending activation</option>
+          <option value="active">Activated</option>
+          <option value="pending_activation">Pending</option>
           <option value="suspended">Suspended</option>
           <option value="locked">Locked</option>
           <option value="expired">Expired</option>
@@ -184,7 +205,7 @@ export function AdminEmployeesPage() {
         <EmptyState
           icon={Users}
           title="No employees match filters"
-          description="Approve an employee email above to generate a one-time onboarding activation code."
+          description="Enter an employee email above and click Generate Invitation to issue a one-time onboarding code."
         />
       ) : (
         <Card className="overflow-x-auto">
@@ -207,7 +228,7 @@ export function AdminEmployeesPage() {
                   </td>
                   <td className="px-4 py-3">
                     <Badge variant={statusBadgeVariant(emp.status)}>
-                      {emp.status.replace("_", " ")}
+                      {formatEmployeeStatusLabel(emp.status)}
                     </Badge>
                   </td>
                   <td className="px-4 py-3 text-xs text-muted-foreground">
@@ -219,39 +240,53 @@ export function AdminEmployeesPage() {
                       : `Expires ${formatDateTime(emp.expires_at)}`}
                   </td>
                   <td className="px-4 py-3 text-right">
-                    {emp.status === "pending_activation" && emp.invitation_id && (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={revokeMutation.isPending}
-                        onClick={() => revokeMutation.mutate(emp.invitation_id!)}
-                      >
-                        <Ban className="h-3.5 w-3.5 text-destructive" aria-hidden="true" />
-                        Revoke code
-                      </Button>
-                    )}
-                    {emp.status === "active" && emp.user_id && (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={suspendMutation.isPending}
-                        onClick={() => suspendMutation.mutate(emp.user_id!)}
-                      >
-                        <Ban className="h-3.5 w-3.5 text-destructive" aria-hidden="true" />
-                        Suspend
-                      </Button>
-                    )}
-                    {emp.status === "suspended" && emp.user_id && (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={reactivateMutation.isPending}
-                        onClick={() => reactivateMutation.mutate(emp.user_id!)}
-                      >
-                        <RefreshCw className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
-                        Reactivate
-                      </Button>
-                    )}
+                    <div className="inline-flex flex-wrap justify-end gap-1.5">
+                      {(emp.status === "pending_activation" || emp.status === "expired" || emp.status === "locked") &&
+                        emp.invitation_id && (
+                          <>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={regenerateMutation.isPending}
+                              onClick={() => regenerateMutation.mutate(emp.invitation_id!)}
+                            >
+                              <RefreshCw className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                              Regenerate
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={revokeMutation.isPending}
+                              onClick={() => revokeMutation.mutate(emp.invitation_id!)}
+                            >
+                              <Ban className="h-3.5 w-3.5 text-destructive" aria-hidden="true" />
+                              Revoke
+                            </Button>
+                          </>
+                        )}
+                      {emp.status === "active" && emp.user_id && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={suspendMutation.isPending}
+                          onClick={() => suspendMutation.mutate(emp.user_id!)}
+                        >
+                          <Ban className="h-3.5 w-3.5 text-destructive" aria-hidden="true" />
+                          Suspend
+                        </Button>
+                      )}
+                      {emp.status === "suspended" && emp.user_id && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={reactivateMutation.isPending}
+                          onClick={() => reactivateMutation.mutate(emp.user_id!)}
+                        >
+                          <RefreshCw className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                          Reactivate
+                        </Button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               ))}

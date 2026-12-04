@@ -404,7 +404,10 @@ describe("WarpDrive Assistant Frontend", () => {
           { status: 200 },
         );
       }
-      if (url.includes("/api/admin/employees/approve")) {
+      if (
+        url.includes("/api/admin/employees/invitations") ||
+        url.includes("/api/admin/employees/approve")
+      ) {
         return new Response(
           JSON.stringify({
             employee: {
@@ -492,7 +495,7 @@ describe("WarpDrive Assistant Frontend", () => {
     await waitFor(() => expect(screen.getByLabelText(/Employee work email/i)).toBeInTheDocument());
 
     await user.type(screen.getByLabelText(/Employee work email/i), "sam@warp.test");
-    await user.click(screen.getByRole("button", { name: /Approve & Generate Activation Code/i }));
+    await user.click(screen.getByRole("button", { name: /Generate Invitation/i }));
     await waitFor(() => expect(screen.getByText("WD-9X4L-Q2M8")).toBeInTheDocument());
     await user.click(screen.getByRole("button", { name: /Close dialog/i }));
 
@@ -769,5 +772,288 @@ describe("WarpDrive Assistant Frontend", () => {
     await waitFor(() =>
       expect(screen.getByText(/Report within 60 minutes for immediate remote wipe/i)).toBeInTheDocument(),
     );
+  });
+
+  it("supports original PDF/DOCX/TXT preview, download, extracted text, missing-file notice, and employee invitation statuses", async () => {
+    const user = userEvent.setup();
+    const origCreateObjectUrl = URL.createObjectURL;
+    const origRevokeObjectUrl = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => "blob:mock-object-url");
+    URL.revokeObjectURL = vi.fn();
+    let downloadCalled = false;
+
+    const docs = [
+      {
+        id: "doc-pdf",
+        title: "Leave PDF",
+        original_filename: "Leave Policy.pdf",
+        file_type: "pdf",
+        file_size: 2048,
+        checksum: "a".repeat(64),
+        status: "indexed",
+        chunk_count: 2,
+        uploaded_by: "adm-1",
+        created_at: "2026-12-03T00:00:00Z",
+        updated_at: "2026-12-03T00:00:00Z",
+        indexed_at: "2026-12-03T00:00:00Z",
+        error_message: null,
+      },
+      {
+        id: "doc-docx",
+        title: "Handbook DOCX",
+        original_filename: "handbook.docx",
+        file_type: "docx",
+        file_size: 4096,
+        checksum: "b".repeat(64),
+        status: "indexed",
+        chunk_count: 1,
+        uploaded_by: "adm-1",
+        created_at: "2026-12-03T00:00:00Z",
+        updated_at: "2026-12-03T00:00:00Z",
+        indexed_at: "2026-12-03T00:00:00Z",
+        error_message: null,
+      },
+      {
+        id: "doc-txt",
+        title: "Missing TXT",
+        original_filename: "notes.txt",
+        file_type: "txt",
+        file_size: 512,
+        checksum: "c".repeat(64),
+        status: "indexed",
+        chunk_count: 1,
+        uploaded_by: "adm-1",
+        created_at: "2026-12-03T00:00:00Z",
+        updated_at: "2026-12-03T00:00:00Z",
+        indexed_at: "2026-12-03T00:00:00Z",
+        error_message: null,
+      },
+    ];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/auth/refresh")) {
+        return new Response(
+          JSON.stringify({ access_token: "adm-jwt", refresh_token: "r", token_type: "bearer", expires_in: 900 }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/api/auth/me")) {
+        return new Response(
+          JSON.stringify({
+            id: "adm-1",
+            email: "admin@warp.test",
+            full_name: "Alice Admin",
+            role: "admin",
+            is_active: true,
+            created_at: "2026-12-02T00:00:00Z",
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/api/admin/documents?")) {
+        return new Response(JSON.stringify({ items: docs, total: docs.length }), { status: 200 });
+      }
+      if (url.endsWith("/api/admin/documents/doc-pdf/preview")) {
+        return new Response(
+          JSON.stringify({
+            id: "doc-pdf",
+            title: "Leave PDF",
+            original_filename: "Leave Policy.pdf",
+            file_type: "pdf",
+            file_size: 2048,
+            content_type: "application/pdf",
+            page_count: 3,
+            raw_text: null,
+            docx_blocks: null,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/api/admin/documents/doc-pdf/original")) {
+        return new Response("%PDF-1.4\n", {
+          status: 200,
+          headers: { "Content-Type": "application/pdf" },
+        });
+      }
+      if (url.endsWith("/api/admin/documents/doc-pdf/download")) {
+        downloadCalled = true;
+        return new Response("%PDF-1.4\n", {
+          status: 200,
+          headers: { "Content-Type": "application/pdf" },
+        });
+      }
+      if (url.endsWith("/api/admin/documents/doc-docx/preview")) {
+        return new Response(
+          JSON.stringify({
+            id: "doc-docx",
+            title: "Handbook DOCX",
+            original_filename: "handbook.docx",
+            file_type: "docx",
+            file_size: 4096,
+            content_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            page_count: null,
+            raw_text: null,
+            docx_blocks: [
+              { kind: "heading", level: 1, ordered: null, runs: [{ text: "Handbook Heading", bold: true, italic: false, underline: false }], rows: [] },
+              { kind: "list_item", level: null, ordered: false, runs: [{ text: "Carry badge", bold: false, italic: true, underline: false }], rows: [] },
+              { kind: "table", level: null, ordered: null, runs: [], rows: [["Rule", "Cap"], ["Meals", "$45"]] },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/api/admin/documents/doc-txt/preview")) {
+        return new Response(
+          JSON.stringify({ detail: "Original uploaded document file is unavailable in storage for this record." }),
+          { status: 404 },
+        );
+      }
+      if (url.endsWith("/api/admin/documents/doc-pdf/extracted-text")) {
+        return new Response(
+          JSON.stringify({
+            id: "doc-pdf",
+            title: "Leave PDF",
+            original_filename: "Leave Policy.pdf",
+            file_type: "pdf",
+            status: "indexed",
+            total_chunks: 1,
+            chunks: [
+              {
+                id: "ch-1",
+                chunk_index: 0,
+                page_number: 1,
+                section_heading: "1. PTO",
+                token_count: 18,
+                content: "Employees accrue 18 PTO days annually.",
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/api/admin/employees/invitations/inv-exp/regenerate")) {
+        return new Response(
+          JSON.stringify({
+            employee: {
+              id: "inv:exp",
+              user_id: null,
+              invitation_id: "inv-new",
+              email: "expired@warp.test",
+              full_name: null,
+              status: "pending_activation",
+              is_active: false,
+              has_activation_code: true,
+              expires_at: "2026-12-07T00:00:00Z",
+              created_at: "2026-12-04T00:00:00Z",
+              last_login_at: null,
+            },
+            activation_code: "WD-NEW7-CODE",
+            expires_at: "2026-12-07T00:00:00Z",
+            notice: "Copy now; stored hashed only.",
+          }),
+          { status: 201 },
+        );
+      }
+      if (url.includes("/api/admin/employees?")) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: "user:1",
+                user_id: "u-1",
+                invitation_id: null,
+                email: "active@warp.test",
+                full_name: "Active Emp",
+                status: "active",
+                is_active: true,
+                has_activation_code: false,
+                expires_at: null,
+                created_at: "2026-12-01T00:00:00Z",
+                last_login_at: "2026-12-02T00:00:00Z",
+              },
+              {
+                id: "inv:exp",
+                user_id: null,
+                invitation_id: "inv-exp",
+                email: "expired@warp.test",
+                full_name: null,
+                status: "expired",
+                is_active: false,
+                has_activation_code: true,
+                expires_at: "2026-12-02T00:00:00Z",
+                created_at: "2026-11-30T00:00:00Z",
+                last_login_at: null,
+              },
+              {
+                id: "inv:lock",
+                user_id: null,
+                invitation_id: "inv-lock",
+                email: "locked@warp.test",
+                full_name: null,
+                status: "locked",
+                is_active: false,
+                has_activation_code: true,
+                expires_at: "2026-12-05T00:00:00Z",
+                created_at: "2026-12-01T00:00:00Z",
+                last_login_at: null,
+              },
+            ],
+            total: 3,
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    try {
+      renderAppAt(["/admin/documents"]);
+      await waitFor(() => expect(screen.getByText("Leave PDF")).toBeInTheDocument());
+
+      // PDF original preview
+      await user.click(screen.getByRole("button", { name: /Preview Original Leave PDF/i }));
+      await waitFor(() =>
+        expect(screen.getByTitle("Original PDF preview: Leave Policy.pdf")).toBeInTheDocument(),
+      );
+      await user.click(screen.getByRole("button", { name: /Close dialog/i }));
+
+      // Download original PDF
+      await user.click(screen.getByRole("button", { name: /Download Original Leave PDF/i }));
+      await waitFor(() => expect(downloadCalled).toBe(true));
+
+      // DOCX original preview preserves headings, lists, and tables
+      await user.click(screen.getByRole("button", { name: /Preview Original Handbook DOCX/i }));
+      await waitFor(() => expect(screen.getByText("Handbook Heading")).toBeInTheDocument());
+      expect(screen.getByText("Carry badge")).toBeInTheDocument();
+      expect(screen.getByText("$45")).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: /Close dialog/i }));
+
+      // Missing original binary reports clearly
+      await user.click(screen.getByRole("button", { name: /Preview Original Missing TXT/i }));
+      await waitFor(() => expect(screen.getByText(/Original file unavailable/i)).toBeInTheDocument());
+      expect(
+        screen.getByText(/Original uploaded document file is unavailable in storage/i),
+      ).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: /Close dialog/i }));
+
+      // Extracted chunks view works separately
+      await user.click(screen.getByRole("button", { name: /View Extracted Text Leave PDF/i }));
+      await waitFor(() => expect(screen.getByText(/Employees accrue 18 PTO days annually/i)).toBeInTheDocument());
+      await user.click(screen.getByRole("button", { name: /Close dialog/i }));
+
+      // Navigate to Employees and verify Activated/Expired/Locked badges + Regenerate action
+      await user.click(screen.getByRole("link", { name: /^Employees$/i }));
+      await waitFor(() => expect(screen.getByText("expired@warp.test")).toBeInTheDocument());
+      expect(screen.getAllByText("Activated").length).toBeGreaterThan(0);
+      expect(screen.getAllByText("Expired").length).toBeGreaterThan(0);
+      expect(screen.getAllByText("Locked").length).toBeGreaterThan(0);
+
+      await user.click(screen.getAllByRole("button", { name: /^Regenerate$/i })[0]);
+      await waitFor(() => expect(screen.getByText("WD-NEW7-CODE")).toBeInTheDocument());
+    } finally {
+      URL.createObjectURL = origCreateObjectUrl;
+      URL.revokeObjectURL = origRevokeObjectUrl;
+    }
   });
 });

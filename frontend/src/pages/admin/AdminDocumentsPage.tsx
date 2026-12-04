@@ -1,11 +1,17 @@
-import { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Eye, FileText, Loader2, RefreshCw, Search, Trash2, Upload } from "lucide-react";
+import { Download, Eye, FileText, Info, Loader2, RefreshCw, Search, Trash2, Upload } from "lucide-react";
 import { EmptyState, ErrorBanner } from "@/components/StateFeedback";
 import { Badge, Button, Card, Dialog, Input, Label, Skeleton } from "@/components/ui";
 import { adminService } from "@/services/adminService";
 import { ApiError, getFriendlyErrorMessage } from "@/services/apiClient";
-import type { DocumentSummary } from "@/types/api";
+import type {
+  DocumentExtractedTextResponse,
+  DocumentOriginalPreviewResponse,
+  DocumentSummary,
+  DocxInlineRun,
+  DocxPreviewBlock,
+} from "@/types/api";
 import { formatBytes, formatDateTime } from "@/utils/format";
 
 const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
@@ -16,6 +22,85 @@ function statusVariant(status: DocumentSummary["status"]) {
   if (status === "failed") return "destructive" as const;
   if (status === "processing" || status === "uploaded") return "warning" as const;
   return "neutral" as const;
+}
+
+function renderDocxRuns(runs: DocxInlineRun[], keyPrefix: string) {
+  return runs.map((run, idx) => {
+    let content: React.ReactNode = run.text;
+    if (run.bold) content = <strong>{content}</strong>;
+    if (run.italic) content = <em>{content}</em>;
+    if (run.underline) content = <span className="underline">{content}</span>;
+    return <React.Fragment key={`${keyPrefix}-r${idx}`}>{content}</React.Fragment>;
+  });
+}
+
+function renderDocxBlocks(blocks: DocxPreviewBlock[]) {
+  const elements: React.ReactNode[] = [];
+  let i = 0;
+
+  while (i < blocks.length) {
+    const block = blocks[i];
+    if (block.kind === "list_item") {
+      const ordered = Boolean(block.ordered);
+      const listItems: DocxPreviewBlock[] = [];
+      while (i < blocks.length && blocks[i].kind === "list_item" && Boolean(blocks[i].ordered) === ordered) {
+        listItems.push(blocks[i]);
+        i += 1;
+      }
+      const ListTag = ordered ? "ol" : "ul";
+      elements.push(
+        <ListTag
+          key={`list-${i}`}
+          className={ordered ? "list-decimal space-y-1.5 pl-6 text-sm" : "list-disc space-y-1.5 pl-6 text-sm"}
+        >
+          {listItems.map((item, idx) => (
+            <li key={`li-${i}-${idx}`}>{renderDocxRuns(item.runs, `li-${i}-${idx}`)}</li>
+          ))}
+        </ListTag>,
+      );
+      continue;
+    }
+
+    if (block.kind === "heading") {
+      const level = block.level ?? 2;
+      const Tag = level <= 2 ? "h3" : "h4";
+      elements.push(
+        <Tag
+          key={`h-${i}`}
+          className={level <= 2 ? "pt-2 text-base font-bold text-foreground" : "pt-1.5 text-sm font-semibold text-foreground"}
+        >
+          {renderDocxRuns(block.runs, `h-${i}`)}
+        </Tag>,
+      );
+    } else if (block.kind === "table") {
+      elements.push(
+        <div key={`tbl-${i}`} className="overflow-x-auto rounded-md border border-border">
+          <table className="w-full border-collapse text-left text-xs">
+            <tbody>
+              {block.rows.map((row, rIdx) => (
+                <tr key={`row-${rIdx}`} className={rIdx === 0 ? "bg-muted/60 font-semibold" : "border-t border-border"}>
+                  {row.map((cell, cIdx) => (
+                    <td key={`cell-${cIdx}`} className="border-r border-border px-3 py-2 last:border-r-0">
+                      {cell}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>,
+      );
+    } else {
+      elements.push(
+        <p key={`p-${i}`} className="text-sm leading-relaxed text-foreground">
+          {renderDocxRuns(block.runs, `p-${i}`)}
+        </p>,
+      );
+    }
+    i += 1;
+  }
+
+  return elements;
 }
 
 export function AdminDocumentsPage() {
@@ -31,6 +116,106 @@ export function AdminDocumentsPage() {
   const [statusFilter, setStatusFilter] = useState("");
   const [fileTypeFilter, setFileTypeFilter] = useState("");
   const [inspectedDoc, setInspectedDoc] = useState<DocumentSummary | null>(null);
+
+  const [previewDoc, setPreviewDoc] = useState<DocumentSummary | null>(null);
+  const [previewData, setPreviewData] = useState<DocumentOriginalPreviewResponse | null>(null);
+  const [previewPdfUrl, setPreviewPdfUrl] = useState<string | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+
+  const [extractedDoc, setExtractedDoc] = useState<DocumentSummary | null>(null);
+  const [extractedData, setExtractedData] = useState<DocumentExtractedTextResponse | null>(null);
+  const [extractedLoading, setExtractedLoading] = useState(false);
+  const [extractedError, setExtractedError] = useState<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (previewPdfUrl && typeof URL.revokeObjectURL === "function") {
+        URL.revokeObjectURL(previewPdfUrl);
+      }
+    };
+  }, [previewPdfUrl]);
+
+  const closePreviewModal = () => {
+    setPreviewDoc(null);
+    setPreviewData(null);
+    setPreviewError(null);
+    setPreviewPdfUrl((prev) => {
+      if (prev && typeof URL.revokeObjectURL === "function") {
+        URL.revokeObjectURL(prev);
+      }
+      return null;
+    });
+  };
+
+  const handleOpenPreview = async (doc: DocumentSummary) => {
+    setPreviewDoc(doc);
+    setPreviewData(null);
+    setPreviewError(null);
+    setPreviewPdfUrl((prev) => {
+      if (prev && typeof URL.revokeObjectURL === "function") {
+        URL.revokeObjectURL(prev);
+      }
+      return null;
+    });
+    setPreviewLoading(true);
+    try {
+      const meta = await adminService.previewOriginalDocument(doc.id);
+      setPreviewData(meta);
+      if (doc.file_type === "pdf") {
+        const { blob } = await adminService.fetchOriginalDocumentBlob(doc.id, "inline");
+        if (typeof URL.createObjectURL === "function") {
+          setPreviewPdfUrl(URL.createObjectURL(blob));
+        }
+      }
+    } catch (err) {
+      setPreviewError(
+        getFriendlyErrorMessage(err, "Original document file is unavailable in storage."),
+      );
+    } finally {
+      setPreviewLoading(false);
+    }
+  };
+
+  const handleDownloadOriginal = async (doc: DocumentSummary) => {
+    setUploadError(null);
+    setDownloadingId(doc.id);
+    try {
+      const { blob } = await adminService.fetchOriginalDocumentBlob(doc.id, "download");
+      if (typeof URL.createObjectURL === "function") {
+        const objectUrl = URL.createObjectURL(blob);
+        const anchor = document.createElement("a");
+        anchor.href = objectUrl;
+        anchor.download = doc.original_filename;
+        document.body.appendChild(anchor);
+        anchor.click();
+        document.body.removeChild(anchor);
+        URL.revokeObjectURL(objectUrl);
+      }
+    } catch (err) {
+      setUploadError(
+        getFriendlyErrorMessage(err, "Original uploaded document could not be downloaded."),
+      );
+    } finally {
+      setDownloadingId(null);
+    }
+  };
+
+  const handleOpenExtractedText = async (doc: DocumentSummary) => {
+    setExtractedDoc(doc);
+    setExtractedData(null);
+    setExtractedError(null);
+    setExtractedLoading(true);
+    try {
+      const res = await adminService.getDocumentExtractedText(doc.id);
+      setExtractedData(res);
+    } catch (err) {
+      setExtractedError(getFriendlyErrorMessage(err, "Unable to load extracted chunks."));
+    } finally {
+      setExtractedLoading(false);
+    }
+  };
 
   const docsQuery = useQuery({
     queryKey: ["admin-documents", statusFilter, fileTypeFilter, searchTerm],
@@ -295,14 +480,46 @@ export function AdminDocumentsPage() {
                     {formatDateTime(doc.updated_at)}
                   </td>
                   <td className="px-4 py-3 text-right">
-                    <div className="inline-flex items-center gap-1">
+                    <div className="flex flex-wrap items-center justify-end gap-1.5">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => void handleOpenPreview(doc)}
+                        aria-label={`Preview Original ${doc.title}`}
+                      >
+                        <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                        Preview Original
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={downloadingId === doc.id}
+                        onClick={() => void handleDownloadOriginal(doc)}
+                        aria-label={`Download Original ${doc.title}`}
+                      >
+                        {downloadingId === doc.id ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                        Download Original
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => void handleOpenExtractedText(doc)}
+                        aria-label={`View Extracted Text ${doc.title}`}
+                      >
+                        <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+                        View Extracted Text
+                      </Button>
                       <Button
                         size="sm"
                         variant="ghost"
                         onClick={() => setInspectedDoc(doc)}
                         aria-label={`View ${doc.title}`}
                       >
-                        <Eye className="h-3.5 w-3.5" />
+                        <Info className="h-3.5 w-3.5" />
                       </Button>
                       <Button
                         size="sm"
@@ -370,6 +587,121 @@ export function AdminDocumentsPage() {
               </div>
             )}
           </dl>
+        )}
+      </Dialog>
+
+      {/* Original Document Preview Dialog */}
+      <Dialog
+        open={previewDoc !== null}
+        onClose={closePreviewModal}
+        size="xl"
+        title={previewDoc ? `Original Preview — ${previewDoc.title}` : "Original Preview"}
+        description={
+          previewDoc
+            ? `${previewDoc.original_filename} (${previewDoc.file_type.toUpperCase()} • ${formatBytes(previewDoc.file_size)})`
+            : undefined
+        }
+      >
+        {previewDoc && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
+              <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                <Badge variant="neutral">{previewDoc.file_type.toUpperCase()}</Badge>
+                {previewData?.page_count !== null && previewData?.page_count !== undefined && (
+                  <span>{previewData.page_count} page{previewData.page_count === 1 ? "" : "s"}</span>
+                )}
+              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={downloadingId === previewDoc.id}
+                onClick={() => void handleDownloadOriginal(previewDoc)}
+              >
+                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                Download Original
+              </Button>
+            </div>
+
+            {previewLoading ? (
+              <Skeleton className="h-72 w-full" />
+            ) : previewError ? (
+              <ErrorBanner title="Original file unavailable" message={previewError} />
+            ) : previewData?.file_type === "pdf" ? (
+              previewPdfUrl ? (
+                <iframe
+                  src={previewPdfUrl}
+                  title={`Original PDF preview: ${previewDoc.original_filename}`}
+                  className="h-[68vh] w-full rounded-lg border border-border bg-white"
+                />
+              ) : (
+                <p className="rounded-lg border border-border bg-muted/40 p-4 text-sm text-muted-foreground">
+                  Embedded PDF rendering is unavailable in this environment. Use Download Original above to open {previewDoc.original_filename}.
+                </p>
+              )
+            ) : previewData?.file_type === "docx" ? (
+              <div className="max-h-[68vh] space-y-3 overflow-y-auto rounded-lg border border-border bg-background p-5">
+                {previewData.docx_blocks && previewData.docx_blocks.length > 0 ? (
+                  renderDocxBlocks(previewData.docx_blocks)
+                ) : (
+                  <p className="text-sm text-muted-foreground">This DOCX document contains no readable blocks.</p>
+                )}
+              </div>
+            ) : previewData?.file_type === "txt" ? (
+              <pre className="max-h-[68vh] overflow-auto whitespace-pre-wrap rounded-lg border border-border bg-muted/40 p-4 font-mono text-xs leading-relaxed text-foreground">
+                {previewData.raw_text}
+              </pre>
+            ) : null}
+          </div>
+        )}
+      </Dialog>
+
+      {/* Extracted Chunks Dialog */}
+      <Dialog
+        open={extractedDoc !== null}
+        onClose={() => {
+          setExtractedDoc(null);
+          setExtractedData(null);
+          setExtractedError(null);
+        }}
+        size="xl"
+        title={extractedDoc ? `Extracted Text — ${extractedDoc.title}` : "Extracted Text"}
+        description={
+          extractedDoc
+            ? `Indexed chunks extracted for RAG search from ${extractedDoc.original_filename}`
+            : undefined
+        }
+      >
+        {extractedDoc && (
+          <div className="space-y-4">
+            {extractedLoading ? (
+              <Skeleton className="h-64 w-full" />
+            ) : extractedError ? (
+              <ErrorBanner title="Unable to load extracted chunks" message={extractedError} />
+            ) : extractedData && extractedData.chunks.length === 0 ? (
+              <p className="rounded-lg border border-border bg-muted/40 p-4 text-sm text-muted-foreground">
+                No indexed extracted text chunks are stored for this document.
+              </p>
+            ) : extractedData ? (
+              <div className="max-h-[68vh] space-y-3 overflow-y-auto pr-1">
+                <p className="text-xs font-medium text-muted-foreground">
+                  Showing {extractedData.total_chunks} indexed chunk{extractedData.total_chunks === 1 ? "" : "s"}
+                </p>
+                {extractedData.chunks.map((chunk) => (
+                  <div key={chunk.id} className="rounded-lg border border-border bg-muted/30 p-3.5">
+                    <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                      <Badge variant="neutral">Chunk #{chunk.chunk_index + 1}</Badge>
+                      {chunk.page_number !== null && <span>Page {chunk.page_number}</span>}
+                      {chunk.section_heading && <span className="font-medium text-foreground">{chunk.section_heading}</span>}
+                      <span className="ml-auto font-mono">{chunk.token_count} tokens</span>
+                    </div>
+                    <p className="whitespace-pre-wrap text-sm leading-relaxed text-foreground">
+                      {chunk.content}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+          </div>
         )}
       </Dialog>
     </div>
