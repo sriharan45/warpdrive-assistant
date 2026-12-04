@@ -265,18 +265,11 @@ export function EmployeeChatPage() {
         )}
       </div>
 
-      <div className="border-t border-sidebar-border p-3 text-xs">
-        <div className="mb-2 flex items-center justify-between">
-          <div className="min-w-0">
-            <p className="truncate font-semibold text-foreground">{user?.full_name}</p>
-            <p className="truncate text-muted-foreground">{user?.email}</p>
-          </div>
-          <ThemeToggle />
+      <div className="border-t border-sidebar-border px-4 py-3 text-xs text-muted-foreground">
+        <div className="flex items-center gap-2">
+          <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600" aria-hidden="true" />
+          <span>Grounded company Q&amp;A</span>
         </div>
-        <Button variant="outline" size="sm" className="w-full" onClick={() => void logout()}>
-          <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-          Sign out
-        </Button>
       </div>
     </div>
   );
@@ -302,8 +295,8 @@ export function EmployeeChatPage() {
 
       {/* Main Workspace */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-14 shrink-0 items-center justify-between border-b border-border bg-card px-4">
-          <div className="flex min-w-0 items-center gap-2.5">
+        <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-border bg-card px-4">
+          <div className="flex min-w-0 flex-1 items-center gap-2.5">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
@@ -316,9 +309,21 @@ export function EmployeeChatPage() {
               {activeConversationQuery.data?.title || "WarpDrive Assistant"}
             </h1>
           </div>
-          <div className="flex items-center gap-2 text-xs text-muted-foreground">
-            <ShieldCheck className="hidden h-4 w-4 text-emerald-600 sm:inline" aria-hidden="true" />
-            <span className="hidden sm:inline">Grounded company Q&amp;A</span>
+          <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+            <div className="min-w-0 max-w-[140px] text-right text-xs sm:max-w-[220px]">
+              <p className="truncate font-semibold text-foreground">{user?.full_name}</p>
+              <p className="truncate text-muted-foreground">{user?.email}</p>
+            </div>
+            <ThemeToggle />
+            <Button
+              variant="outline"
+              size="sm"
+              aria-label="Sign out"
+              onClick={() => void logout()}
+            >
+              <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">Sign out</span>
+            </Button>
           </div>
         </header>
 
@@ -389,19 +394,10 @@ export function EmployeeChatPage() {
                     );
                   }
 
-                  const isNoEvidence = msg.provider === "rag_guard";
                   return (
                     <Card key={msg.id} className="p-5">
                       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Badge variant={isNoEvidence ? "warning" : "success"}>
-                            {isNoEvidence ? "Insufficient Evidence" : "Grounded Answer"}
-                          </Badge>
-                          {msg.model_name && (
-                            <Badge variant="neutral">
-                              {msg.provider} / {msg.model_name}
-                            </Badge>
-                          )}
+                        <div>
                           {msg.latency_ms !== null && (
                             <span className="text-xs text-muted-foreground">
                               {formatLatencyMs(msg.latency_ms)}

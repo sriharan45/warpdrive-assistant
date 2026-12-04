@@ -254,11 +254,11 @@ class BackendSettings:
     llm_provider: str = "gemini"
     gemini_model: str = "gemini-3.5-flash-lite"
     gemini_timeout_seconds: float = 20.0
-    max_output_tokens: int = 512
+    max_output_tokens: int = 768
     rag_top_k: int = 5
     rag_min_similarity: float = 0.15
     rag_semantic_min_similarity: float = 0.58
-    rag_max_context_chars: int = 3000
+    rag_max_context_chars: int = 4000
     chat_max_question_chars: int = 2000
     chat_rate_limit_max_requests: int = 20
     chat_rate_limit_window_seconds: int = 60
@@ -594,7 +594,7 @@ def load_backend_settings(config_path: str | Path | None = None) -> BackendSetti
         max_output_tokens=(
             _parse_int_env("MAX_OUTPUT_TOKENS", os.environ["MAX_OUTPUT_TOKENS"])
             if "MAX_OUTPUT_TOKENS" in os.environ
-            else raw.get("max_output_tokens", 512)
+            else raw.get("max_output_tokens", 768)
         ),
         rag_top_k=(
             _parse_int_env("RAG_TOP_K", os.environ["RAG_TOP_K"])
@@ -614,7 +614,7 @@ def load_backend_settings(config_path: str | Path | None = None) -> BackendSetti
         rag_max_context_chars=(
             _parse_int_env("RAG_MAX_CONTEXT_CHARS", os.environ["RAG_MAX_CONTEXT_CHARS"])
             if "RAG_MAX_CONTEXT_CHARS" in os.environ
-            else raw.get("rag_max_context_chars", 3000)
+            else raw.get("rag_max_context_chars", 4000)
         ),
         chat_max_question_chars=(
             _parse_int_env("CHAT_MAX_QUESTION_CHARS", os.environ["CHAT_MAX_QUESTION_CHARS"])

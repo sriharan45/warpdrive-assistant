@@ -59,7 +59,15 @@ export function AdminLoginPage() {
   return (
     <div className="flex min-h-screen flex-col bg-background">
       <header className="flex items-center justify-between border-b border-border px-4 py-3.5 sm:px-6">
-        <BrandMark to="/" />
+        <div className="flex flex-col items-start gap-1">
+          <BrandMark to="/" />
+          <Link
+            to="/"
+            className="inline-flex items-center rounded-sm text-xs font-medium text-muted-foreground transition-colors duration-200 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+          >
+            ← Back to Home
+          </Link>
+        </div>
         <div className="flex items-center gap-2">
           <ThemeToggle />
           <Link to="/login/employee" className="text-sm font-medium text-muted-foreground hover:text-foreground">

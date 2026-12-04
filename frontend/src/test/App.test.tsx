@@ -45,8 +45,26 @@ describe("WarpDrive Assistant Frontend", () => {
     expect(
       screen.getByText(/Instant answers from approved company documents/i),
     ).toBeInTheDocument();
-    expect(screen.getAllByRole("link", { name: /Admin Login/i }).length).toBeGreaterThan(0);
-    expect(screen.getAllByRole("link", { name: /Employee Login/i }).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole("link", { name: /^Admin Login$/i })).toHaveLength(1);
+    expect(screen.getAllByRole("link", { name: /^Employee Login$/i })).toHaveLength(1);
+    expect(screen.queryByRole("link", { name: /Employee Portal Sign In/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Administrator Console/i })).not.toBeInTheDocument();
+    expect(screen.getByText(/Privacy & Security Architecture/i)).toBeInTheDocument();
+    const empLink = screen.getByRole("link", { name: /^Employee Login$/i });
+    const admLink = screen.getByRole("link", { name: /^Admin Login$/i });
+    expect(empLink.className).toContain("bg-purple-50");
+    expect(empLink.className).toContain("border-purple-200");
+    expect(empLink.className).toContain("text-purple-700");
+    expect(empLink.className).toContain("hover:bg-purple-100");
+    expect(empLink.className).toContain("duration-200");
+    expect(empLink.className).toContain("focus-visible:ring-2");
+
+    expect(admLink.className).toContain("bg-white");
+    expect(admLink.className).toContain("border-slate-200");
+    expect(admLink.className).toContain("text-slate-700");
+    expect(admLink.className).toContain("hover:bg-slate-100");
+    expect(admLink.className).toContain("duration-200");
+    expect(admLink.className).toContain("focus-visible:ring-2");
     expect(screen.queryByRole("link", { name: /sign up|register/i })).not.toBeInTheDocument();
 
     const toggle = screen.getByRole("button", { name: /switch to dark theme/i });
@@ -143,6 +161,9 @@ describe("WarpDrive Assistant Frontend", () => {
 
     renderAppAt(["/login/admin"]);
     await waitFor(() => expect(screen.getByLabelText(/Email address/i)).toBeInTheDocument());
+    const adminBackLink = screen.getByRole("link", { name: /← Back to Home/i });
+    expect(adminBackLink).toHaveAttribute("href", "/");
+    expect(document.querySelector("header")?.textContent).toContain("← Back to Home");
 
     const pwdInput = screen.getByLabelText(/^Password$/i);
     expect(pwdInput).toHaveAttribute("type", "password");
@@ -287,6 +308,9 @@ describe("WarpDrive Assistant Frontend", () => {
 
     renderAppAt(["/login/employee"]);
     await waitFor(() => expect(screen.getByLabelText(/Work email address/i)).toBeInTheDocument());
+    const empBackLink = screen.getByRole("link", { name: /← Back to Home/i });
+    expect(empBackLink).toHaveAttribute("href", "/");
+    expect(document.querySelector("header")?.textContent).toContain("← Back to Home");
 
     // Step 1: unapproved email blocked
     await user.type(screen.getByLabelText(/Work email address/i), "denied@warp.test");
@@ -301,6 +325,11 @@ describe("WarpDrive Assistant Frontend", () => {
     await waitFor(() =>
       expect(screen.getByRole("heading", { name: /Activate Employee Account/i })).toBeInTheDocument(),
     );
+    expect(
+      screen.getByText(
+        "Note: Password must contain at least one letter and one number, with a minimum length of 10 characters.",
+      ),
+    ).toBeInTheDocument();
     await user.type(screen.getByLabelText(/One-time activation code/i), "WD-7K9M-P4X2");
     await user.type(screen.getByLabelText(/Full name/i), "New Hire");
     await user.type(screen.getByLabelText(/New password/i), "StrongEmployee123");
@@ -318,6 +347,21 @@ describe("WarpDrive Assistant Frontend", () => {
     await waitFor(() =>
       expect(screen.getByText(/Full-time employees accrue 18 PTO days per calendar year/i)).toBeInTheDocument(),
     );
+    // Clean answer layout: badges removed, latency and date/time kept
+    expect(screen.queryByText(/Grounded Answer/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Insufficient Evidence/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/gemini \/ gemini-3\.5-flash-lite/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/420 ms/i)).toBeInTheDocument();
+
+    // Repositioned account info (top-right header) & Grounded company Q&A (bottom-left sidebar)
+    const banner = document.querySelector("header");
+    const sidebar = document.querySelector("aside");
+    expect(banner?.textContent).toContain("New Hire");
+    expect(banner?.textContent).toContain("new.hire@warp.test");
+    expect(banner?.textContent).not.toContain("Grounded company Q&A");
+    expect(sidebar?.textContent).toContain("Grounded company Q&A");
+    expect(sidebar?.textContent).not.toContain("new.hire@warp.test");
+
     await user.click(screen.getByText("Leave Policy 2025"));
     await waitFor(() =>
       expect(screen.getByText(/Employees accrue 18 PTO days annually/i)).toBeInTheDocument(),

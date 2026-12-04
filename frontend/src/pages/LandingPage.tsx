@@ -1,5 +1,4 @@
 import {
-  ArrowRight,
   BookOpenCheck,
   CheckCircle2,
   FileSearch,
@@ -11,7 +10,8 @@ import {
 import { Link } from "react-router-dom";
 import { BrandMark } from "@/components/BrandMark";
 import { ThemeToggle } from "@/components/ThemeToggle";
-import { Badge, buttonVariants, Card } from "@/components/ui";
+import { Badge, Card } from "@/components/ui";
+import { cn } from "@/utils/cn";
 
 export function LandingPage() {
   return (
@@ -33,10 +33,28 @@ export function LandingPage() {
           </nav>
           <div className="flex items-center gap-2 sm:gap-3">
             <ThemeToggle />
-            <Link to="/login/employee" className={buttonVariants({ variant: "outline", size: "sm" })}>
+            <Link
+              to="/login/employee"
+              className={cn(
+                "inline-flex h-8 items-center justify-center rounded-md border px-3 text-xs font-semibold",
+                "border-purple-200 bg-purple-50 text-purple-700 shadow-sm",
+                "transition-all duration-200 ease-out hover:border-purple-400 hover:bg-purple-100 hover:text-purple-800 hover:shadow-md",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-500/60 focus-visible:ring-offset-2 focus-visible:ring-offset-background",
+                "dark:border-purple-500/40 dark:bg-purple-950/50 dark:text-purple-200 dark:hover:border-purple-400/70 dark:hover:bg-purple-900/60 dark:hover:text-purple-100",
+              )}
+            >
               Employee Login
             </Link>
-            <Link to="/login/admin" className={buttonVariants({ variant: "default", size: "sm" })}>
+            <Link
+              to="/login/admin"
+              className={cn(
+                "inline-flex h-8 items-center justify-center rounded-md border px-3 text-xs font-medium",
+                "border-slate-200 bg-white text-slate-700 shadow-xs",
+                "transition-all duration-200 ease-out hover:border-slate-400 hover:bg-slate-100 hover:text-slate-900 hover:shadow-md",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400/70 focus-visible:ring-offset-2 focus-visible:ring-offset-background",
+                "dark:border-slate-700 dark:bg-slate-900/90 dark:text-slate-200 dark:hover:border-slate-500 dark:hover:bg-slate-800 dark:hover:text-white",
+              )}
+            >
               Admin Login
             </Link>
           </div>
@@ -57,16 +75,7 @@ export function LandingPage() {
             <p className="mx-auto mt-5 max-w-2xl text-base text-muted-foreground sm:text-lg">
               WarpDrive Assistant connects your organization&apos;s internal handbooks, HR policies, and IT runbooks to a citation-first assistant. Every answer links straight to the supporting document excerpt—and refuses clearly when evidence is absent.
             </p>
-            <div className="mt-8 flex flex-col items-center justify-center gap-3 sm:flex-row">
-              <Link to="/login/employee" className={buttonVariants({ variant: "default", size: "lg" })}>
-                Employee Portal Sign In
-                <ArrowRight className="h-4 w-4" aria-hidden="true" />
-              </Link>
-              <Link to="/login/admin" className={buttonVariants({ variant: "outline", size: "lg" })}>
-                Administrator Console
-              </Link>
-            </div>
-            <p className="mt-4 text-xs text-muted-foreground">
+            <p className="mt-6 text-xs text-muted-foreground">
               Access is invitation-only via manual administrator approval. Public self-registration is disabled.
             </p>
           </div>
@@ -184,18 +193,9 @@ export function LandingPage() {
         </section>
       </main>
 
-      <footer className="border-t border-border bg-card py-8">
-        <div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-4 px-4 text-xs text-muted-foreground sm:flex-row sm:px-6">
-          <BrandMark to="/" />
-          <p>WarpDrive Assistant — Grounded Enterprise Knowledge Portal</p>
-          <div className="flex items-center gap-4">
-            <Link to="/login/employee" className="hover:text-foreground">
-              Employee Login
-            </Link>
-            <Link to="/login/admin" className="hover:text-foreground">
-              Admin Login
-            </Link>
-          </div>
+      <footer className="border-t border-border bg-card py-6">
+        <div className="mx-auto max-w-6xl px-4 text-center text-xs text-muted-foreground sm:px-6">
+          <p>Grounded Enterprise Knowledge Portal — Invitation-Only Workplace Assistant</p>
         </div>
       </footer>
     </div>

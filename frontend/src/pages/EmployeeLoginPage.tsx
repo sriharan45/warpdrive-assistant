@@ -28,6 +28,7 @@ const activationSchema = z
     password: z
       .string()
       .min(10, "Password must be at least 10 characters.")
+      .max(128, "Password must not exceed 128 characters.")
       .regex(/[A-Za-z]/, "Password must contain at least one letter.")
       .regex(/\d/, "Password must contain at least one number."),
     confirm_password: z.string().min(1, "Confirm your password."),
@@ -110,7 +111,15 @@ export function EmployeeLoginPage() {
   return (
     <div className="flex min-h-screen flex-col bg-background">
       <header className="flex items-center justify-between border-b border-border px-4 py-3.5 sm:px-6">
-        <BrandMark to="/" />
+        <div className="flex flex-col items-start gap-1">
+          <BrandMark to="/" />
+          <Link
+            to="/"
+            className="inline-flex items-center rounded-sm text-xs font-medium text-muted-foreground transition-colors duration-200 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+          >
+            ← Back to Home
+          </Link>
+        </div>
         <div className="flex items-center gap-2">
           <ThemeToggle />
           <Link to="/login/admin" className="text-sm font-medium text-muted-foreground hover:text-foreground">
@@ -275,7 +284,8 @@ export function EmployeeLoginPage() {
                     id="act-password"
                     type={showPassword ? "text" : "password"}
                     autoComplete="new-password"
-                    placeholder="At least 10 chars, letter + number"
+                    placeholder="Enter a strong password"
+                    aria-describedby="act-password-requirements"
                     className="pr-10"
                     {...activationForm.register("password")}
                   />
@@ -288,6 +298,9 @@ export function EmployeeLoginPage() {
                     {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                   </button>
                 </div>
+                <p id="act-password-requirements" className="text-xs text-muted-foreground">
+                  Note: Password must contain at least one letter and one number, with a minimum length of 10 characters.
+                </p>
                 {activationForm.formState.errors.password && (
                   <p className="text-xs text-destructive">
                     {activationForm.formState.errors.password.message}
