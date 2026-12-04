@@ -66,20 +66,6 @@ export function AdminLayout() {
           </NavLink>
         ))}
       </nav>
-
-      <div className="border-t border-sidebar-border p-3 text-xs">
-        <div className="mb-2 flex items-center justify-between">
-          <div className="min-w-0">
-            <p className="truncate font-semibold text-foreground">{user?.full_name}</p>
-            <p className="truncate text-muted-foreground">{user?.email}</p>
-          </div>
-          <ThemeToggle />
-        </div>
-        <Button variant="outline" size="sm" className="w-full" onClick={() => void logout()}>
-          <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-          Sign out
-        </Button>
-      </div>
     </div>
   );
 
@@ -97,8 +83,8 @@ export function AdminLayout() {
       )}
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-14 items-center justify-between border-b border-border bg-card px-4 sm:px-6">
-          <div className="flex items-center gap-2.5">
+        <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-border bg-card px-4 sm:px-6">
+          <div className="flex min-w-0 items-center gap-2.5">
             <button
               type="button"
               onClick={() => setMobileOpen(true)}
@@ -107,10 +93,25 @@ export function AdminLayout() {
             >
               <Menu className="h-5 w-5" />
             </button>
-            <span className="text-sm font-semibold text-foreground">Administrator Console</span>
+            <span className="truncate text-sm font-semibold text-foreground sm:text-base">
+              Administrator Console
+            </span>
           </div>
-          <div className="flex items-center gap-2 lg:hidden">
+          <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+            <div className="min-w-0 max-w-[140px] text-right text-xs sm:max-w-[220px]">
+              <p className="truncate font-semibold text-foreground">{user?.full_name}</p>
+              <p className="truncate text-muted-foreground">{user?.email}</p>
+            </div>
             <ThemeToggle />
+            <Button
+              variant="outline"
+              size="sm"
+              aria-label="Sign out"
+              onClick={() => void logout()}
+            >
+              <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">Sign out</span>
+            </Button>
           </div>
         </header>
 

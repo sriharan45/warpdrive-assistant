@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/app/AuthContext";
 import { BrandMark } from "@/components/BrandMark";
+import { MarkdownMessage } from "@/components/MarkdownMessage";
 import { EmptyState, ErrorBanner } from "@/components/StateFeedback";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { Badge, Button, Card, Dialog, Input, Skeleton, Textarea } from "@/components/ui";
@@ -409,9 +410,7 @@ export function EmployeeChatPage() {
                         </span>
                       </div>
 
-                      <div className="whitespace-pre-wrap text-sm leading-relaxed text-foreground">
-                        {msg.content}
-                      </div>
+                      <MarkdownMessage content={msg.content} />
 
                       {/* Citations */}
                       {msg.citations.length > 0 && (

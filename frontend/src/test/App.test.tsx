@@ -6,6 +6,7 @@ import { MemoryRouter } from "react-router-dom";
 import { AuthProvider } from "@/app/AuthContext";
 import { ThemeProvider } from "@/app/ThemeContext";
 import { AppRoutes } from "@/App";
+import { MarkdownMessage } from "@/components/MarkdownMessage";
 import { ApiError, getFriendlyErrorMessage, setAccessToken } from "@/services/apiClient";
 
 function renderAppAt(initialEntries: string[]) {
@@ -377,8 +378,13 @@ describe("WarpDrive Assistant Frontend", () => {
 
   it("tests Admin Employee approval code reveal, Document validation, Analytics, Settings, and error translation", async () => {
     const user = userEvent.setup({ applyAccept: false });
+    let logoutCalled = false;
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = String(input);
+      if (url.endsWith("/api/auth/logout")) {
+        logoutCalled = true;
+        return new Response(JSON.stringify({ logged_out: true }), { status: 200 });
+      }
       if (url.endsWith("/api/auth/refresh")) {
         return new Response(
           JSON.stringify({ access_token: "adm-jwt", refresh_token: "r", token_type: "bearer", expires_in: 900 }),
@@ -505,6 +511,25 @@ describe("WarpDrive Assistant Frontend", () => {
     await user.click(screen.getByRole("link", { name: /^Settings$/i }));
     await waitFor(() => expect(screen.getByText(/Key Configured/i)).toBeInTheDocument());
 
+    // Admin Sign Out is positioned in top-right header (not duplicated in sidebar)
+    const adminHeader = document.querySelector("header");
+    const adminSidebar = document.querySelector("aside");
+    expect(adminHeader?.textContent).toContain("Administrator Console");
+    expect(adminHeader?.textContent).toContain("Alice Admin");
+    expect(adminHeader?.textContent).toContain("admin@warp.test");
+    expect(adminHeader?.textContent).toContain("Sign out");
+    expect(adminSidebar?.textContent).toContain("WarpDrive Assistant");
+    expect(adminSidebar?.textContent).not.toContain("Sign out");
+    expect(adminSidebar?.textContent).not.toContain("admin@warp.test");
+    expect(screen.getAllByRole("button", { name: /^Sign out$/i })).toHaveLength(1);
+
+    // Clicking Sign out triggers existing authService.logout -> redirects to Admin Login
+    await user.click(screen.getByRole("button", { name: /^Sign out$/i }));
+    await waitFor(() => {
+      expect(logoutCalled).toBe(true);
+      expect(screen.getByRole("heading", { name: /Administrator Login/i })).toBeInTheDocument();
+    });
+
     // Error translation helper checks
     expect(getFriendlyErrorMessage(new ApiError("timeout", 504))).toMatch(/timed out/i);
     expect(getFriendlyErrorMessage(new ApiError("quota", 429, "rate_limited", 15))).toMatch(/15s/);
@@ -579,5 +604,170 @@ describe("WarpDrive Assistant Frontend", () => {
     expect(screen.getByText(/Administrative Audit Notice/i)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /Remove from view/i }));
     await waitFor(() => expect(screen.queryByText("Hybrid Policy Q")).not.toBeInTheDocument());
+  });
+
+  it("renders Markdown assistant responses cleanly with lists, spacing, copy, citations, and XSS safety", async () => {
+    const user = userEvent.setup();
+    const richAnswer = [
+      "**28 days of standard paid leave per calendar year**",
+      "",
+      "## Standard annual breakdown",
+      "",
+      "Full-time employees receive **28 days** overall, with \\*pro-rated\\* monthly accrual and \\*\\*no hidden fees\\*\\*:",
+      "",
+      "- **18 days** of Annual Paid Time Off (PTO)",
+      "- **10 days** of *paid* sick leave",
+      "",
+      "### Additional leave steps",
+      "",
+      "1. Submit parental leave notices via HR portal.",
+      "2. Report urgent bereavement needs to your manager.",
+      "",
+      "Also visit [Official Handbook](https://warpdrive.example/handbook) and ignore [xss](javascript:alert(1)).",
+      "",
+      "<script>alert(1)</script><img src=x onerror=alert(1)>",
+    ].join("\n");
+
+    const { container } = render(<MarkdownMessage content={richAnswer} />);
+    const root = container.firstElementChild as HTMLElement;
+    expect(root.className).toContain("space-y-3");
+
+    // Prominent bold conclusion, bold/italic spans, headings, bullet & numbered lists
+    const strongTexts = Array.from(container.querySelectorAll("strong")).map((el) => el.textContent);
+    expect(strongTexts).toContain("28 days of standard paid leave per calendar year");
+    expect(strongTexts).toContain("18 days");
+    expect(strongTexts).toContain("no hidden fees");
+
+    const emTexts = Array.from(container.querySelectorAll("em")).map((el) => el.textContent);
+    expect(emTexts).toContain("pro-rated");
+    expect(emTexts).toContain("paid");
+
+    expect(container.querySelectorAll("ul li")).toHaveLength(2);
+    expect(container.querySelectorAll("ol li")).toHaveLength(2);
+    expect(container.querySelector("h3")?.textContent).toBe("Standard annual breakdown");
+    expect(container.querySelector("h4")?.textContent).toBe("Additional leave steps");
+    expect(container.querySelectorAll("p").length).toBeGreaterThanOrEqual(3);
+
+    // Zero raw markdown markers (**, \*\*, \*) and zero XSS execution
+    const renderedText = container.textContent ?? "";
+    expect(renderedText).not.toContain("**");
+    expect(renderedText).not.toContain("\\*");
+    expect(container.querySelectorAll("script, img")).toHaveLength(0);
+
+    const anchors = Array.from(container.querySelectorAll("a"));
+    expect(anchors).toHaveLength(1);
+    expect(anchors[0]).toHaveAttribute("href", "https://warpdrive.example/handbook");
+    expect(anchors[0]).toHaveAttribute("rel", "noopener noreferrer");
+
+    cleanup();
+
+    // End-to-end inside EmployeeChatPage: renders Markdown answer + Copy + clickable citation + feedback
+    const writeTextSpy = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextSpy },
+      configurable: true,
+    });
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/auth/refresh")) {
+        return new Response(
+          JSON.stringify({ access_token: "emp-jwt", refresh_token: "r", token_type: "bearer", expires_in: 900 }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/api/auth/me")) {
+        return new Response(
+          JSON.stringify({
+            id: "u-emp",
+            email: "emp@warp.test",
+            full_name: "Bob Employee",
+            role: "employee",
+            is_active: true,
+            created_at: "2026-12-02T00:00:00Z",
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/api/chat/conversations?")) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: "c-md-1",
+                title: "Stolen laptop question",
+                message_count: 2,
+                created_at: "2026-12-02T00:00:00Z",
+                updated_at: "2026-12-02T00:00:00Z",
+              },
+            ],
+            total: 1,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/api/chat/conversations/c-md-1")) {
+        return new Response(
+          JSON.stringify({
+            id: "c-md-1",
+            title: "Stolen laptop question",
+            created_at: "2026-12-02T00:00:00Z",
+            updated_at: "2026-12-02T00:00:01Z",
+            messages: [
+              {
+                id: "m-u-1",
+                role: "user",
+                content: "What should I do if my company laptop is stolen?",
+                citations: [],
+                created_at: "2026-12-02T00:00:00Z",
+              },
+              {
+                id: "m-a-1",
+                role: "assistant",
+                content:
+                  "**Within 60 minutes**\n\nIf your company laptop is stolen, report it to the InfoSec Hotline within **60 minutes**.\n\n- Trigger remote wipe\n- Change SSO password",
+                provider: "gemini",
+                model_name: "gemini-3.5-flash-lite",
+                latency_ms: 310,
+                citations: [
+                  {
+                    id: "cit-sec-1",
+                    document_id: "doc-sec-1",
+                    document_title: "IT Security Procedure",
+                    chunk_id: "chunk-sec-1",
+                    original_filename: "it_security.pdf",
+                    page_number: 1,
+                    supporting_excerpt: "Report within 60 minutes for immediate remote wipe.",
+                    source_relevance_score: 0.94,
+                  },
+                ],
+                feedback: null,
+                created_at: "2026-12-02T00:00:01Z",
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    renderAppAt(["/employee/chat"]);
+    await waitFor(() => expect(screen.getByText("Stolen laptop question")).toBeInTheDocument());
+    await user.click(screen.getByText("Stolen laptop question"));
+
+    await waitFor(() => expect(screen.getByText("Within 60 minutes")).toBeInTheDocument());
+    expect(document.querySelector("ul li")).toBeInTheDocument();
+    expect(screen.getByText("IT Security Procedure")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /^Copy$/i }));
+    expect(writeTextSpy).toHaveBeenCalledWith(
+      expect.stringContaining("**Within 60 minutes**"),
+    );
+
+    await user.click(screen.getByText("IT Security Procedure"));
+    await waitFor(() =>
+      expect(screen.getByText(/Report within 60 minutes for immediate remote wipe/i)).toBeInTheDocument(),
+    );
   });
 });
