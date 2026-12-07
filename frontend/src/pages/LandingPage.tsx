@@ -57,8 +57,8 @@ export function LandingPage() {
             <h1 className="mx-auto max-w-2xl text-2xl font-bold tracking-tight text-foreground sm:text-3xl lg:text-4xl lg:leading-tight">
               Welcome! I&apos;m your WarpDrive Knowledge Assistant.
             </h1>
-            <p className="mx-auto mt-3.5 max-w-5xl text-base leading-relaxed text-slate-600 dark:text-muted-foreground sm:text-[1.0625rem]">
-              I&apos;m here to help you find answers to your questions about WarpDrive&apos;s internal policies, employee handbooks, HR guidelines, and IT procedures.
+            <p className="mx-auto mt-3.5 max-w-4xl text-balance text-base leading-relaxed text-slate-600 dark:text-muted-foreground sm:text-[1.0625rem]">
+              I&apos;m here to answer your questions about WarpDrive&apos;s internal policies, employee handbooks, HR guidelines, and IT procedures.
             </p>
             <p className="mx-auto mt-4 max-w-xl text-sm font-semibold tracking-tight text-primary sm:text-base">
               Your questions. Your company&apos;s knowledge. Clear and trusted answers.
