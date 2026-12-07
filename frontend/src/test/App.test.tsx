@@ -43,14 +43,15 @@ describe("WarpDrive Assistant Frontend", () => {
     const user = userEvent.setup();
     renderAppAt(["/"]);
 
+    expect(screen.queryByText(/Enterprise RAG Knowledge Assistant/i)).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/Whether you have questions about leave policies/i),
+    ).not.toBeInTheDocument();
     expect(
       screen.getByRole("heading", { name: /Welcome! I'm your WarpDrive Knowledge Assistant\./i }),
     ).toBeInTheDocument();
     expect(
       screen.getByText(/internal policies, employee handbooks, HR guidelines, and IT procedures/i),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText(/leave policies, company rules, employee benefits, or IT support/i),
     ).toBeInTheDocument();
     expect(
       screen.getByText(/Your questions\. Your company's knowledge\. Clear and trusted answers\./i),

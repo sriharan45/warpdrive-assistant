@@ -4,13 +4,12 @@ import {
   FileSearch,
   Lock,
   ShieldCheck,
-  Sparkles,
   UserCheck,
 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { BrandMark } from "@/components/BrandMark";
 import { ThemeToggle } from "@/components/ThemeToggle";
-import { Badge, Card } from "@/components/ui";
+import { Card } from "@/components/ui";
 import { cn } from "@/utils/cn";
 
 const NAV_LOGIN_BUTTON_CLASS = cn(
@@ -25,7 +24,7 @@ export function LandingPage() {
   return (
     <div className="min-h-screen bg-background text-foreground">
       {/* Header Navigation */}
-      <header className="sticky top-0 z-40 border-b border-border/90 bg-card/90 backdrop-blur-md shadow-[0_1px_2px_0_rgb(15_23_42/0.04)] dark:border-border/80 dark:bg-background/85 dark:shadow-none">
+      <header className="sticky top-0 z-40 border-b border-slate-200/90 bg-white/95 backdrop-blur-md shadow-[0_1px_3px_0_rgb(15_23_42/0.06)] dark:border-border/80 dark:bg-background/85 dark:shadow-none">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-3.5 sm:px-6">
           <BrandMark to="/" />
           <nav aria-label="Main navigation" className="hidden items-center gap-6 text-sm text-muted-foreground md:flex">
@@ -53,34 +52,25 @@ export function LandingPage() {
 
       {/* Hero Section */}
       <main>
-        <section className="relative overflow-hidden border-b border-border bg-gradient-to-b from-indigo-50/90 via-indigo-50/35 to-background py-14 dark:from-indigo-950/25 dark:via-background dark:to-background sm:py-20">
-          <div className="mx-auto max-w-4xl px-4 text-center sm:px-6">
-            <Badge className="mb-5 px-3 py-1 text-xs">
-              <Sparkles className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
-              Enterprise RAG Knowledge Assistant
-            </Badge>
-            <h1 className="mx-auto max-w-3xl text-3xl font-bold tracking-tight text-foreground sm:text-4xl lg:text-[2.75rem] lg:leading-[1.15]">
+        <section className="relative border-b border-indigo-200/70 bg-[#eef0fa] bg-gradient-to-b from-[#eaedfc] via-[#eef0f9] to-[#e7eaf6] py-10 dark:border-border dark:bg-background dark:from-indigo-950/25 dark:via-background dark:to-background sm:py-14">
+          <div className="mx-auto max-w-3xl px-4 text-center sm:px-6">
+            <h1 className="mx-auto max-w-2xl text-2xl font-bold tracking-tight text-foreground sm:text-3xl lg:text-4xl lg:leading-tight">
               Welcome! I&apos;m your WarpDrive Knowledge Assistant.
             </h1>
-            <div className="mx-auto mt-6 max-w-2xl space-y-4 text-base leading-relaxed text-muted-foreground sm:text-lg">
-              <p>
-                I&apos;m here to help you find answers to your questions about WarpDrive&apos;s internal policies, employee handbooks, HR guidelines, and IT procedures.
-              </p>
-              <p>
-                Whether you have questions about leave policies, company rules, employee benefits, or IT support, just ask me! I&apos;ll provide clear, reliable answers based on approved company documents, along with references to the relevant sources.
-              </p>
-            </div>
-            <p className="mx-auto mt-7 max-w-xl text-sm font-semibold tracking-tight text-primary sm:text-base">
+            <p className="mx-auto mt-3.5 max-w-2xl text-base leading-relaxed text-slate-600 dark:text-muted-foreground sm:text-[1.0625rem]">
+              I&apos;m here to help you find answers to your questions about WarpDrive&apos;s internal policies, employee handbooks, HR guidelines, and IT procedures.
+            </p>
+            <p className="mx-auto mt-4 max-w-xl text-sm font-semibold tracking-tight text-primary sm:text-base">
               Your questions. Your company&apos;s knowledge. Clear and trusted answers.
             </p>
-            <p className="mx-auto mt-4 max-w-xl text-xs leading-relaxed text-muted-foreground">
+            <p className="mx-auto mt-3 max-w-xl text-xs font-medium leading-relaxed text-slate-500 dark:text-muted-foreground">
               Access is invitation-only and requires administrator approval. Public self-registration is disabled.
             </p>
           </div>
         </section>
 
         {/* Key Features */}
-        <section id="features" className="mx-auto max-w-6xl px-4 py-16 sm:px-6">
+        <section id="features" className="mx-auto max-w-6xl px-4 py-14 sm:px-6">
           <div className="mb-10 max-w-2xl">
             <h2 className="text-2xl font-bold tracking-tight text-foreground sm:text-3xl">
               Built for trustworthy workplace knowledge retrieval
@@ -130,7 +120,7 @@ export function LandingPage() {
         </section>
 
         {/* How It Works */}
-        <section id="how-it-works" className="border-y border-border bg-secondary/55 py-16 dark:bg-muted/40">
+        <section id="how-it-works" className="border-y border-slate-200/90 bg-slate-50/90 py-14 dark:border-border dark:bg-muted/40">
           <div className="mx-auto max-w-6xl px-4 sm:px-6">
             <h2 className="text-2xl font-bold tracking-tight text-foreground sm:text-3xl">How WarpDrive Assistant works</h2>
             <div className="mt-8 grid gap-6 md:grid-cols-3">
@@ -160,7 +150,7 @@ export function LandingPage() {
         </section>
 
         {/* Privacy & Security */}
-        <section id="privacy-security" className="mx-auto max-w-6xl px-4 py-16 sm:px-6">
+        <section id="privacy-security" className="mx-auto max-w-6xl px-4 py-14 sm:px-6">
           <div className="grid gap-8 lg:grid-cols-2 lg:items-center">
             <div>
               <div className="mb-3 inline-flex items-center gap-2 text-sm font-medium text-primary">
@@ -191,7 +181,7 @@ export function LandingPage() {
         </section>
       </main>
 
-      <footer className="border-t border-border bg-card py-6">
+      <footer className="border-t border-slate-200/90 bg-white py-6 dark:border-border dark:bg-card">
         <div className="mx-auto max-w-6xl px-4 text-center text-xs text-muted-foreground sm:px-6">
           <p>Grounded Enterprise Knowledge Portal — Invitation-Only Workplace Assistant</p>
         </div>
