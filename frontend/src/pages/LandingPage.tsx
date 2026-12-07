@@ -53,11 +53,11 @@ export function LandingPage() {
       {/* Hero Section */}
       <main>
         <section className="relative border-b border-indigo-200/70 bg-[#eef0fa] bg-gradient-to-b from-[#eaedfc] via-[#eef0f9] to-[#e7eaf6] py-10 dark:border-border dark:bg-background dark:from-indigo-950/25 dark:via-background dark:to-background sm:py-14">
-          <div className="mx-auto max-w-3xl px-4 text-center sm:px-6">
+          <div className="mx-auto max-w-4xl px-4 text-center sm:px-6">
             <h1 className="mx-auto max-w-2xl text-2xl font-bold tracking-tight text-foreground sm:text-3xl lg:text-4xl lg:leading-tight">
               Welcome! I&apos;m your WarpDrive Knowledge Assistant.
             </h1>
-            <p className="mx-auto mt-3.5 max-w-2xl text-base leading-relaxed text-slate-600 dark:text-muted-foreground sm:text-[1.0625rem]">
+            <p className="mx-auto mt-3.5 max-w-4xl text-base leading-relaxed text-slate-600 dark:text-muted-foreground sm:text-[1.0625rem]">
               I&apos;m here to help you find answers to your questions about WarpDrive&apos;s internal policies, employee handbooks, HR guidelines, and IT procedures.
             </p>
             <p className="mx-auto mt-4 max-w-xl text-sm font-semibold tracking-tight text-primary sm:text-base">
