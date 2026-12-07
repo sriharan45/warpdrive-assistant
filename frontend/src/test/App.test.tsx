@@ -44,7 +44,19 @@ describe("WarpDrive Assistant Frontend", () => {
     renderAppAt(["/"]);
 
     expect(
-      screen.getByText(/Instant answers from approved company documents/i),
+      screen.getByRole("heading", { name: /Welcome! I'm your WarpDrive Knowledge Assistant\./i }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/internal policies, employee handbooks, HR guidelines, and IT procedures/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/leave policies, company rules, employee benefits, or IT support/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Your questions\. Your company's knowledge\. Clear and trusted answers\./i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Access is invitation-only and requires administrator approval\. Public self-registration is disabled\./i),
     ).toBeInTheDocument();
     expect(screen.getAllByRole("link", { name: /^Admin Login$/i })).toHaveLength(1);
     expect(screen.getAllByRole("link", { name: /^Employee Login$/i })).toHaveLength(1);
@@ -53,19 +65,16 @@ describe("WarpDrive Assistant Frontend", () => {
     expect(screen.getByText(/Privacy & Security Architecture/i)).toBeInTheDocument();
     const empLink = screen.getByRole("link", { name: /^Employee Login$/i });
     const admLink = screen.getByRole("link", { name: /^Admin Login$/i });
-    expect(empLink.className).toContain("bg-purple-50");
-    expect(empLink.className).toContain("border-purple-200");
-    expect(empLink.className).toContain("text-purple-700");
-    expect(empLink.className).toContain("hover:bg-purple-100");
-    expect(empLink.className).toContain("duration-200");
-    expect(empLink.className).toContain("focus-visible:ring-2");
-
-    expect(admLink.className).toContain("bg-white");
-    expect(admLink.className).toContain("border-slate-200");
-    expect(admLink.className).toContain("text-slate-700");
-    expect(admLink.className).toContain("hover:bg-slate-100");
-    expect(admLink.className).toContain("duration-200");
-    expect(admLink.className).toContain("focus-visible:ring-2");
+    expect(empLink.className).toBe(admLink.className);
+    for (const loginLink of [empLink, admLink]) {
+      expect(loginLink.className).toContain("bg-purple-50");
+      expect(loginLink.className).toContain("border-purple-200");
+      expect(loginLink.className).toContain("text-purple-700");
+      expect(loginLink.className).toContain("hover:bg-purple-100");
+      expect(loginLink.className).toContain("hover:shadow-md");
+      expect(loginLink.className).toContain("duration-200");
+      expect(loginLink.className).toContain("focus-visible:ring-2");
+    }
     expect(screen.queryByRole("link", { name: /sign up|register/i })).not.toBeInTheDocument();
 
     const toggle = screen.getByRole("button", { name: /switch to dark theme/i });
@@ -164,7 +173,8 @@ describe("WarpDrive Assistant Frontend", () => {
     await waitFor(() => expect(screen.getByLabelText(/Email address/i)).toBeInTheDocument());
     const adminBackLink = screen.getByRole("link", { name: /← Back to Home/i });
     expect(adminBackLink).toHaveAttribute("href", "/");
-    expect(document.querySelector("header")?.textContent).toContain("← Back to Home");
+    expect(document.querySelector("header")?.textContent).not.toContain("← Back to Home");
+    expect(document.querySelector("header")?.nextElementSibling?.textContent).toContain("← Back to Home");
 
     const pwdInput = screen.getByLabelText(/^Password$/i);
     expect(pwdInput).toHaveAttribute("type", "password");
@@ -311,7 +321,8 @@ describe("WarpDrive Assistant Frontend", () => {
     await waitFor(() => expect(screen.getByLabelText(/Work email address/i)).toBeInTheDocument());
     const empBackLink = screen.getByRole("link", { name: /← Back to Home/i });
     expect(empBackLink).toHaveAttribute("href", "/");
-    expect(document.querySelector("header")?.textContent).toContain("← Back to Home");
+    expect(document.querySelector("header")?.textContent).not.toContain("← Back to Home");
+    expect(document.querySelector("header")?.nextElementSibling?.textContent).toContain("← Back to Home");
 
     // Step 1: unapproved email blocked
     await user.type(screen.getByLabelText(/Work email address/i), "denied@warp.test");

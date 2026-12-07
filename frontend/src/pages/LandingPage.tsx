@@ -13,48 +13,38 @@ import { ThemeToggle } from "@/components/ThemeToggle";
 import { Badge, Card } from "@/components/ui";
 import { cn } from "@/utils/cn";
 
+const NAV_LOGIN_BUTTON_CLASS = cn(
+  "inline-flex h-8 shrink-0 items-center justify-center whitespace-nowrap rounded-md border px-3 text-xs font-semibold",
+  "border-purple-200 bg-purple-50 text-purple-700 shadow-sm",
+  "transition-all duration-200 ease-out hover:border-purple-400 hover:bg-purple-100 hover:text-purple-800 hover:shadow-md",
+  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-500/60 focus-visible:ring-offset-2 focus-visible:ring-offset-background",
+  "dark:border-purple-500/40 dark:bg-purple-950/50 dark:text-purple-200 dark:hover:border-purple-400/70 dark:hover:bg-purple-900/60 dark:hover:text-purple-100",
+);
+
 export function LandingPage() {
   return (
     <div className="min-h-screen bg-background text-foreground">
       {/* Header Navigation */}
-      <header className="sticky top-0 z-40 border-b border-border/80 bg-background/85 backdrop-blur-md">
-        <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3.5 sm:px-6">
+      <header className="sticky top-0 z-40 border-b border-border/90 bg-card/90 backdrop-blur-md shadow-[0_1px_2px_0_rgb(15_23_42/0.04)] dark:border-border/80 dark:bg-background/85 dark:shadow-none">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-3.5 sm:px-6">
           <BrandMark to="/" />
           <nav aria-label="Main navigation" className="hidden items-center gap-6 text-sm text-muted-foreground md:flex">
-            <a href="#features" className="hover:text-foreground">
+            <a href="#features" className="transition-colors hover:text-foreground">
               Features
             </a>
-            <a href="#how-it-works" className="hover:text-foreground">
+            <a href="#how-it-works" className="transition-colors hover:text-foreground">
               How it works
             </a>
-            <a href="#privacy-security" className="hover:text-foreground">
+            <a href="#privacy-security" className="transition-colors hover:text-foreground">
               Privacy &amp; Security
             </a>
           </nav>
-          <div className="flex items-center gap-2 sm:gap-3">
+          <div className="ml-auto flex items-center gap-2 sm:gap-3">
             <ThemeToggle />
-            <Link
-              to="/login/employee"
-              className={cn(
-                "inline-flex h-8 items-center justify-center rounded-md border px-3 text-xs font-semibold",
-                "border-purple-200 bg-purple-50 text-purple-700 shadow-sm",
-                "transition-all duration-200 ease-out hover:border-purple-400 hover:bg-purple-100 hover:text-purple-800 hover:shadow-md",
-                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-500/60 focus-visible:ring-offset-2 focus-visible:ring-offset-background",
-                "dark:border-purple-500/40 dark:bg-purple-950/50 dark:text-purple-200 dark:hover:border-purple-400/70 dark:hover:bg-purple-900/60 dark:hover:text-purple-100",
-              )}
-            >
+            <Link to="/login/employee" className={NAV_LOGIN_BUTTON_CLASS}>
               Employee Login
             </Link>
-            <Link
-              to="/login/admin"
-              className={cn(
-                "inline-flex h-8 items-center justify-center rounded-md border px-3 text-xs font-medium",
-                "border-slate-200 bg-white text-slate-700 shadow-xs",
-                "transition-all duration-200 ease-out hover:border-slate-400 hover:bg-slate-100 hover:text-slate-900 hover:shadow-md",
-                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400/70 focus-visible:ring-offset-2 focus-visible:ring-offset-background",
-                "dark:border-slate-700 dark:bg-slate-900/90 dark:text-slate-200 dark:hover:border-slate-500 dark:hover:bg-slate-800 dark:hover:text-white",
-              )}
-            >
+            <Link to="/login/admin" className={NAV_LOGIN_BUTTON_CLASS}>
               Admin Login
             </Link>
           </div>
@@ -63,20 +53,28 @@ export function LandingPage() {
 
       {/* Hero Section */}
       <main>
-        <section className="relative overflow-hidden border-b border-border bg-gradient-to-b from-indigo-50/70 via-background to-background py-16 dark:from-indigo-950/25 sm:py-24">
-          <div className="mx-auto max-w-5xl px-4 text-center sm:px-6">
+        <section className="relative overflow-hidden border-b border-border bg-gradient-to-b from-indigo-50/90 via-indigo-50/35 to-background py-14 dark:from-indigo-950/25 dark:via-background dark:to-background sm:py-20">
+          <div className="mx-auto max-w-4xl px-4 text-center sm:px-6">
             <Badge className="mb-5 px-3 py-1 text-xs">
               <Sparkles className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
               Enterprise RAG Knowledge Assistant
             </Badge>
-            <h1 className="mx-auto max-w-3xl text-3xl font-bold tracking-tight text-foreground sm:text-5xl sm:leading-tight">
-              Instant answers from approved company documents, backed by verifiable citations.
+            <h1 className="mx-auto max-w-3xl text-3xl font-bold tracking-tight text-foreground sm:text-4xl lg:text-[2.75rem] lg:leading-[1.15]">
+              Welcome! I&apos;m your WarpDrive Knowledge Assistant.
             </h1>
-            <p className="mx-auto mt-5 max-w-2xl text-base text-muted-foreground sm:text-lg">
-              WarpDrive Assistant connects your organization&apos;s internal handbooks, HR policies, and IT runbooks to a citation-first assistant. Every answer links straight to the supporting document excerpt—and refuses clearly when evidence is absent.
+            <div className="mx-auto mt-6 max-w-2xl space-y-4 text-base leading-relaxed text-muted-foreground sm:text-lg">
+              <p>
+                I&apos;m here to help you find answers to your questions about WarpDrive&apos;s internal policies, employee handbooks, HR guidelines, and IT procedures.
+              </p>
+              <p>
+                Whether you have questions about leave policies, company rules, employee benefits, or IT support, just ask me! I&apos;ll provide clear, reliable answers based on approved company documents, along with references to the relevant sources.
+              </p>
+            </div>
+            <p className="mx-auto mt-7 max-w-xl text-sm font-semibold tracking-tight text-primary sm:text-base">
+              Your questions. Your company&apos;s knowledge. Clear and trusted answers.
             </p>
-            <p className="mt-6 text-xs text-muted-foreground">
-              Access is invitation-only via manual administrator approval. Public self-registration is disabled.
+            <p className="mx-auto mt-4 max-w-xl text-xs leading-relaxed text-muted-foreground">
+              Access is invitation-only and requires administrator approval. Public self-registration is disabled.
             </p>
           </div>
         </section>
@@ -93,7 +91,7 @@ export function LandingPage() {
           </div>
           <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
             <Card className="p-5 transition-shadow hover:shadow-md">
-              <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-lg bg-primary/10 text-primary">
+              <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-lg bg-primary/10 text-primary ring-1 ring-primary/15">
                 <FileSearch className="h-5 w-5" aria-hidden="true" />
               </div>
               <h3 className="font-semibold text-foreground">Semantic Policy Search</h3>
@@ -102,7 +100,7 @@ export function LandingPage() {
               </p>
             </Card>
             <Card className="p-5 transition-shadow hover:shadow-md">
-              <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-lg bg-primary/10 text-primary">
+              <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-lg bg-primary/10 text-primary ring-1 ring-primary/15">
                 <BookOpenCheck className="h-5 w-5" aria-hidden="true" />
               </div>
               <h3 className="font-semibold text-foreground">Verifiable Source Citations</h3>
@@ -111,7 +109,7 @@ export function LandingPage() {
               </p>
             </Card>
             <Card className="p-5 transition-shadow hover:shadow-md">
-              <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-lg bg-primary/10 text-primary">
+              <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-lg bg-primary/10 text-primary ring-1 ring-primary/15">
                 <UserCheck className="h-5 w-5" aria-hidden="true" />
               </div>
               <h3 className="font-semibold text-foreground">Approval &amp; Activation Codes</h3>
@@ -120,7 +118,7 @@ export function LandingPage() {
               </p>
             </Card>
             <Card className="p-5 transition-shadow hover:shadow-md">
-              <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-lg bg-primary/10 text-primary">
+              <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-lg bg-primary/10 text-primary ring-1 ring-primary/15">
                 <ShieldCheck className="h-5 w-5" aria-hidden="true" />
               </div>
               <h3 className="font-semibold text-foreground">Administrative Governance</h3>
@@ -132,7 +130,7 @@ export function LandingPage() {
         </section>
 
         {/* How It Works */}
-        <section id="how-it-works" className="border-y border-border bg-muted/40 py-16">
+        <section id="how-it-works" className="border-y border-border bg-secondary/55 py-16 dark:bg-muted/40">
           <div className="mx-auto max-w-6xl px-4 sm:px-6">
             <h2 className="text-2xl font-bold tracking-tight text-foreground sm:text-3xl">How WarpDrive Assistant works</h2>
             <div className="mt-8 grid gap-6 md:grid-cols-3">

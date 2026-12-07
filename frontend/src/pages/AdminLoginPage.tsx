@@ -5,9 +5,8 @@ import { useForm } from "react-hook-form";
 import { Link, Navigate, useNavigate } from "react-router-dom";
 import { z } from "zod";
 import { useAuth } from "@/app/AuthContext";
-import { BrandMark } from "@/components/BrandMark";
+import { LoginHeader } from "@/components/LoginHeader";
 import { ErrorBanner } from "@/components/StateFeedback";
-import { ThemeToggle } from "@/components/ThemeToggle";
 import { Button, Card, Input, Label } from "@/components/ui";
 import { getFriendlyErrorMessage } from "@/services/apiClient";
 import { authService } from "@/services/authService";
@@ -58,25 +57,9 @@ export function AdminLoginPage() {
 
   return (
     <div className="flex min-h-screen flex-col bg-background">
-      <header className="flex items-center justify-between border-b border-border px-4 py-3.5 sm:px-6">
-        <div className="flex flex-col items-start gap-1">
-          <BrandMark to="/" />
-          <Link
-            to="/"
-            className="inline-flex items-center rounded-sm text-xs font-medium text-muted-foreground transition-colors duration-200 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 focus-visible:ring-offset-2 focus-visible:ring-offset-background"
-          >
-            ← Back to Home
-          </Link>
-        </div>
-        <div className="flex items-center gap-2">
-          <ThemeToggle />
-          <Link to="/login/employee" className="text-sm font-medium text-muted-foreground hover:text-foreground">
-            Employee Login
-          </Link>
-        </div>
-      </header>
+      <LoginHeader alternateLoginTo="/login/employee" alternateLoginLabel="Employee Login" />
 
-      <main className="flex flex-1 items-center justify-center p-4">
+      <main className="flex flex-1 items-center justify-center px-4 pb-8 pt-4 sm:px-6">
         <Card className="w-full max-w-md p-6 sm:p-8">
           <div className="mb-6 flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-primary/15 text-primary">

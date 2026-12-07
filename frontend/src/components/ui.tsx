@@ -88,7 +88,10 @@ export function Label({
 export function Card({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
   return (
     <div
-      className={cn("rounded-xl border border-border bg-card text-card-foreground shadow-sm", className)}
+      className={cn(
+        "rounded-xl border border-border/90 bg-card text-card-foreground shadow-[0_1px_3px_0_rgb(15_23_42/0.05),0_1px_2px_-1px_rgb(15_23_42/0.04)] dark:border-border dark:shadow-sm",
+        className,
+      )}
       {...props}
     />
   );
