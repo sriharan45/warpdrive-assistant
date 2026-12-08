@@ -68,7 +68,7 @@ def build_rag_context(
     *,
     max_context_chars: int = 3000,
     max_chunks: int = 5,
-    snippet_chars: int = 220,
+    snippet_chars: int = 1200,
 ) -> BuiltRAGContext:
     """Combine retrieved chunks safely within char/chunk caps while recording any truncation."""
     if isinstance(max_context_chars, bool) or not isinstance(max_context_chars, int) or max_context_chars < 100:
@@ -130,11 +130,13 @@ def build_rag_context(
         total_chars += separator_len + len(block)
 
         raw_snippet = re.sub(r"\s+", " ", chunk.content).strip()
-        snippet = (
-            raw_snippet[: snippet_chars - 3].rstrip() + "..."
-            if len(raw_snippet) > snippet_chars
-            else raw_snippet
-        )
+        if len(raw_snippet) > snippet_chars:
+            cutoff = raw_snippet.rfind(" ", 0, max(1, snippet_chars - 3))
+            if cutoff < snippet_chars // 2:
+                cutoff = max(1, snippet_chars - 3)
+            snippet = raw_snippet[:cutoff].rstrip() + "..."
+        else:
+            snippet = raw_snippet
         citations.append(
             CitationItem(
                 document_id=chunk.document_id,
