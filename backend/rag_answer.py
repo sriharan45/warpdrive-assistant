@@ -625,7 +625,7 @@ def _select_supporting_citations(
     chunk_bigrams = [_distinctive_bigrams(ch.content) for ch in chunks]
 
     sentences = _split_answer_sentences(answer_text)
-    verified_indices: set[int] = set()
+    claim_unit_supporters: list[set[int]] = []
     has_specific_claims = False
 
     for sent in sentences:
@@ -642,7 +642,7 @@ def _select_supporting_citations(
                 if not candidates:
                     continue
                 if not s_tokens:
-                    verified_indices.update(candidates)
+                    claim_unit_supporters.append(set(candidates))
                     continue
 
                 scored = [
@@ -657,27 +657,78 @@ def _select_supporting_citations(
                 if max_score < 1:
                     # Reject numeric matches with zero topical overlap (e.g. "3-day hybrid" vs "3 consecutive days medical certificate")
                     continue
-                if max_score >= 2:
-                    verified_indices.update(
-                        idx for idx, score in scored if score >= max(2, max_score - 1)
-                    )
-                else:
-                    verified_indices.update(idx for idx, score in scored if score >= 1)
+                # Keep only the strongest topically aligned chunk(s) supporting this claim
+                winners = {idx for idx, score in scored if score == max_score}
+                if allow_arithmetic_sum and len(candidates) > len(winners):
+                    # Preserve all chunks that contributed to a verified arithmetic sum
+                    direct_match = any(_chunk_supports_claim(claim, chunks[i].content) for i in candidates)
+                    if not direct_match:
+                        winners = set(candidates)
+                claim_unit_supporters.append(winners)
             continue
 
         if s_tokens or s_bigrams:
             has_specific_claims = True
+            scored_non_num: list[tuple[int, int]] = []
             for idx in range(len(chunks)):
                 tok_hits = len(s_tokens & chunk_tokens[idx])
                 bigram_hits = len(s_bigrams & chunk_bigrams[idx])
                 # Require >= 2 distinctive tokens or a distinctive phrase bigram so one stray word never qualifies
                 if tok_hits >= 2 or bigram_hits >= 1:
-                    verified_indices.add(idx)
+                    scored_non_num.append((idx, tok_hits + 2 * bigram_hits))
+            if scored_non_num:
+                max_non_num = max(score for _, score in scored_non_num)
+                claim_unit_supporters.append(
+                    {idx for idx, score in scored_non_num if score == max_non_num}
+                )
 
-    if verified_indices:
-        # Validate Gemini [SOURCES: ...] suggestions against independent content verification:
-        # keep only verified chunks; if none of the suggested indices are verified, return all verified chunks.
-        return [built.citations[idx] for idx in sorted(verified_indices)]
+    if claim_unit_supporters:
+        # Build minimal claim-covering citation set so chunks that only overlap on an already-covered
+        # introductory statement (e.g. carryover/parental chunk on "take sick leave") are omitted.
+        covered_by_chunk: dict[int, set[int]] = {}
+        for unit_idx, supporters in enumerate(claim_unit_supporters):
+            for chunk_idx in supporters:
+                covered_by_chunk.setdefault(chunk_idx, set()).add(unit_idx)
+
+        selected: set[int] = set()
+        uncovered_units: set[int] = set(range(len(claim_unit_supporters)))
+
+        # 1. Retain every chunk that is the sole supporter of at least one claim unit.
+        for unit_idx, supporters in enumerate(claim_unit_supporters):
+            if len(supporters) == 1:
+                selected.update(supporters)
+
+        for chunk_idx in selected:
+            uncovered_units -= covered_by_chunk[chunk_idx]
+
+        # 2. Greedily cover any remaining claim units not yet covered by essential chunks (preserving ties).
+        while uncovered_units:
+            best_gain = 0
+            best_chunks: list[int] = []
+            for chunk_idx, units in covered_by_chunk.items():
+                if chunk_idx in selected:
+                    continue
+                gain = len(units & uncovered_units)
+                if gain > best_gain:
+                    best_gain = gain
+                    best_chunks = [chunk_idx]
+                elif gain == best_gain and gain > 0:
+                    best_chunks.append(chunk_idx)
+            if best_gain == 0:
+                break
+            # If tied candidates cover identical remaining units, keep all tied chunks;
+            # otherwise pick the first (highest retrieval rank) to advance minimal cover.
+            first_units = covered_by_chunk[best_chunks[0]] & uncovered_units
+            if all((covered_by_chunk[c] & uncovered_units) == first_units for c in best_chunks):
+                for c in best_chunks:
+                    selected.add(c)
+                uncovered_units -= first_units
+            else:
+                selected.add(best_chunks[0])
+                uncovered_units -= first_units
+
+        # Validate Gemini [SOURCES: ...] suggestions against the verified covering set.
+        return [built.citations[idx] for idx in sorted(selected)]
 
     if has_specific_claims:
         # Answer asserts specific factual claims/terms with zero supporting chunks -> never attach unrelated citations

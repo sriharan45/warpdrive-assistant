@@ -474,6 +474,104 @@ class TestPhase32RAGCitationsAndGrounding(unittest.TestCase):
         self.assertEqual(r_unsupp.status_code, 200)
         self.assertEqual(r_unsupp.json()["citations"], [])
 
+    def test_07_three_chunks_carryover_parental_chunk_omitted_when_unmentioned(self) -> None:
+        att_id = self._add_doc(
+            "Attendance & Time-Off Reporting Policy",
+            "attendance_p32.txt",
+            (
+                "2. Unplanned Absence Reporting: If an employee cannot start work by 10:00 AM due to illness "
+                "or emergency, they must notify their direct manager in the HR Portal and log sick leave before 10:00 AM."
+            ),
+            "1",
+        )
+
+        # Two chunks belonging to the same Employee Leave Policy document (simulating chunk_overlap=100)
+        leave_chunk0_text = (
+            "1. Annual Paid Time Off (PTO): Full-time employees accrue 18 days of PTO per calendar year. "
+            "2. Sick Leave: Employees receive 10 paid sick days annually. A medical certificate is required "
+            "for absences exceeding 3 consecutive working days."
+        )
+        leave_chunk1_text = (
+            "for absences exceeding 3 consecutive working days. Unused sick leave does not carry over and "
+            "is not paid out upon separation.\n\n"
+            "3. Parental & Bereavement Leave: Primary caregivers receive 16 weeks of 100% paid parental leave; "
+            "secondary caregivers receive 6 weeks paid leave. Bereavement leave provides up to 5 paid working days."
+        )
+        with self.factory() as s:
+            leave_doc = Document(
+                title="Employee Leave Policy",
+                original_filename="employee_leave_policy.txt",
+                storage_key=build_safe_storage_key(uuid.uuid4(), "2" * 64, "txt"),
+                file_type="txt",
+                file_size=len(leave_chunk0_text) + len(leave_chunk1_text),
+                checksum="2" * 64,
+                status="indexed",
+                uploaded_by=self.admin_id,
+            )
+            s.add(leave_doc)
+            s.flush()
+            vecs = self.embedder.embed_texts(
+                [leave_chunk0_text, leave_chunk1_text], task_type="document"
+            ).vectors
+            c0 = DocumentChunk(
+                document_id=leave_doc.id,
+                chunk_index=0,
+                content=leave_chunk0_text,
+                embedding=vecs[0],
+                token_count=len(leave_chunk0_text.split()),
+                metadata_json={"page_number": 1},
+            )
+            c1 = DocumentChunk(
+                document_id=leave_doc.id,
+                chunk_index=1,
+                content=leave_chunk1_text,
+                embedding=vecs[1],
+                token_count=len(leave_chunk1_text.split()),
+                metadata_json={"page_number": 1},
+            )
+            s.add_all([c0, c1])
+            s.commit()
+            leave_c0_id = str(c0.id)
+            leave_c1_id = str(c1.id)
+
+        answer_text = (
+            "**Yes, you can take sick leave.**\n\n"
+            "- Yes, you can take sick leave.\n"
+            "- Notify the direct manager and log sick leave before 10:00 AM.\n"
+            "- Employees receive 10 paid sick days annually.\n"
+            "- Medical certificate required for absences exceeding 3 consecutive working days."
+        )
+
+        for suffix in ("\n[SOURCES: 1, 2, 3]", ""):
+            self.mock_llm.handler = lambda _req, sfx=suffix: f"{answer_text}{sfx}"
+            r = self.client.post(
+                "/api/chat/ask",
+                headers=self.headers,
+                json={"question": "I am facing stomach ache. Can I take leave?"},
+            )
+            self.assertEqual(r.status_code, 200)
+            data = r.json()
+            self.assertTrue(data["grounded"])
+            cited_chunk_ids = {c["chunk_id"] for c in data["citations"]}
+            cited_doc_ids = {c["document_id"] for c in data["citations"]}
+            self.assertEqual(cited_doc_ids, {att_id, str(leave_doc.id)})
+            self.assertIn(leave_c0_id, cited_chunk_ids)
+            self.assertNotIn(leave_c1_id, cited_chunk_ids)
+
+        # When the answer explicitly mentions unused sick leave carryover, chunk 1 IS cited.
+        self.mock_llm.handler = lambda _req: (
+            f"{answer_text}\n- Unused sick leave does not carry over and is not paid out upon separation."
+        )
+        r_carry = self.client.post(
+            "/api/chat/ask",
+            headers=self.headers,
+            json={"question": "I am facing stomach ache. Can I take leave and does unused sick leave carry over?"},
+        )
+        self.assertEqual(r_carry.status_code, 200)
+        carry_chunk_ids = {c["chunk_id"] for c in r_carry.json()["citations"]}
+        self.assertIn(leave_c0_id, carry_chunk_ids)
+        self.assertIn(leave_c1_id, carry_chunk_ids)
+
 
 if __name__ == "__main__":
     unittest.main()
