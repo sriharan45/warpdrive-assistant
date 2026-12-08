@@ -265,41 +265,67 @@ _GENERIC_STOPWORDS: frozenset[str] = frozenset(
         "annual",
         "annually",
         "answer",
+        "applicable",
+        "approval",
         "approved",
         "available",
         "based",
+        "before",
         "calendar",
         "cannot",
         "company",
         "could",
         "day",
         "days",
+        "derived",
+        "details",
+        "direct",
         "document",
         "documents",
+        "eligible",
+        "eligibility",
         "employee",
         "employees",
         "entitlement",
         "entitlements",
+        "exceeding",
         "excerpt",
         "excerpts",
         "following",
         "from",
         "full",
+        "general",
         "grounded",
         "have",
+        "hour",
+        "hours",
         "information",
         "leave",
+        "manager",
+        "must",
+        "note",
         "only",
+        "paid",
         "please",
         "policies",
         "policy",
+        "portal",
+        "prior",
         "provide",
         "provides",
         "receive",
         "receives",
+        "require",
+        "required",
+        "requires",
         "retrieved",
+        "rule",
+        "rules",
+        "section",
         "should",
+        "solely",
         "standard",
+        "synthetic",
         "that",
         "their",
         "these",
@@ -310,6 +336,8 @@ _GENERIC_STOPWORDS: frozenset[str] = frozenset(
         "under",
         "warpdrive",
         "with",
+        "within",
+        "work",
         "working",
         "would",
         "year",
@@ -509,18 +537,76 @@ def _filter_unverified_claims(
     return rebuilt, False
 
 
-def _lexical_overlap_count(answer_text: str, chunk_text: str) -> int:
-    ans_tokens = {
-        tok
-        for tok in re.findall(r"[a-z0-9]{4,}", answer_text.lower())
-        if tok not in _GENERIC_STOPWORDS and not tok.isdigit()
+_PHRASE_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "a",
+        "an",
+        "and",
+        "are",
+        "as",
+        "at",
+        "be",
+        "by",
+        "for",
+        "from",
+        "in",
+        "is",
+        "it",
+        "of",
+        "on",
+        "or",
+        "that",
+        "the",
+        "this",
+        "to",
+        "with",
     }
-    chunk_tokens = {
-        tok
-        for tok in re.findall(r"[a-z0-9]{4,}", chunk_text.lower())
-        if tok not in _GENERIC_STOPWORDS and not tok.isdigit()
+)
+
+
+def _stem_token(tok: str) -> str:
+    if len(tok) >= 5 and tok.endswith("s") and not tok.endswith(("ss", "us", "is")):
+        return tok[:-1]
+    return tok
+
+
+def _distinctive_tokens(text: str) -> set[str]:
+    return {
+        _stem_token(tok)
+        for tok in re.findall(r"[a-z0-9]{3,}", text.lower())
+        if tok not in _GENERIC_STOPWORDS and tok not in _PHRASE_STOPWORDS and not tok.isdigit()
     }
-    return len(ans_tokens & chunk_tokens)
+
+
+def _distinctive_bigrams(text: str) -> set[str]:
+    words = [
+        _stem_token(w)
+        for w in re.findall(r"[a-z0-9]{2,}", text.lower())
+        if w not in _PHRASE_STOPWORDS and not w.isdigit()
+    ]
+    bigrams: set[str] = set()
+    for i in range(len(words) - 1):
+        w1, w2 = words[i], words[i + 1]
+        # At least one word in the phrase must be non-generic policy terminology
+        if w1 not in _GENERIC_STOPWORDS or w2 not in _GENERIC_STOPWORDS:
+            bigrams.add(f"{w1}_{w2}")
+    return bigrams
+
+
+def _split_answer_sentences(answer_text: str) -> list[str]:
+    sentences: list[str] = []
+    for raw_line in answer_text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("Note: Any specific numeric entitlement"):
+            continue
+        cleaned = re.sub(r"^(?:\d+\.|[-*])\s+", "", line).replace("**", "").strip()
+        if not cleaned:
+            continue
+        for sent in re.split(r"(?<=[.!?])\s+", cleaned):
+            s = sent.strip()
+            if s:
+                sentences.append(s)
+    return sentences
 
 
 def _select_supporting_citations(
@@ -530,43 +616,75 @@ def _select_supporting_citations(
     *,
     allow_arithmetic_sum: bool = False,
 ) -> list[CitationItem]:
-    """Return only the citations whose chunks actually support claims in the final answer."""
+    """Return only citations whose chunk content independently supports claims in the final answer."""
     chunks = built.included_chunks
-    claims = _extract_policy_claims(answer_text)
+    if not chunks:
+        return []
 
-    claim_supporters: set[int] = set()
-    for claim in claims:
-        claim_supporters.update(
-            _supporting_chunk_indices_for_claim(
-                claim, chunks, allow_arithmetic_sum=allow_arithmetic_sum
-            )
-        )
+    chunk_tokens = [_distinctive_tokens(ch.content) for ch in chunks]
+    chunk_bigrams = [_distinctive_bigrams(ch.content) for ch in chunks]
 
-    overlaps = [_lexical_overlap_count(answer_text, ch.content) for ch in chunks]
+    sentences = _split_answer_sentences(answer_text)
+    verified_indices: set[int] = set()
+    has_specific_claims = False
+
+    for sent in sentences:
+        s_claims = _extract_policy_claims(sent)
+        s_tokens = _distinctive_tokens(sent)
+        s_bigrams = _distinctive_bigrams(sent)
+
+        if s_claims:
+            has_specific_claims = True
+            for claim in s_claims:
+                candidates = _supporting_chunk_indices_for_claim(
+                    claim, chunks, allow_arithmetic_sum=allow_arithmetic_sum
+                )
+                if not candidates:
+                    continue
+                if not s_tokens:
+                    verified_indices.update(candidates)
+                    continue
+
+                scored = [
+                    (
+                        idx,
+                        len(s_tokens & chunk_tokens[idx])
+                        + 2 * len(s_bigrams & chunk_bigrams[idx]),
+                    )
+                    for idx in candidates
+                ]
+                max_score = max(score for _, score in scored)
+                if max_score < 1:
+                    # Reject numeric matches with zero topical overlap (e.g. "3-day hybrid" vs "3 consecutive days medical certificate")
+                    continue
+                if max_score >= 2:
+                    verified_indices.update(
+                        idx for idx, score in scored if score >= max(2, max_score - 1)
+                    )
+                else:
+                    verified_indices.update(idx for idx, score in scored if score >= 1)
+            continue
+
+        if s_tokens or s_bigrams:
+            has_specific_claims = True
+            for idx in range(len(chunks)):
+                tok_hits = len(s_tokens & chunk_tokens[idx])
+                bigram_hits = len(s_bigrams & chunk_bigrams[idx])
+                # Require >= 2 distinctive tokens or a distinctive phrase bigram so one stray word never qualifies
+                if tok_hits >= 2 or bigram_hits >= 1:
+                    verified_indices.add(idx)
+
+    if verified_indices:
+        # Validate Gemini [SOURCES: ...] suggestions against independent content verification:
+        # keep only verified chunks; if none of the suggested indices are verified, return all verified chunks.
+        return [built.citations[idx] for idx in sorted(verified_indices)]
+
+    if has_specific_claims:
+        # Answer asserts specific factual claims/terms with zero supporting chunks -> never attach unrelated citations
+        return []
 
     if explicit_indices:
-        selected = {idx - 1 for idx in explicit_indices}
-        # Ensure every verified claim in the final answer has its actual backing chunk cited
-        selected.update(claim_supporters)
-        # Drop explicitly tagged chunks that neither support a claim nor share meaningful terms
-        # when at least one genuinely supporting chunk is present
-        verified_selected = {
-            idx for idx in selected if idx in claim_supporters or overlaps[idx] >= 1
-        }
-        if verified_selected:
-            selected = verified_selected
-        return [built.citations[idx] for idx in sorted(selected)]
-
-    if claim_supporters:
-        selected = set(claim_supporters)
-        for idx, ov in enumerate(overlaps):
-            if ov >= 2:
-                selected.add(idx)
-        return [built.citations[idx] for idx in sorted(selected)]
-
-    max_ov = max(overlaps, default=0)
-    if max_ov >= 2 and any(ov == 0 for ov in overlaps):
-        return [built.citations[idx] for idx, ov in enumerate(overlaps) if ov >= 1]
+        return [built.citations[idx - 1] for idx in explicit_indices]
 
     return built.citations
 

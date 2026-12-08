@@ -360,6 +360,120 @@ class TestPhase32RAGCitationsAndGrounding(unittest.TestCase):
         self.assertEqual(r_inj.json()["citations"], [])
         self.assertEqual(len(self.mock_llm.calls), 0)
 
+    def test_05_stomach_ache_five_chunks_selects_only_reporting_and_sick_leave(self) -> None:
+        att_report_id = self._add_doc(
+            "Attendance & Time-Off Reporting Policy",
+            "attendance_reporting.txt",
+            (
+                "2. Unplanned Absence Reporting: If an employee cannot start work by 10:00 AM due to illness "
+                "or emergency, they must notify their direct manager in the HR Portal and log sick leave before "
+                "10:00 AM. Three consecutive working days of unexcused no-call, no-show absence triggers a formal HR review."
+            ),
+            "4",
+        )
+        parental_id = self._add_doc(
+            "Employee Leave Policy (Parental & Bereavement)",
+            "parental_bereavement.txt",
+            (
+                "3. Parental & Bereavement Leave: Primary caregivers receive 16 weeks of 100% paid parental leave; "
+                "secondary caregivers receive 6 weeks paid leave within 12 months of birth or adoption. "
+                "Bereavement leave provides up to 5 paid working days for immediate family members."
+            ),
+            "5",
+        )
+        wfh_id = self._add_doc(
+            "Work-From-Home & Hybrid Policy",
+            "wfh_hybrid.txt",
+            (
+                "1. Hybrid Schedule: WarpDrive Demo Corp operates a 3-day in-office hybrid schedule. "
+                "Employees work on-site Tuesday, Wednesday, and Thursday, and may work remotely on Monday and Friday."
+            ),
+            "6",
+        )
+        sick_leave_id = self._add_doc(
+            "Employee Leave Policy (Sick Leave)",
+            "sick_leave.txt",
+            (
+                "2. Sick Leave: Employees receive 10 paid sick days annually. A medical certificate is required "
+                "for absences exceeding 3 consecutive working days. Unused sick leave does not carry over and "
+                "is not paid out upon separation."
+            ),
+            "7",
+        )
+        overtime_id = self._add_doc(
+            "Attendance Policy (Overtime)",
+            "overtime.txt",
+            (
+                "3. Overtime Eligibility: Overtime pay applies exclusively to non-exempt Grade A1 and A2 roles "
+                "and requires written manager pre-approval prior to working extra hours."
+            ),
+            "8",
+        )
+
+        # Case A: Gemini over-cites ALL 5 retrieved sources [SOURCES: 1, 2, 3, 4, 5] -> only 1 and 4 are kept
+        answer_body = (
+            "**Sick leave is available**\n\n"
+            "- Sick leave is available.\n"
+            "- Notify the direct manager and log sick leave before 10:00 AM.\n"
+            "- Employees receive 10 paid sick days annually.\n"
+            "- Medical certificate is required for absences exceeding 3 consecutive working days."
+        )
+        self.mock_llm.handler = lambda _req: f"{answer_body}\n[SOURCES: 1, 2, 3, 4, 5]"
+
+        r_tagged = self.client.post(
+            "/api/chat/ask",
+            headers=self.headers,
+            json={"question": "I am facing stomach ache. Can I take leave?"},
+        )
+        self.assertEqual(r_tagged.status_code, 200)
+        d_tagged = r_tagged.json()
+        self.assertTrue(d_tagged["grounded"])
+        cited_tagged = {c["document_id"] for c in d_tagged["citations"]}
+        self.assertEqual(cited_tagged, {att_report_id, sick_leave_id})
+        self.assertNotIn(parental_id, cited_tagged)
+        self.assertNotIn(wfh_id, cited_tagged)
+        self.assertNotIn(overtime_id, cited_tagged)
+
+        # Case B: Same 4-bullet answer without [SOURCES: ...] -> still selects ONLY 1 and 4
+        self.mock_llm.handler = lambda _req: answer_body
+        r_plain = self.client.post(
+            "/api/chat/ask",
+            headers=self.headers,
+            json={"question": "I am facing stomach ache. Can I take leave?"},
+        )
+        self.assertEqual(r_plain.status_code, 200)
+        d_plain = r_plain.json()
+        self.assertTrue(d_plain["grounded"])
+        self.assertEqual({c["document_id"] for c in d_plain["citations"]}, {att_report_id, sick_leave_id})
+
+    def test_06_single_generic_overlap_and_unsupported_claims_do_not_attach_citations(self) -> None:
+        wfh_id = self._add_doc(
+            "Hybrid Schedule Policy",
+            "hybrid.txt",
+            "Employees follow a 3-day in-office schedule and require manager pre-approval for remote travel.",
+            "a",
+        )
+        overtime_id = self._add_doc(
+            "Overtime Policy",
+            "overtime2.txt",
+            "Overtime pay requires written manager pre-approval prior to working extra paid hours.",
+            "b",
+        )
+        self.assertNotEqual(wfh_id, overtime_id)
+
+        # Unsupported non-numeric claim sharing only generic words ('employees', 'paid', 'manager', 'require')
+        # must NOT attach unrelated WFH/Overtime citations even if Gemini tags [SOURCES: 1, 2].
+        self.mock_llm.handler = lambda _req: (
+            "Employees receive dental insurance reimbursement with manager approval.\n[SOURCES: 1, 2]"
+        )
+        r_unsupp = self.client.post(
+            "/api/chat/ask",
+            headers=self.headers,
+            json={"question": "Does the company cover dental insurance reimbursement?"},
+        )
+        self.assertEqual(r_unsupp.status_code, 200)
+        self.assertEqual(r_unsupp.json()["citations"], [])
+
 
 if __name__ == "__main__":
     unittest.main()
