@@ -24,6 +24,7 @@ from backend.llm_provider import (
     LLMProviderUnavailableError,
     ModelProvider,
 )
+from backend.memory_service import resolve_current_date_iso
 from backend.models import AuditLog, Conversation, Feedback, Message, MessageCitation, UsageEvent, User, utcnow
 from backend.rag_answer import run_rag_answer_pipeline
 from backend.security import SlidingWindowRateLimiter, sanitize_audit_metadata
@@ -248,6 +249,8 @@ def ask_question(
     configured_model = (
         settings.gemini_model if configured_provider == "gemini" else "tinylm-bpe-512"
     )
+    memory_service = getattr(request.app.state, "memory_service", None) if settings.memory_enabled else None
+    current_date_iso = resolve_current_date_iso()
 
     try:
         rag_res = run_rag_answer_pipeline(
@@ -261,6 +264,11 @@ def ask_question(
             semantic_min_similarity=settings.rag_semantic_min_similarity,
             max_context_chars=settings.rag_max_context_chars,
             max_output_tokens=settings.max_output_tokens,
+            memory_service=memory_service,
+            employee_id=str(current_user.id),
+            memory_top_k=settings.memory_top_k,
+            memory_min_score=settings.memory_min_score,
+            current_date_iso=current_date_iso,
         )
     except LLMProviderRateLimitError as exc:
         session.rollback()
@@ -372,6 +380,21 @@ def ask_question(
     )
     session.flush()
     session.commit()
+
+    if (
+        memory_service is not None
+        and rag_res.finish_reason not in {"security_refusal", "conversational"}
+    ):
+        try:
+            memory_service.add_user_memories(
+                employee_id=str(current_user.id),
+                user_message=body.question,
+                current_date_iso=current_date_iso,
+                conversation_id=str(conv.id),
+            )
+        except Exception as exc:
+            # Never log memory text/contents or crash the completed chat turn.
+            logger.warning("Failed to store employee conversational memory: %s", type(exc).__name__)
 
     return ChatAskResponse(
         conversation_id=conv.id,

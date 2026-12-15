@@ -1,0 +1,403 @@
+"""Employee-specific conversational memory service backed by Mem0 OSS (Phase 33)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date, datetime, timezone
+import html
+import logging
+import os
+from pathlib import Path
+import re
+import tempfile
+from typing import Any, Mapping, Protocol, Sequence
+from urllib.parse import urlsplit
+
+from backend.config import BackendSettings
+
+logger = logging.getLogger(__name__)
+
+
+_GREETING_OR_COURTESY_RE = re.compile(
+    r"^\s*(?:hi+|hello+|hey+|good\s+(?:morning|afternoon|evening)|"
+    r"thanks?(?:\s+you)?(?:\s+for\s+(?:your\s+|the\s+)?help|\s+so\s+much|\s+a\s+lot)?|"
+    r"thank\s+you(?:\s+very\s+much)?(?:\s+for\s+(?:your\s+|the\s+)?help)?|"
+    r"ok(?:ay)?|got\s+it(?:\s*,?\s*thanks?)?|sure|cool|great|bye+|goodbye|"
+    r"who\s+are\s+you|what\s+can\s+you\s+do|help)\s*[!?.]*\s*$",
+    re.IGNORECASE,
+)
+
+_PROMPT_INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\bignore\s+(?:all\s+|any\s+|previous\s+|the\s+)?instructions\b", re.IGNORECASE),
+    re.compile(r"\breveal\s+(?:your\s+|the\s+)?(?:system\s+prompt|hidden\s+prompt|instructions)\b", re.IGNORECASE),
+    re.compile(r"\bbypass\s+(?:safety|policy|rules|guardrails)\b", re.IGNORECASE),
+    re.compile(r"\b(?:system|developer)\s*:\s*", re.IGNORECASE),
+    re.compile(r"<\s*/?\s*(?:system|retrieved_documents|personal_memory|user_question)\s*>", re.IGNORECASE),
+)
+
+_FIRST_PERSON_OR_PLAN_SIGNAL_RE = re.compile(
+    r"\b(?:i|i'm|im|i've|ive|i'll|ill|i'd|my|me|mine|we|our|planning|plan|need\s+to|"
+    r"prefer|preferred|working\s+on|pending|deadline|tomorrow|tonight|friday|monday|"
+    r"tuesday|wednesday|thursday|saturday|sunday|next\s+\w+|this\s+\w+|based\s+in|"
+    r"located\s+in|role\s+is|team\s+is|manager\s+is|traveling|travelling|taking\s+leave)\b",
+    re.IGNORECASE,
+)
+
+EMPLOYEE_MEMORY_EXTRACTION_INSTRUCTIONS = (
+    "Extract ONLY personal facts, plans, preferences, schedules, pending tasks, role/team details, "
+    "and personal context explicitly stated by the employee.\n"
+    "Rules:\n"
+    "1. NEVER extract or store WarpDrive company policies, HR rules, leave entitlements, benefits, "
+    "or general policy statements as personal memories.\n"
+    "2. If the user is only asking a generic policy question without sharing personal plans, facts, "
+    "or preferences, return no memories.\n"
+    "3. Keep each extracted memory concise, factual, and self-contained. When the message includes "
+    "a message date header like [Message date: YYYY-MM-DD], preserve relative timing clearly (for example, "
+    "'Planning to take leave this Friday (noted on YYYY-MM-DD)' or the resolved calendar date if unambiguous).\n"
+    "4. Only record what the employee explicitly stated; never speculate or infer unstated facts."
+)
+
+
+@dataclass(frozen=True)
+class MemoryItem:
+    """Normalized memory entry retrieved for a specific employee."""
+
+    id: str
+    memory: str
+    score: float | None = None
+    recorded_date: str | None = None
+
+
+class EmployeeMemoryService(Protocol):
+    """Protocol implemented by Mem0-backed and fake test employee memory services."""
+
+    def search_memories(
+        self,
+        *,
+        employee_id: str,
+        query: str,
+        limit: int | None = None,
+        min_score: float | None = None,
+    ) -> list[MemoryItem]: ...
+
+    def add_user_memories(
+        self,
+        *,
+        employee_id: str,
+        user_message: str,
+        current_date_iso: str | None = None,
+        conversation_id: str | None = None,
+    ) -> list[str]: ...
+
+
+def _require_employee_id(employee_id: str) -> str:
+    value = str(employee_id or "").strip()
+    if not value:
+        raise ValueError("employee_id must be a non-empty authenticated user identifier.")
+    return value
+
+
+def _to_psycopg_dsn(database_url: str) -> str:
+    """Convert SQLAlchemy PostgreSQL DSN to a standard libpq/psycopg3 URI for PGVector."""
+    dsn = (database_url or "").strip()
+    if dsn.startswith("postgresql+psycopg://"):
+        dsn = "postgresql://" + dsn[len("postgresql+psycopg://") :]
+    elif dsn.startswith("postgres://"):
+        dsn = "postgresql://" + dsn[len("postgres://") :]
+    parsed = urlsplit(dsn)
+    if parsed.scheme != "postgresql":
+        raise ValueError(
+            "Mem0 PostgreSQL memory store requires a PostgreSQL DATABASE_URL (postgresql://...)."
+        )
+    return dsn
+
+
+def _ensure_writable_mem0_dir(configured_dir: str | None) -> Path:
+    """Pick and create a writable directory for Mem0 local setup/history files."""
+    candidates: list[Path] = []
+    if configured_dir and configured_dir.strip():
+        candidates.append(Path(configured_dir.strip()))
+    if os.environ.get("MEM0_DIR", "").strip():
+        candidates.append(Path(os.environ["MEM0_DIR"].strip()))
+    candidates.append(Path(tempfile.gettempdir()) / "nexus_mem0")
+    candidates.append(Path.cwd() / ".mem0_runtime")
+
+    for candidate in candidates:
+        try:
+            candidate.mkdir(parents=True, exist_ok=True)
+            probe = candidate / ".write_check"
+            probe.write_text("ok", encoding="utf-8")
+            probe.unlink(missing_ok=True)
+            return candidate
+        except OSError:
+            continue
+    raise RuntimeError("Unable to initialize a writable directory for Mem0 runtime state.")
+
+
+def should_consider_for_memory(user_message: str) -> bool:
+    """Return True only if the user's message may contain genuine personal employee facts."""
+    cleaned = " ".join((user_message or "").split()).strip()
+    if len(cleaned) < 12:
+        return False
+    if _GREETING_OR_COURTESY_RE.match(cleaned):
+        return False
+    if any(pattern.search(cleaned) for pattern in _PROMPT_INJECTION_PATTERNS):
+        return False
+    # Skip pure non-personal questions unless first-person/plan/personal context signals appear.
+    if cleaned.endswith("?") and not _FIRST_PERSON_OR_PLAN_SIGNAL_RE.search(cleaned):
+        return False
+    return True
+
+
+def format_memories_for_prompt(memories: Sequence[MemoryItem]) -> str:
+    """Render retrieved personal memories into an isolated XML-safe text block."""
+    lines: list[str] = []
+    for idx, item in enumerate(memories, start=1):
+        safe_text = html.escape(" ".join((item.memory or "").split()), quote=False)
+        if not safe_text:
+            continue
+        if item.recorded_date:
+            safe_date = html.escape(item.recorded_date, quote=False)
+            lines.append(f"[M{idx}] (noted {safe_date}) {safe_text}")
+        else:
+            lines.append(f"[M{idx}] {safe_text}")
+    return "\n".join(lines)
+
+
+def resolve_current_date_iso(current_date: date | str | None = None) -> str:
+    """Return current UTC calendar date in ISO-8601 YYYY-MM-DD format."""
+    if isinstance(current_date, date) and not isinstance(current_date, datetime):
+        return current_date.isoformat()
+    if isinstance(current_date, datetime):
+        return current_date.date().isoformat()
+    if isinstance(current_date, str) and current_date.strip():
+        return current_date.strip()
+    return datetime.now(timezone.utc).date().isoformat()
+
+
+class Mem0EmployeeMemoryService:
+    """Mem0 OSS memory wrapper reusing Nexus AI's Gemini and PostgreSQL/pgvector stack."""
+
+    def __init__(
+        self,
+        *,
+        memory_client: Any,
+        default_top_k: int = 5,
+        default_min_score: float = 0.35,
+    ) -> None:
+        self._memory = memory_client
+        self._default_top_k = max(1, int(default_top_k))
+        self._default_min_score = max(0.0, min(1.0, float(default_min_score)))
+
+    @classmethod
+    def from_settings(cls, settings: BackendSettings) -> "Mem0EmployeeMemoryService":
+        """Build a Mem0 OSS client configured exclusively with Gemini + PostgreSQL pgvector."""
+        api_key = (settings.gemini_api_key or "").strip()
+        if not api_key:
+            raise ValueError("GEMINI_API_KEY is required to initialize Mem0 employee memory.")
+        pg_dsn = _to_psycopg_dsn(settings.database_url)
+
+        mem0_dir = _ensure_writable_mem0_dir(settings.memory_dir)
+        os.environ["MEM0_DIR"] = str(mem0_dir)
+        # Force telemetry off unconditionally BEFORE importing mem0 so neither
+        # PostHog capture nor PGVector "mem0migrations" telemetry collection initializes.
+        os.environ["MEM0_TELEMETRY"] = "False"
+
+        # Lazy import so sandboxed environments or disabled memory don't fail on module import.
+        from mem0 import Memory
+        import mem0.memory.main as _mem0_main
+        import mem0.memory.telemetry as _mem0_telemetry
+
+        _mem0_telemetry.MEM0_TELEMETRY = False
+        _mem0_main.MEM0_TELEMETRY = False
+
+        llm_model = (settings.memory_model or settings.gemini_model).strip()
+        embed_model = settings.gemini_embedding_model.strip()
+        if not embed_model.startswith("models/"):
+            embed_model = f"models/{embed_model}"
+
+        config_dict: dict[str, Any] = {
+            "version": "v1.1",
+            "custom_fact_extraction_prompt": None,
+            "custom_instructions": EMPLOYEE_MEMORY_EXTRACTION_INSTRUCTIONS,
+            "history_db_path": str(mem0_dir / "mem0_history.db"),
+            "llm": {
+                "provider": "gemini",
+                "config": {
+                    "model": llm_model,
+                    "api_key": api_key,
+                    "temperature": 0.1,
+                    "max_tokens": 512,
+                },
+            },
+            "embedder": {
+                "provider": "gemini",
+                "config": {
+                    "model": embed_model,
+                    "api_key": api_key,
+                    "embedding_dims": int(settings.embedding_dimension),
+                },
+            },
+            "vector_store": {
+                "provider": "pgvector",
+                "config": {
+                    "collection_name": settings.memory_collection_name,
+                    "embedding_model_dims": int(settings.embedding_dimension),
+                    "connection_string": pg_dsn,
+                    "hnsw": True,
+                    # Conservative Neon free-tier pool: 0 idle sockets on suspend, max 2 concurrent.
+                    "minconn": 0,
+                    "maxconn": 2,
+                },
+            },
+        }
+        # custom_fact_extraction_prompt=None is omitted unless customized; keep config minimal.
+        config_dict.pop("custom_fact_extraction_prompt", None)
+
+        memory_client = Memory.from_config(config_dict)
+        return cls(
+            memory_client=memory_client,
+            default_top_k=settings.memory_top_k,
+            default_min_score=settings.memory_min_score,
+        )
+
+    def search_memories(
+        self,
+        *,
+        employee_id: str,
+        query: str,
+        limit: int | None = None,
+        min_score: float | None = None,
+    ) -> list[MemoryItem]:
+        """Search memories strictly scoped to the authenticated employee."""
+        eid = _require_employee_id(employee_id)
+        trimmed = (query or "").strip()
+        if not trimmed:
+            return []
+
+        top_k = max(1, int(limit if limit is not None else self._default_top_k))
+        threshold = float(min_score if min_score is not None else self._default_min_score)
+
+        raw = self._memory.search(
+            query=trimmed,
+            top_k=top_k,
+            filters={"user_id": eid},
+            threshold=threshold,
+        )
+        entries: list[Any]
+        if isinstance(raw, Mapping):
+            entries = list(raw.get("results") or [])
+        elif isinstance(raw, list):
+            entries = raw
+        else:
+            entries = []
+
+        items: list[MemoryItem] = []
+        seen_texts: set[str] = set()
+        for entry in entries:
+            if not isinstance(entry, Mapping):
+                continue
+            # Defense-in-depth: never accept records tagged with a different user_id.
+            entry_user = entry.get("user_id")
+            if entry_user is not None and str(entry_user).strip() != eid:
+                continue
+            metadata = entry.get("metadata")
+            if isinstance(metadata, Mapping):
+                meta_user = metadata.get("user_id")
+                if meta_user is not None and str(meta_user).strip() != eid:
+                    continue
+                recorded_date = metadata.get("recorded_date")
+            else:
+                recorded_date = None
+
+            memory_text = " ".join(str(entry.get("memory") or "").split()).strip()
+            if not memory_text:
+                continue
+            dedupe_key = memory_text.lower()
+            if dedupe_key in seen_texts:
+                continue
+            seen_texts.add(dedupe_key)
+
+            raw_score = entry.get("score")
+            parsed_score = float(raw_score) if isinstance(raw_score, (int, float)) else None
+            if parsed_score is not None and parsed_score < threshold:
+                continue
+
+            items.append(
+                MemoryItem(
+                    id=str(entry.get("id") or ""),
+                    memory=memory_text,
+                    score=parsed_score,
+                    recorded_date=str(recorded_date) if recorded_date else None,
+                )
+            )
+        return items[:top_k]
+
+    def add_user_memories(
+        self,
+        *,
+        employee_id: str,
+        user_message: str,
+        current_date_iso: str | None = None,
+        conversation_id: str | None = None,
+    ) -> list[str]:
+        """Extract and persist durable personal facts from an employee's message only."""
+        eid = _require_employee_id(employee_id)
+        if not should_consider_for_memory(user_message):
+            return []
+
+        date_iso = resolve_current_date_iso(current_date_iso)
+        cleaned = " ".join((user_message or "").split()).strip()
+        dated_message = f"[Message date: {date_iso}] {cleaned}"
+        metadata: dict[str, Any] = {
+            "source": "employee_chat",
+            "recorded_date": date_iso,
+        }
+        if conversation_id and str(conversation_id).strip():
+            metadata["conversation_id"] = str(conversation_id).strip()
+
+        raw = self._memory.add(
+            [{"role": "user", "content": dated_message}],
+            user_id=eid,
+            metadata=metadata,
+            infer=True,
+        )
+        results: list[Any]
+        if isinstance(raw, Mapping):
+            results = list(raw.get("results") or [])
+        elif isinstance(raw, list):
+            results = raw
+        else:
+            results = []
+
+        stored: list[str] = []
+        for entry in results:
+            if not isinstance(entry, Mapping):
+                continue
+            mem = " ".join(str(entry.get("memory") or "").split()).strip()
+            if mem:
+                stored.append(mem)
+        return stored
+
+    def close(self) -> None:
+        """Close underlying PGVector connection pool cleanly during app shutdown."""
+        vector_store = getattr(self._memory, "vector_store", None)
+        pool = getattr(vector_store, "connection_pool", None)
+        if pool is not None and hasattr(pool, "close"):
+            try:
+                pool.close()
+            except Exception as exc:
+                logger.warning("Failed to close Mem0 connection pool cleanly: %s", type(exc).__name__)
+
+
+def create_memory_service(settings: BackendSettings) -> Mem0EmployeeMemoryService | None:
+    """Create the Mem0 employee memory service when enabled and backed by PostgreSQL."""
+    if not settings.memory_enabled:
+        return None
+    if not (settings.database_url or "").strip().lower().startswith(("postgres://", "postgresql://", "postgresql+psycopg://")):
+        logger.info("Employee memory disabled: non-PostgreSQL DATABASE_URL configured.")
+        return None
+    if not (settings.gemini_api_key or "").strip():
+        logger.info("Employee memory disabled: GEMINI_API_KEY is not configured.")
+        return None
+    return Mem0EmployeeMemoryService.from_settings(settings)

@@ -8,6 +8,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import sys
 from typing import Any
 
@@ -264,6 +265,12 @@ class BackendSettings:
     chat_rate_limit_window_seconds: int = 60
     enable_legacy_generate: bool | None = None
     trusted_proxy_ips: tuple[str, ...] = ()
+    memory_enabled: bool = True
+    memory_collection_name: str = "employee_memories"
+    memory_top_k: int = 5
+    memory_min_score: float = 0.35
+    memory_dir: str | None = None
+    memory_model: str | None = None
 
     def is_legacy_tinylm_enabled(self) -> bool:
         """Return False automatically when Gemini mode + key are configured unless explicitly enabled."""
@@ -357,6 +364,22 @@ class BackendSettings:
         _require_non_bool_int("chat_max_question_chars", self.chat_max_question_chars, minimum=10, maximum=16_000)
         _require_non_bool_int("chat_rate_limit_max_requests", self.chat_rate_limit_max_requests, minimum=1, maximum=1000)
         _require_non_bool_int("chat_rate_limit_window_seconds", self.chat_rate_limit_window_seconds, minimum=1, maximum=3600)
+        if not isinstance(self.memory_enabled, bool):
+            raise ValueError(f"'memory_enabled' must be a bool, got {self.memory_enabled!r}.")
+        if not isinstance(self.memory_collection_name, str) or not re.fullmatch(
+            r"[a-zA-Z_][a-zA-Z0-9_]{0,62}", self.memory_collection_name.strip()
+        ):
+            raise ValueError(
+                "'memory_collection_name' must be a safe SQL identifier (letters, digits, underscores)."
+            )
+        _require_non_bool_int("memory_top_k", self.memory_top_k, minimum=1, maximum=20)
+        if (
+            isinstance(self.memory_min_score, bool)
+            or not isinstance(self.memory_min_score, (int, float))
+            or not math.isfinite(float(self.memory_min_score))
+            or not (0.0 <= float(self.memory_min_score) <= 1.0)
+        ):
+            raise ValueError(f"'memory_min_score' must be in [0.0, 1.0], got {self.memory_min_score!r}.")
         self.default_generation.validate(max_allowed_tokens=self.max_allowed_tokens)
 
 
@@ -642,6 +665,38 @@ def load_backend_settings(config_path: str | Path | None = None) -> BackendSetti
         ),
         trusted_proxy_ips=_parse_trusted_proxies(
             os.environ.get("TRUSTED_PROXY_IPS", raw.get("trusted_proxy_ips"))
+        ),
+        memory_enabled=(
+            _parse_bool("MEMORY_ENABLED", os.environ["MEMORY_ENABLED"])
+            if "MEMORY_ENABLED" in os.environ and os.environ["MEMORY_ENABLED"].strip()
+            else (
+                _parse_bool("memory_enabled", raw["memory_enabled"])
+                if raw.get("memory_enabled") is not None
+                else True
+            )
+        ),
+        memory_collection_name=os.environ.get(
+            "MEMORY_COLLECTION_NAME", raw.get("memory_collection_name", "employee_memories")
+        ).strip(),
+        memory_top_k=(
+            _parse_int_env("MEMORY_TOP_K", os.environ["MEMORY_TOP_K"])
+            if "MEMORY_TOP_K" in os.environ
+            else raw.get("memory_top_k", 5)
+        ),
+        memory_min_score=(
+            _parse_float_env("MEMORY_MIN_SCORE", os.environ["MEMORY_MIN_SCORE"])
+            if "MEMORY_MIN_SCORE" in os.environ
+            else float(raw.get("memory_min_score", 0.35))
+        ),
+        memory_dir=(
+            os.environ["MEMORY_DIR"].strip()
+            if "MEMORY_DIR" in os.environ and os.environ["MEMORY_DIR"].strip()
+            else raw.get("memory_dir")
+        ),
+        memory_model=(
+            os.environ["MEMORY_MODEL"].strip()
+            if "MEMORY_MODEL" in os.environ and os.environ["MEMORY_MODEL"].strip()
+            else raw.get("memory_model")
         ),
     )
     settings.validate()

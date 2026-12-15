@@ -15,6 +15,7 @@ from backend.database import check_db_health, create_db_engine, create_session_f
 from backend.email_service import DevelopmentInvitationDelivery
 from backend.embeddings import create_embedding_provider
 from backend.llm_provider import create_llm_provider
+from backend.memory_service import create_memory_service
 from backend.security import LoginRateLimiter, SlidingWindowRateLimiter
 from backend.storage import CloudflareR2Storage, LocalDocumentStorage, NeonDocumentStorage
 
@@ -103,6 +104,8 @@ def create_lifespan(
         app.state.embedding_error = None
         app.state.llm_provider = None
         app.state.llm_error = None
+        app.state.memory_service = None
+        app.state.memory_error = None
 
         if resolved_settings.database_url:
             try:
@@ -198,6 +201,18 @@ def create_lifespan(
             app.state.llm_error = "LLM provider is not configured."
 
         try:
+            app.state.memory_service = create_memory_service(resolved_settings)
+            if app.state.memory_service is not None:
+                logger.info(
+                    "Initialized employee memory service (collection=%s).",
+                    resolved_settings.memory_collection_name,
+                )
+        except Exception as exc:
+            logger.warning("Employee memory service not active at startup: %s", type(exc).__name__)
+            app.state.memory_service = None
+            app.state.memory_error = "Employee memory service is unavailable."
+
+        try:
             yield
         finally:
             active_engine = getattr(app.state, "engine", None)
@@ -208,6 +223,14 @@ def create_lifespan(
                     logger.info("Unloaded TinyLM inference engine during shutdown.")
                 except Exception as exc:
                     logger.warning("Error unloading engine during shutdown: %s", type(exc).__name__)
+
+            active_memory_service = getattr(app.state, "memory_service", None)
+            app.state.memory_service = None
+            if active_memory_service is not None and hasattr(active_memory_service, "close"):
+                try:
+                    active_memory_service.close()
+                except Exception as exc:
+                    logger.warning("Error closing memory service during shutdown: %s", type(exc).__name__)
 
             active_db_engine = getattr(app.state, "db_engine", None)
             app.state.db_engine = None
