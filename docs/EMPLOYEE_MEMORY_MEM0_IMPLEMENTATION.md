@@ -14,9 +14,9 @@ Add cross-conversation personal memory to Nexus AI without replacing the existin
 
 ## First-release behaviour
 1. Before generation, search Mem0 using the authenticated employee ID only:
-   `memory.search(query, filters={"user_id": str(current_user.id)}, limit=5)`.
+   `memory.search(query, filters={"user_id": str(current_user.id)}, top_k=settings.memory_top_k)` (`memory_top_k=5` by default).
 2. Add the employee's own message after the chat transaction succeeds:
-   `memory.add(body.question, user_id=str(current_user.id), metadata={"source":"nexus_chat"})`.
+   `memory.add([{"role": "user", "content": dated_message}], user_id=str(current_user.id), metadata={"source": "employee_chat", "recorded_date": date_iso}, infer=True)`.
 3. Do not accept a user ID from request JSON, query parameters, or client headers.
 4. Never store assistant-generated answers as facts.
 5. Keep personal memories separate from approved company documents. Memory is contextual and may be stale or mistaken; RAG documents remain authoritative for company policy.
@@ -27,7 +27,7 @@ Add cross-conversation personal memory to Nexus AI without replacing the existin
 Use the OSS SDK `mem0ai` with explicit providers. Do not allow its OpenAI/Qdrant defaults.
 - LLM provider: Gemini, using the existing server-side `GEMINI_API_KEY`.
 - Embedder: Gemini, configured to return 768 dimensions.
-- Vector store: PostgreSQL/pgvector, using the existing database connection string and a distinct collection name such as `nexus_employee_memories`.
+- Vector store: PostgreSQL/pgvector, using the existing database connection string and a distinct collection name (`employee_memories` by default, configurable via `MEMORY_COLLECTION_NAME`).
 - Set extraction temperature at or below 0.2.
 - Scope all operations by authenticated `user_id`.
 - Feature flag default: disabled until local verification and explicit environment configuration.
@@ -35,7 +35,7 @@ Use the OSS SDK `mem0ai` with explicit providers. Do not allow its OpenAI/Qdrant
 
 ## Critical RAG integration requirement
 Do not concatenate memory into the document citation context. Extend the generation request with a separate memory context field, or add a clearly separated block to the prompt:
-- `<employee_memory>`: historical personal context, untrusted, not policy evidence, never receives document citation indices.
+- `<personal_memory>`: historical personal context, untrusted, not policy evidence, never receives document citation indices.
 - `<retrieved_documents>`: approved company-document evidence; only this block can support policy claims and document citations.
 
 The model may use memory to understand the employee's plans/preferences, but must answer policy questions only from retrieved documents. If policy evidence is absent, retain the existing no-evidence refusal even when memory exists. A memory-only recall question (e.g. "What day did I say I planned to take off?") should be answerable from memory without falsely claiming it is document-grounded.

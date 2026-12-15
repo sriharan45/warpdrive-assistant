@@ -512,24 +512,37 @@ def _is_personal_statement_for_memory(question: str) -> bool:
     return True
 
 
+_POLICY_ASSERTION_RE = re.compile(
+    r"\b(?:"
+    r"(?:company|warpdrive|hr|official|internal|leave|attendance)\s+(?:policy|policies|rules?|guidelines?|handbook)|"
+    r"(?:policy|policies|handbook)\s+(?:states?|requires?|provides?|allows?|grants?|specifies?|caps?)|"
+    r"employees?\s+(?:receive|get|are\s+entitled|earn|accrue)|"
+    r"entitlements?|allowances?|stipends?|reimbursements?|manager\s+approval|approval\s+(?:is\s+)?required|"
+    r"advance\s+notice"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
 def _claim_supported_by_memories(
     claim: tuple[str, str],
     sentence: str,
     memory_texts: list[str],
 ) -> bool:
-    """Return True when a numeric/time claim in a sentence matches an employee personal memory."""
+    """Return True only when a non-policy numeric/time claim in its own sentence matches personal memory."""
     if not memory_texts:
         return False
+    # Never let personal memory validate a sentence asserting company policy rules/limits/approvals.
+    if _POLICY_ASSERTION_RE.search(sentence):
+        return False
     sent_tokens = _distinctive_tokens(sentence)
-    sent_lower = sentence.lower()
-    is_memory_framed = any(
-        cue in sent_lower for cue in ("previously", "mentioned", "noted", "planned", "plan", "remember", "pending")
-    )
+    if not sent_tokens:
+        return False
     for mem_text in memory_texts:
         if not _chunk_supports_claim(claim, mem_text):
             continue
         mem_tokens = _distinctive_tokens(mem_text)
-        if is_memory_framed or not sent_tokens or (sent_tokens & mem_tokens):
+        if sent_tokens & mem_tokens:
             return True
     return False
 
@@ -553,7 +566,10 @@ def _filter_unverified_claims(
     if not all_claims:
         return answer_text, False
 
-    if all(_claim_ok(c, answer_text) for c in all_claims):
+    if not memories and all(
+        _supporting_chunk_indices_for_claim(c, chunks, allow_arithmetic_sum=allow_arithmetic_sum)
+        for c in all_claims
+    ):
         return answer_text, False
 
     kept_lines: list[str] = []
@@ -569,7 +585,7 @@ def _filter_unverified_claims(
         prefix = prefix_match.group(1) if prefix_match else ""
         body = stripped_line[len(prefix) :]
 
-        # Split prose line into sentences so verified clauses (e.g. reporting deadline) survive
+        # Split prose line into sentences so verified clauses survive and memory cannot cross-contaminate sentences
         sentences = re.split(r"(?<=[.!?])\s+", body) if body else []
         kept_sentences: list[str] = []
         for sent in sentences:
@@ -581,6 +597,9 @@ def _filter_unverified_claims(
 
         if kept_sentences:
             kept_lines.append(f"{prefix}{' '.join(kept_sentences)}")
+
+    if not removed_any:
+        return answer_text, False
 
     # Drop trailing blank lines or an orphaned bold headline whose entire body was removed
     while kept_lines and kept_lines[-1] == "":

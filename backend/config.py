@@ -265,7 +265,7 @@ class BackendSettings:
     chat_rate_limit_window_seconds: int = 60
     enable_legacy_generate: bool | None = None
     trusted_proxy_ips: tuple[str, ...] = ()
-    memory_enabled: bool = True
+    memory_enabled: bool = False
     memory_collection_name: str = "employee_memories"
     memory_top_k: int = 5
     memory_min_score: float = 0.35
@@ -672,7 +672,7 @@ def load_backend_settings(config_path: str | Path | None = None) -> BackendSetti
             else (
                 _parse_bool("memory_enabled", raw["memory_enabled"])
                 if raw.get("memory_enabled") is not None
-                else True
+                else False
             )
         ),
         memory_collection_name=os.environ.get(
