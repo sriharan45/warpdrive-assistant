@@ -7,13 +7,15 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 import json
 import logging
+import os
 import uuid
 
-from sqlalchemy import select, update
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy import Engine, create_engine, event, inspect, select, text, update
+from sqlalchemy.orm import Session, selectinload, sessionmaker
+from sqlalchemy.pool import NullPool
 
 from backend.config import load_backend_settings
-from backend.database import create_db_engine, create_session_factory, session_scope
+from backend.database import create_db_engine, create_session_factory, normalize_database_url, session_scope
 from backend.models import (
     Conversation,
     EmployeeTenantDatabase,
@@ -22,11 +24,14 @@ from backend.models import (
     UsageEvent,
     User,
 )
+from backend.tenant_crypto import decrypt_tenant_uri
+from backend.tenant_migrations import LATEST_TENANT_SCHEMA_VERSION
 from backend.tenant_models import (
     TenantConversation,
     TenantFeedback,
     TenantMessage,
     TenantMessageCitation,
+    TenantSchemaMigration,
 )
 from backend.tenant_router import TenantClientManager
 
@@ -41,6 +46,8 @@ class BackfillStats:
     employees_scanned: int = 0
     employees_migrated: int = 0
     employees_skipped_unprovisioned: int = 0
+    employees_skipped_outdated_schema: int = 0
+    employees_skipped_inaccessible: int = 0
     conversations_inserted: int = 0
     conversations_already_present: int = 0
     messages_inserted: int = 0
@@ -50,6 +57,7 @@ class BackfillStats:
     feedback_inserted: int = 0
     feedback_already_present: int = 0
     usage_ratings_synced: int = 0
+    warnings: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, object]:
@@ -58,6 +66,8 @@ class BackfillStats:
             "employees_scanned": self.employees_scanned,
             "employees_migrated": self.employees_migrated,
             "employees_skipped_unprovisioned": self.employees_skipped_unprovisioned,
+            "employees_skipped_outdated_schema": self.employees_skipped_outdated_schema,
+            "employees_skipped_inaccessible": self.employees_skipped_inaccessible,
             "conversations_inserted": self.conversations_inserted,
             "conversations_already_present": self.conversations_already_present,
             "messages_inserted": self.messages_inserted,
@@ -67,14 +77,134 @@ class BackfillStats:
             "feedback_inserted": self.feedback_inserted,
             "feedback_already_present": self.feedback_already_present,
             "usage_ratings_synced": self.usage_ratings_synced,
+            "warnings": list(self.warnings),
             "errors": list(self.errors),
         }
+
+
+_REQUIRED_CHAT_TABLES: tuple[str, ...] = (
+    "tenant_conversations",
+    "tenant_messages",
+    "tenant_message_citations",
+    "tenant_feedback",
+)
+
+
+def _create_readonly_tenant_engine(raw_uri: str) -> Engine:
+    """Create a disposable read-only SQLAlchemy engine; never auto-creates DB files or allows writes."""
+    normalized = normalize_database_url(raw_uri)
+    if normalized.startswith("sqlite:///"):
+        file_part = normalized[len("sqlite:///") :].split("?", 1)[0]
+        if file_part and file_part != ":memory:" and not os.path.exists(file_part):
+            raise FileNotFoundError("SQLite tenant database file does not exist.")
+        engine = create_engine(
+            normalized,
+            future=True,
+            poolclass=NullPool,
+            connect_args={"check_same_thread": False},
+        )
+
+        @event.listens_for(engine, "connect")
+        def _sqlite_readonly(dbapi_conn, _record) -> None:
+            cur = dbapi_conn.cursor()
+            cur.execute("PRAGMA query_only = ON")
+            cur.close()
+
+        return engine
+
+    return create_engine(
+        normalized,
+        future=True,
+        poolclass=NullPool,
+        pool_pre_ping=True,
+    )
+
+
+def _inspect_tenant_readonly(
+    *,
+    owner_id: uuid.UUID,
+    encrypted_uri: str,
+    registry_schema_version: str | None,
+    encryption_key: str,
+    central_convs: list[Conversation],
+    stats: BackfillStats,
+) -> None:
+    """Inspect a tenant DB strictly read-only without triggering migrations or central updates."""
+    raw_uri = decrypt_tenant_uri(
+        encrypted_uri,
+        encryption_key=encryption_key,
+        employee_id=owner_id,
+    )
+    ro_engine = _create_readonly_tenant_engine(raw_uri)
+    try:
+        with ro_engine.connect() as conn:
+            if conn.dialect.name == "postgresql":
+                conn.execute(text("SET TRANSACTION READ ONLY"))
+            inspector = inspect(conn)
+            existing_tables = set(inspector.get_table_names())
+            db_version: str | None = None
+            if "tenant_schema_migrations" in existing_tables:
+                versions = list(
+                    conn.execute(
+                        select(TenantSchemaMigration.version).order_by(TenantSchemaMigration.version.desc())
+                    )
+                    .scalars()
+                    .all()
+                )
+                db_version = versions[0] if versions else None
+
+            missing_tables = [t for t in _REQUIRED_CHAT_TABLES if t not in existing_tables]
+            if db_version != LATEST_TENANT_SCHEMA_VERSION or missing_tables:
+                stats.employees_skipped_outdated_schema += 1
+                stats.warnings.append(
+                    f"employee:{owner_id}:outdated_schema:"
+                    f"db={db_version or 'uninitialized'}:"
+                    f"registry={registry_schema_version or 'none'}:"
+                    f"required={LATEST_TENANT_SCHEMA_VERSION}"
+                )
+                _count_central_only(central_convs, owner_id=owner_id, stats=stats)
+                return
+
+        ro_factory = sessionmaker(
+            bind=ro_engine,
+            class_=Session,
+            autoflush=False,
+            autocommit=False,
+            expire_on_commit=False,
+        )
+        with ro_factory() as ro_session:
+            ro_conn = ro_session.connection()
+            if ro_conn.dialect.name == "postgresql":
+                ro_conn.execute(text("SET TRANSACTION READ ONLY"))
+            _tally_employee_rows(ro_session, owner_id=owner_id, central_convs=central_convs, stats=stats)
+            ro_session.rollback()
+        stats.employees_migrated += 1
+    finally:
+        ro_engine.dispose()
+
+
+def _count_central_only(
+    central_convs: list[Conversation],
+    *,
+    owner_id: uuid.UUID,
+    stats: BackfillStats,
+) -> None:
+    """Count central rows without querying tenant tables when tenant inspection is skipped."""
+    for conv in central_convs:
+        stats.conversations_inserted += 1
+        for msg in conv.messages:
+            stats.messages_inserted += 1
+            stats.citations_inserted += len(msg.citations)
+            for fb in msg.feedback_items:
+                if fb.employee_id == owner_id:
+                    stats.feedback_inserted += 1
 
 
 def backfill_historical_chat_to_tenants(
     control_session: Session,
     *,
     tenant_manager: TenantClientManager | None = None,
+    encryption_key: str | None = None,
     dry_run: bool = True,
     employee_id: uuid.UUID | None = None,
     emails: Sequence[str] | None = None,
@@ -84,8 +214,9 @@ def backfill_historical_chat_to_tenants(
     - Strictly routes each employee's rows only to that employee's registered tenant DB.
     - Preserves original UUIDs, timestamps (`created_at`, `updated_at`, `deleted_at`), titles,
       content, citation snapshots, and feedback records.
-    - Defaults to `dry_run=True` (computes counts without opening writes or mutating rows).
-    - Idempotent on repeated or retried runs using primary-key existence checks.
+    - Defaults to `dry_run=True` using a strictly read-only inspection path that NEVER runs
+      migrations, mutates `schema_version`, or writes to central or tenant databases.
+    - Idempotent on repeated or retried `--execute` runs using primary-key existence checks.
     """
     stats = BackfillStats(dry_run=bool(dry_run))
     if not dry_run and tenant_manager is None:
@@ -131,26 +262,28 @@ def backfill_historical_chat_to_tenants(
             continue
 
         if dry_run:
-            # Estimate inserts accurately against tenant DB if manager is supplied; otherwise report central counts.
-            if tenant_manager is not None:
+            # Never call tenant_manager.lease_for_employee() during dry-run: it auto-migrates
+            # schemas and updates control-plane schema_version. Use strictly read-only inspection.
+            resolved_key = encryption_key or (
+                getattr(getattr(tenant_manager, "_settings", None), "tenant_secret_encryption_key", None)
+                if tenant_manager is not None
+                else None
+            )
+            if resolved_key:
                 try:
-                    with tenant_manager.lease_for_employee(
-                        control_session, employee_id=owner_id, allow_suspended=True
-                    ) as tenant:
-                        with tenant.session_factory() as ts:
-                            _tally_employee_rows(ts, owner_id=owner_id, central_convs=central_convs, stats=stats)
-                            stats.employees_migrated += 1
+                    _inspect_tenant_readonly(
+                        owner_id=owner_id,
+                        encrypted_uri=tenant_row.encrypted_connection_uri,
+                        registry_schema_version=tenant_row.schema_version,
+                        encryption_key=resolved_key,
+                        central_convs=central_convs,
+                        stats=stats,
+                    )
                 except Exception as exc:
-                    stats.errors.append(f"employee:{owner_id}:{type(exc).__name__}")
+                    stats.employees_skipped_inaccessible += 1
+                    stats.errors.append(f"employee:{owner_id}:inaccessible:{type(exc).__name__}")
             else:
-                for conv in central_convs:
-                    stats.conversations_inserted += 1
-                    for msg in conv.messages:
-                        stats.messages_inserted += 1
-                        stats.citations_inserted += len(msg.citations)
-                        for fb in msg.feedback_items:
-                            if fb.employee_id == owner_id:
-                                stats.feedback_inserted += 1
+                _count_central_only(central_convs, owner_id=owner_id, stats=stats)
                 stats.employees_migrated += 1
             continue
 
@@ -370,9 +503,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         raise RuntimeError("TENANT_SECRET_ENCRYPTION_KEY must be configured for --execute.")
 
     engine = create_db_engine(settings.database_url)
+    # Never construct TenantClientManager in dry-run mode; inspect via read-only connections only.
     manager: TenantClientManager | None = (
         TenantClientManager(settings=settings, tenant_memory_factory=lambda _u, _e, _s: None)
-        if settings.tenant_secret_encryption_key
+        if (not dry_run and settings.tenant_secret_encryption_key)
         else None
     )
     try:
@@ -381,6 +515,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             summary = backfill_historical_chat_to_tenants(
                 session,
                 tenant_manager=manager,
+                encryption_key=settings.tenant_secret_encryption_key,
                 dry_run=dry_run,
                 employee_id=target_emp_id,
                 emails=args.emails,

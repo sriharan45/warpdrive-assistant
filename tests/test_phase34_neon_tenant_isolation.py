@@ -63,6 +63,8 @@ from backend.tenant_models import (
     TenantFeedback,
     TenantMessage,
     TenantMessageCitation,
+    TenantPrivateConversationNote,
+    TenantSchemaMigration,
     TenantTemporaryMemory,
 )
 from backend.tenant_provisioning_service import TenantProvisioningDispatcher, TenantProvisioningService
@@ -1483,6 +1485,7 @@ class TestPhase34NeonTenantIsolation(unittest.TestCase):
         with self.factory() as s:
             # 1. Dry-run performs 0 writes into tenant DBs
             dry = backfill_historical_chat_to_tenants(s, tenant_manager=mgr, dry_run=True)
+            self.assertEqual(dry.errors, [])
             self.assertEqual(dry.employees_scanned, 2)
             self.assertEqual(dry.conversations_inserted, 2)
             self.assertEqual(dry.messages_inserted, 4)
@@ -1605,6 +1608,191 @@ class TestPhase34NeonTenantIsolation(unittest.TestCase):
         # Deferred retirement closes the resources as soon as the final active lease exits
         self.assertTrue(held_client_ref[0].is_closed)
         self.assertTrue(self.mem_stores_by_uri[uri0].closed)
+
+    def test_21_backfill_dry_run_strictly_read_only_with_outdated_schema_and_encryption_key(self) -> None:
+        client, _ = self._build_client(memory_enabled=False)
+        outdated_db_path = self.tmp_path / "tenant_outdated_0002.sqlite"
+        outdated_uri = f"sqlite:///{outdated_db_path.as_posix()}"
+        outdated_eng = create_db_engine(outdated_uri)
+        try:
+            # Create tenant DB intentionally stopped at 0002 (missing 0003 chat tables)
+            with outdated_eng.begin() as conn:
+                TenantSchemaMigration.__table__.create(conn, checkfirst=True)
+                TenantTemporaryMemory.__table__.create(conn, checkfirst=True)
+                TenantPrivateConversationNote.__table__.create(conn, checkfirst=True)
+                conn.execute(
+                    TenantSchemaMigration.__table__.insert(),
+                    [
+                        {"version": "0001_tenant_initial"},
+                        {"version": "0002_tenant_private_context"},
+                    ],
+                )
+        finally:
+            outdated_eng.dispose()
+
+        missing_db_path = self.tmp_path / "missing_never_created.sqlite"
+        missing_uri = f"sqlite:///{missing_db_path.as_posix()}"
+
+        with self.factory() as s:
+            emp_outdated = User(
+                email="outdated.dry@warpdrive.test",
+                password_hash=hash_password("DryStrong123!"),
+                full_name="Outdated Tenant",
+                role="employee",
+                is_active=True,
+            )
+            emp_missing = User(
+                email="missing.dry@warpdrive.test",
+                password_hash=hash_password("DryStrong123!"),
+                full_name="Missing Tenant",
+                role="employee",
+                is_active=True,
+            )
+            s.add_all([emp_outdated, emp_missing])
+            s.flush()
+            s.add_all(
+                [
+                    EmployeeTenantDatabase(
+                        employee_id=emp_outdated.id,
+                        neon_project_id="proj-outdated-dry",
+                        provisioning_status="ready",
+                        access_status="active",
+                        schema_version="0002_tenant_private_context",
+                        encrypted_connection_uri=encrypt_tenant_uri(
+                            outdated_uri,
+                            encryption_key=self.enc_key,
+                            employee_id=emp_outdated.id,
+                        ),
+                    ),
+                    EmployeeTenantDatabase(
+                        employee_id=emp_missing.id,
+                        neon_project_id="proj-missing-dry",
+                        provisioning_status="ready",
+                        access_status="active",
+                        schema_version=LATEST_TENANT_SCHEMA_VERSION,
+                        encrypted_connection_uri=encrypt_tenant_uri(
+                            missing_uri,
+                            encryption_key=self.enc_key,
+                            employee_id=emp_missing.id,
+                        ),
+                    ),
+                ]
+            )
+            conv_o = Conversation(employee_id=emp_outdated.id, title="Pre-cutover Chat")
+            conv_m = Conversation(employee_id=emp_missing.id, title="Inaccessible Chat")
+            s.add_all([conv_o, conv_m])
+            s.flush()
+            s.add_all(
+                [
+                    Message(conversation_id=conv_o.id, role="user", content="Should remain central on dry-run"),
+                    Message(conversation_id=conv_m.id, role="user", content="Missing tenant DB check"),
+                ]
+            )
+            s.commit()
+            outdated_id = emp_outdated.id
+            missing_id = emp_missing.id
+
+        # 1. Dry-run with TenantClientManager AND TENANT_SECRET_ENCRYPTION_KEY configured
+        mgr: TenantClientManager = client.app.state.tenant_client_manager
+        with patch(
+            "backend.tenant_router.apply_tenant_migrations",
+            side_effect=AssertionError("apply_tenant_migrations must NEVER run in dry-run"),
+        ), patch.object(
+            mgr,
+            "lease_for_employee",
+            side_effect=AssertionError("lease_for_employee must NEVER run in dry-run"),
+        ):
+            # Target ONLY the outdated employee first
+            with self.factory() as s:
+                dry_o = backfill_historical_chat_to_tenants(
+                    s,
+                    tenant_manager=mgr,
+                    dry_run=True,
+                    employee_id=outdated_id,
+                )
+                self.assertEqual(dry_o.dry_run, True)
+                self.assertEqual(dry_o.employees_scanned, 1)
+                self.assertEqual(dry_o.employees_migrated, 0)
+                self.assertEqual(dry_o.employees_skipped_outdated_schema, 1)
+                self.assertEqual(dry_o.employees_skipped_inaccessible, 0)
+                self.assertEqual(dry_o.conversations_inserted, 1)
+                self.assertEqual(dry_o.messages_inserted, 1)
+                self.assertEqual(dry_o.errors, [])
+                self.assertTrue(any("outdated_schema" in w and "0002_tenant_private_context" in w for w in dry_o.warnings))
+
+            # CLI dry-run with TENANT_SECRET_ENCRYPTION_KEY configured must NOT construct TenantClientManager
+            with patch(
+                "backend.backfill_tenant_chat.TenantClientManager",
+                side_effect=AssertionError("TenantClientManager must NOT be constructed in dry-run CLI"),
+            ), patch.dict(
+                "os.environ",
+                {
+                    "DATABASE_URL": self.db_url,
+                    "TENANT_SECRET_ENCRYPTION_KEY": self.enc_key,
+                },
+                clear=False,
+            ):
+                rc = backfill_main(["--employee-id", str(outdated_id)])
+                self.assertEqual(rc, 0)
+
+            # Inaccessible/missing tenant DB reports clear error without creating SQLite file on disk
+            with self.factory() as s:
+                dry_m = backfill_historical_chat_to_tenants(
+                    s,
+                    encryption_key=self.enc_key,
+                    dry_run=True,
+                    employee_id=missing_id,
+                )
+                self.assertEqual(dry_m.employees_skipped_inaccessible, 1)
+                self.assertTrue(any("inaccessible" in e for e in dry_m.errors))
+            self.assertFalse(missing_db_path.exists())
+
+        # 2. Verify central DB state and outdated tenant DB schema are COMPLETELY UNCHANGED after dry-run
+        with self.factory() as s:
+            reg_o = s.query(EmployeeTenantDatabase).filter_by(employee_id=outdated_id).one()
+            self.assertEqual(reg_o.schema_version, "0002_tenant_private_context")
+            self.assertEqual(s.query(Conversation).count(), 2)
+            self.assertEqual(s.query(Message).count(), 2)
+            self.assertEqual(s.query(EmployeeTenantDatabase).count(), 2)
+            self.assertEqual(s.query(UsageEvent).count(), 0)
+            self.assertEqual(s.query(AuditLog).count(), 0)
+
+        check_eng = create_db_engine(outdated_uri)
+        try:
+            with check_eng.connect() as conn:
+                tables = set(inspect(conn).get_table_names())
+                self.assertEqual(
+                    tables,
+                    {
+                        "tenant_schema_migrations",
+                        "tenant_temporary_memories",
+                        "tenant_private_conversation_notes",
+                    },
+                )
+                vers = [
+                    r[0]
+                    for r in conn.execute(
+                        text("SELECT version FROM tenant_schema_migrations ORDER BY version ASC")
+                    ).fetchall()
+                ]
+                self.assertEqual(vers, ["0001_tenant_initial", "0002_tenant_private_context"])
+        finally:
+            check_eng.dispose()
+
+        # 3. Explicit --execute upgrades the outdated tenant safely and performs backfill
+        with self.factory() as s:
+            exe = backfill_historical_chat_to_tenants(
+                s,
+                tenant_manager=mgr,
+                dry_run=False,
+                employee_id=outdated_id,
+            )
+            self.assertEqual(exe.errors, [])
+            self.assertEqual(exe.employees_migrated, 1)
+            self.assertEqual(exe.conversations_inserted, 1)
+            self.assertEqual(exe.messages_inserted, 1)
+            reg_after = s.query(EmployeeTenantDatabase).filter_by(employee_id=outdated_id).one()
+            self.assertEqual(reg_after.schema_version, LATEST_TENANT_SCHEMA_VERSION)
 
 
 if __name__ == "__main__":
