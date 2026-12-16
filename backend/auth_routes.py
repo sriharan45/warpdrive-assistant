@@ -33,6 +33,7 @@ from backend.config import BackendSettings
 from backend.database import get_db_session
 from backend.email_service import InvitationDeliveryMessage, InvitationDeliveryProvider
 from backend.models import AuditLog, Invitation, RefreshToken, User, utcnow
+from backend.tenant_provisioning_service import TenantProvisioningService
 from backend.security import (
     LoginRateLimiter,
     SlidingWindowRateLimiter,
@@ -548,8 +549,45 @@ def validate_invitation(
     )
 
 
+def _trigger_post_activation_provisioning(
+    request: Request | None,
+    session: Session,
+    employee_id: uuid.UUID,
+) -> None:
+    """Attempt immediate idempotent tenant DB provisioning after durable outbox enqueue commits."""
+    if request is None:
+        return
+    settings: BackendSettings | None = getattr(request.app.state, "settings", None)
+    if settings is not None and not getattr(settings, "tenant_auto_provision_on_activation", True):
+        return
+    prov_svc: TenantProvisioningService | None = getattr(request.app.state, "tenant_provisioning_service", None)
+    if prov_svc is None or getattr(prov_svc, "_neon_client", None) is None:
+        return
+    try:
+        prov_svc.provision_employee(session, employee_id=employee_id)
+        session.commit()
+    except Exception:
+        session.rollback()
+
+
+def _enqueue_provisioning_if_enabled(
+    request: Request | None,
+    session: Session,
+    employee_id: uuid.UUID,
+) -> None:
+    settings: BackendSettings | None = getattr(request.app.state, "settings", None) if request is not None else None
+    if settings is not None and not getattr(settings, "tenant_auto_provision_on_activation", True):
+        return
+    prov_svc: TenantProvisioningService | None = (
+        getattr(request.app.state, "tenant_provisioning_service", None) if request is not None else None
+    )
+    if prov_svc is not None:
+        prov_svc.enqueue_for_employee(session, employee_id=employee_id)
+
+
 @auth_router.post("/invitations/accept", response_model=InvitationAcceptResponse)
 def accept_invitation(
+    request: Request,
     body: InvitationAcceptRequest,
     session: Session = Depends(get_db_session),
 ) -> InvitationAcceptResponse:
@@ -587,6 +625,7 @@ def accept_invitation(
         ) from exc
 
     inv.accepted_at = utcnow()
+    _enqueue_provisioning_if_enabled(request, session, employee.id)
     _record_audit(
         session,
         action="invitation.accepted",
@@ -596,6 +635,7 @@ def accept_invitation(
         metadata={"email": employee.email, "role": employee.role},
     )
     session.commit()
+    _trigger_post_activation_provisioning(request, session, employee.id)
 
     return InvitationAcceptResponse(
         activated=True,
@@ -783,6 +823,7 @@ def employee_activate(
         jwt_secret=jwt_secret,
         expires_minutes=settings.access_token_expire_minutes,
     )
+    _enqueue_provisioning_if_enabled(request, session, employee.id)
     _record_audit(
         session,
         action="employee.activated",
@@ -792,6 +833,7 @@ def employee_activate(
         metadata={"email": employee.email, "invitation_id": str(inv.id), "ip": ip},
     )
     session.commit()
+    _trigger_post_activation_provisioning(request, session, employee.id)
 
     _set_refresh_cookie(response, raw_refresh, settings)
     return LoginResponse(

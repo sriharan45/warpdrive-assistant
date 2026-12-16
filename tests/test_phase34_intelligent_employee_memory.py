@@ -18,6 +18,8 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from sqlalchemy import inspect
+
 from backend.app import create_app
 from backend.config import BackendSettings
 from backend.database import create_db_engine, create_session_factory
@@ -25,11 +27,15 @@ from backend.embeddings import DeterministicHashEmbeddingProvider
 from backend.llm_provider import LLMGenerationRequest, LLMGenerationResult, _build_grounded_user_turn
 from backend.memory_classifier import MemoryClassifier, prefilter_message
 from backend.memory_service import Mem0EmployeeMemoryService, contains_sensitive_secret
-from backend.models import Document, DocumentChunk, EmployeeTemporaryMemory, MessageCitation, UsageEvent, User
+from backend.models import Document, DocumentChunk, EmployeeTenantDatabase, MessageCitation, UsageEvent, User
 from backend.rag_answer import NO_EVIDENCE_RESPONSE, run_rag_answer_pipeline
 from backend.security import hash_password
 from backend.storage import build_safe_storage_key
 from backend.temporary_memory_service import TemporaryMemoryService
+from backend.tenant_crypto import encrypt_tenant_uri
+from backend.tenant_migrations import LATEST_TENANT_SCHEMA_VERSION, apply_tenant_migrations
+from backend.tenant_models import TenantBase, TenantTemporaryMemory
+from backend.tenant_router import TenantClientManager
 
 
 class _Phase34MockLLM:
@@ -167,7 +173,16 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
         self.factory = create_session_factory(self.engine)
         self.embedder = DeterministicHashEmbeddingProvider()
         self._cms: list[TestClient] = []
+        self._tenant_managers: list[TenantClientManager] = []
+        self.tenant_enc_key = "phase34_test_tenant_encryption_key_32chars!"
+        self.alice_tenant_url = f"sqlite:///{(Path(self._tmpdir.name) / 'tenant_alice.sqlite').as_posix()}"
+        self.bob_tenant_url = f"sqlite:///{(Path(self._tmpdir.name) / 'tenant_bob.sqlite').as_posix()}"
+        apply_tenant_migrations(self.alice_tenant_url)
+        apply_tenant_migrations(self.bob_tenant_url)
+        self.alice_tenant_engine = create_db_engine(self.alice_tenant_url)
+        self.alice_tenant_factory = create_session_factory(self.alice_tenant_engine)
         self.shared_mem0_store = _PersistentFakeMem0Store()
+        self.bob_mem0_store = _PersistentFakeMem0Store()
 
         with self.factory() as s:
             self.admin = User(
@@ -196,11 +211,40 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
             self.admin_id = self.admin.id
             self.emp_a_id = str(self.emp_a.id)
             self.emp_b_id = str(self.emp_b.id)
+            s.add_all(
+                [
+                    EmployeeTenantDatabase(
+                        employee_id=self.emp_a.id,
+                        neon_project_id="proj-alice-p34",
+                        neon_database_name="neondb",
+                        encrypted_connection_uri=encrypt_tenant_uri(
+                            self.alice_tenant_url, encryption_key=self.tenant_enc_key, employee_id=self.emp_a.id
+                        ),
+                        schema_version=LATEST_TENANT_SCHEMA_VERSION,
+                        provisioning_status="ready",
+                        access_status="active",
+                    ),
+                    EmployeeTenantDatabase(
+                        employee_id=self.emp_b.id,
+                        neon_project_id="proj-bob-p34",
+                        neon_database_name="neondb",
+                        encrypted_connection_uri=encrypt_tenant_uri(
+                            self.bob_tenant_url, encryption_key=self.tenant_enc_key, employee_id=self.emp_b.id
+                        ),
+                        schema_version=LATEST_TENANT_SCHEMA_VERSION,
+                        provisioning_status="ready",
+                        access_status="active",
+                    ),
+                ]
+            )
             s.commit()
 
     def tearDown(self) -> None:
+        for mgr in reversed(self._tenant_managers):
+            mgr.close_all()
         for cm in reversed(self._cms):
             cm.__exit__(None, None, None)
+        self.alice_tenant_engine.dispose()
         self.engine.dispose()
         self._tmpdir.cleanup()
 
@@ -226,6 +270,7 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
             memory_enabled=memory_enabled,
             temporary_memory_default_days=7,
             temporary_memory_top_k=5,
+            tenant_secret_encryption_key=self.tenant_enc_key,
         )
         app = create_app(settings=settings)
         cm = TestClient(app)
@@ -237,11 +282,15 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
         app.state.llm_provider = llm
         app.state.llm_error = None
         if memory_enabled:
-            app.state.memory_service = (
-                perm_service
-                if perm_service is not None
-                else Mem0EmployeeMemoryService(memory_client=self.shared_mem0_store)
-            )
+            def _mem_factory(_raw_uri: str, employee_id: str, _s: BackendSettings):
+                if perm_service is not None:
+                    return perm_service
+                store = self.shared_mem0_store if employee_id == self.emp_a_id else self.bob_mem0_store
+                return Mem0EmployeeMemoryService(memory_client=store)
+
+            mgr = TenantClientManager(settings=settings, tenant_memory_factory=_mem_factory)
+            self._tenant_managers.append(mgr)
+            app.state.tenant_client_manager = mgr
             app.state.temporary_memory_service = (
                 temp_service
                 if temp_service is not None
@@ -444,8 +493,8 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
             headers=headers,
             json={"question": "I finished the API integration today."},
         )
-        with self.factory() as s:
-            rows = s.query(EmployeeTemporaryMemory).filter_by(employee_id=self.emp_a.id).all()
+        with self.alice_tenant_factory() as ts:
+            rows = ts.query(TenantTemporaryMemory).filter_by(employee_id=self.emp_a.id).all()
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0].status, "completed")
 
@@ -457,7 +506,7 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
         day0 = datetime(2026, 12, 16, 10, 0, 0, tzinfo=timezone.utc)
         dec25 = datetime(2026, 12, 25, 12, 0, 0, tzinfo=timezone.utc)
 
-        with self.factory() as s:
+        with self.alice_tenant_factory() as s:
             # Standard 7-day task
             t7 = svc.create_memory(
                 s,
@@ -509,7 +558,7 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
             )
             self.assertEqual(at_dec26, [])
             s.commit()
-            self.assertEqual(s.query(EmployeeTemporaryMemory).count(), 0)
+            self.assertEqual(s.query(TenantTemporaryMemory).count(), 0)
 
     def test_08_09_explicit_memory_api_and_adversarial_cross_employee_isolation(self) -> None:
         client, _ = self._build_client()
@@ -635,8 +684,8 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
         client.post("/api/chat/ask", headers=headers, json={"question": "What is the company leave policy?"})
 
         self.assertEqual(len(self.shared_mem0_store.rows), 0)
-        with self.factory() as s:
-            self.assertEqual(s.query(EmployeeTemporaryMemory).count(), 0)
+        with self.alice_tenant_factory() as ts:
+            self.assertEqual(ts.query(TenantTemporaryMemory).count(), 0)
 
     def test_13_14_memory_only_no_fake_citations_and_policy_abstention(self) -> None:
         client, llm = self._build_client()
@@ -683,7 +732,7 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
         llm.handler = lambda req: (
             "Annual leave requires submitting requests at least 2 working days in advance with manager approval. [SOURCES: 1]"
         )
-        with self.factory() as s:
+        with self.factory() as s, self.alice_tenant_factory() as ts:
             res = run_rag_answer_pipeline(
                 session=s,
                 question="What notice is needed for annual leave?",
@@ -693,6 +742,7 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
                 min_similarity=0.0,
                 memory_service=_FailingPermService(),
                 temporary_memory_service=_FailingTempService(),
+                tenant_session=ts,
                 employee_id=self.emp_a_id,
             )
             self.assertTrue(res.has_evidence)
@@ -706,7 +756,7 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
         dec25 = datetime(2026, 12, 25, 12, 0, 0, tzinfo=timezone.utc)
         dec18 = datetime(2026, 12, 18, 12, 0, 0, tzinfo=timezone.utc)
 
-        with self.factory() as s:
+        with self.alice_tenant_factory() as s:
             # Explicit shorter duration_days=3 must NOT prematurely expire a future Dec 25 event
             future_item = svc.create_memory(
                 s,
@@ -773,7 +823,7 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
 
         # Direct service check: unrelated queries return [] instead of unrelated temporary memories
         temp_svc = TemporaryMemoryService(default_retention_days=7, default_top_k=5)
-        with self.factory() as s:
+        with self.alice_tenant_factory() as s:
             for unrelated_q in (
                 "What is Python?",
                 "What is my name?",
@@ -835,22 +885,29 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
         client.post("/api/chat/ask", headers=headers, json={"question": "Help me prepare my timesheet"})
         self.assertIn("OAuth", llm.calls[-1].temporary_memory_context)
 
-    def test_20_postgresql_rls_migration_has_no_unrestricted_admin_or_read_bypass(self) -> None:
-        mig_path = PROJECT_ROOT / "alembic" / "versions" / "20261216_0006_phase34_temporary_memories.py"
+    def test_20_central_control_plane_has_no_shared_temp_table_and_tenant_schema_has_no_cross_db_fks(self) -> None:
+        mig_path = PROJECT_ROOT / "alembic" / "versions" / "20261216_0006_phase34_tenant_registry.py"
         sql_text = mig_path.read_text(encoding="utf-8")
-        self.assertIn("FORCE ROW LEVEL SECURITY", sql_text)
-        self.assertNotIn("app.rls_mode", sql_text)
-        self.assertNotIn("'admin'", sql_text)
-        for policy_name in (
-            "emp_temp_mem_select",
-            "emp_temp_mem_insert",
-            "emp_temp_mem_update",
-            "emp_temp_mem_delete_own",
-            "emp_temp_mem_delete_expired",
-        ):
-            self.assertIn(policy_name, sql_text)
-        self.assertIn("expires_at <= CURRENT_TIMESTAMP", sql_text)
-        self.assertIn("app.cleanup_expired_only", sql_text)
+        self.assertIn("employee_tenant_databases", sql_text)
+        self.assertIn("tenant_provisioning_jobs", sql_text)
+        self.assertNotIn("employee_temporary_memories", sql_text)
+
+        central_tables = set(inspect(self.engine).get_table_names())
+        self.assertNotIn("employee_temporary_memories", central_tables)
+        self.assertIn("employee_tenant_databases", central_tables)
+        self.assertIn("tenant_provisioning_jobs", central_tables)
+
+        tenant_tables = set(inspect(self.alice_tenant_engine).get_table_names())
+        self.assertEqual(
+            tenant_tables,
+            {
+                "tenant_schema_migrations",
+                "tenant_temporary_memories",
+                "tenant_private_conversation_notes",
+            },
+        )
+        for tbl in TenantBase.metadata.tables.values():
+            self.assertEqual(len(tbl.foreign_keys), 0, f"Tenant table {tbl.name} must not have cross-DB FKs")
 
 
 if __name__ == "__main__":

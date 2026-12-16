@@ -35,10 +35,12 @@ from backend.memory_service import (
     format_memories_for_prompt,
     should_consider_for_memory,
 )
-from backend.models import Document, DocumentChunk, MessageCitation, UsageEvent, User
+from backend.models import Document, DocumentChunk, EmployeeTenantDatabase, MessageCitation, UsageEvent, User
 from backend.rag_answer import NO_EVIDENCE_RESPONSE, _filter_unverified_claims, _normalize_refusal_output
 from backend.security import hash_password
 from backend.storage import build_safe_storage_key
+from backend.tenant_crypto import encrypt_tenant_uri
+from backend.tenant_router import TenantClientManager
 
 
 class _DynamicMockLLM:
@@ -177,6 +179,7 @@ class TestPhase33EmployeeMemoryMem0(unittest.TestCase):
     def _build_client(self, *, memory_service=None, memory_enabled: bool = True) -> tuple[TestClient, _DynamicMockLLM]:
         storage_dir = Path(self._tmpdir.name) / "uploads"
         storage_dir.mkdir(parents=True, exist_ok=True)
+        enc_key = "phase33_test_tenant_encryption_key_32chars!"
         settings = BackendSettings(
             database_url=self.db_url,
             jwt_secret="phase33_test_secret_key_at_least_32chars",
@@ -187,7 +190,25 @@ class TestPhase33EmployeeMemoryMem0(unittest.TestCase):
             local_document_storage_dir=str(storage_dir),
             rag_min_similarity=0.0,
             memory_enabled=memory_enabled,
+            tenant_secret_encryption_key=enc_key,
         )
+        with self.factory() as s:
+            for label, uid in (("emp_a", self.emp_a.id), ("emp_b", self.emp_b.id), ("admin", self.admin_id)):
+                tenant_url = f"sqlite:///{(Path(self._tmpdir.name) / f'p33_{label}.sqlite').as_posix()}"
+                existing = s.query(EmployeeTenantDatabase).filter_by(employee_id=uid).first()
+                enc_uri = encrypt_tenant_uri(tenant_url, encryption_key=enc_key, employee_id=uid)
+                if existing is None:
+                    s.add(
+                        EmployeeTenantDatabase(
+                            employee_id=uid,
+                            neon_project_id=f"proj_{label}_{uuid.uuid4().hex[:6]}",
+                            encrypted_connection_uri=enc_uri,
+                            provisioning_status="ready",
+                            access_status="active",
+                        )
+                    )
+            s.commit()
+
         app = create_app(settings=settings)
         cm = TestClient(app)
         client = cm.__enter__()
@@ -196,9 +217,13 @@ class TestPhase33EmployeeMemoryMem0(unittest.TestCase):
         app.state.embedding_provider = self.embedder
         app.state.llm_provider = llm
         app.state.llm_error = None
-        app.state.memory_service = memory_service
         app.state.temporary_memory_service = None
         app.state.memory_classifier = None
+        if memory_enabled:
+            app.state.tenant_client_manager = TenantClientManager(
+                settings=settings,
+                tenant_memory_factory=lambda _uri, _eid, _settings: memory_service,
+            )
         return client, llm
 
     def _login(self, client: TestClient, email: str, password: str) -> dict[str, str]:

@@ -882,6 +882,7 @@ def run_rag_answer_pipeline(
     seed: int | None = 42,
     memory_service: EmployeeMemoryService | None = None,
     temporary_memory_service: TemporaryMemoryService | None = None,
+    tenant_session: Session | None = None,
     employee_id: str | None = None,
     memory_top_k: int = 5,
     temporary_memory_top_k: int = 5,
@@ -961,10 +962,10 @@ def run_rag_answer_pipeline(
             retrieved_memories = []
 
     retrieved_temp_memories: list[TemporaryMemoryItem] = []
-    if temporary_memory_service is not None and employee_id:
+    if temporary_memory_service is not None and tenant_session is not None and employee_id:
         try:
             retrieved_temp_memories = temporary_memory_service.search_relevant_memories(
-                session,
+                tenant_session,
                 employee_id=str(employee_id),
                 query=retrieval_query,
                 limit=temporary_memory_top_k,

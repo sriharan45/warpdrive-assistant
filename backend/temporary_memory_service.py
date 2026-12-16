@@ -1,4 +1,4 @@
-"""Employee-specific temporary memory service with PostgreSQL RLS & retention rules (Phase 34)."""
+"""Employee-specific tenant-local temporary memory service (Phase 34)."""
 
 from __future__ import annotations
 
@@ -10,11 +10,12 @@ import re
 from typing import Any, Mapping, Sequence
 import uuid
 
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from backend.memory_service import contains_sensitive_secret
-from backend.models import EmployeeTemporaryMemory, utcnow
+from backend.models import utcnow
+from backend.tenant_models import TenantPrivateConversationNote, TenantTemporaryMemory
 
 logger = logging.getLogger(__name__)
 
@@ -88,11 +89,6 @@ def _require_uuid(raw_id: str | uuid.UUID, field_name: str = "employee_id") -> u
     return uuid.UUID(cleaned)
 
 
-def _is_postgres_session(session: Session) -> bool:
-    bind = session.get_bind()
-    return bind is not None and getattr(bind.dialect, "name", "") == "postgresql"
-
-
 _GENERAL_TEMP_RECALL_RE = re.compile(
     r"\b(?:"
     r"(?:pending|open|my|upcoming|current|today(?:'s)?)\s+(?:tasks?|plans?|events?|deadlines?|todos?|to-dos?|work|projects?)|"
@@ -103,18 +99,6 @@ _GENERAL_TEMP_RECALL_RE = re.compile(
     r")\b",
     re.IGNORECASE,
 )
-
-
-def apply_employee_rls_context(session: Session, employee_id: uuid.UUID) -> None:
-    """Bind transaction-local PostgreSQL RLS employee identity and clear cleanup flag."""
-    if _is_postgres_session(session):
-        session.execute(
-            text(
-                "SELECT set_config('app.current_employee_id', :eid, true), "
-                "set_config('app.cleanup_expired_only', '', true)"
-            ),
-            {"eid": str(employee_id)},
-        )
 
 
 def _stem_token(tok: str) -> str:
@@ -138,7 +122,7 @@ def _item_search_tokens(item: TemporaryMemoryItem) -> set[str]:
     return _content_tokens(" ".join(extra_parts))
 
 
-def _to_item(row: EmployeeTemporaryMemory) -> TemporaryMemoryItem:
+def _to_item(row: TenantTemporaryMemory) -> TemporaryMemoryItem:
     return TemporaryMemoryItem(
         id=str(row.id),
         employee_id=str(row.employee_id),
@@ -198,7 +182,7 @@ def format_temporary_memories_for_prompt(items: Sequence[TemporaryMemoryItem]) -
 
 
 class TemporaryMemoryService:
-    """CRUD, lifecycle retention, and RAG search over employee_temporary_memories."""
+    """CRUD, lifecycle retention, and search over tenant_temporary_memories in a tenant DB."""
 
     def __init__(
         self,
@@ -245,9 +229,7 @@ class TemporaryMemoryService:
             event_at=event_at,
         )
 
-        apply_employee_rls_context(session, emp_uuid)
-
-        row = EmployeeTemporaryMemory(
+        row = TenantTemporaryMemory(
             employee_id=emp_uuid,
             memory_content=cleaned,
             memory_type=memory_type,
@@ -280,13 +262,12 @@ class TemporaryMemoryService:
         if self.cleanup_on_read and not include_expired:
             self.cleanup_expired_memories(session, employee_id=emp_uuid, now=now_utc)
 
-        apply_employee_rls_context(session, emp_uuid)
-        stmt = select(EmployeeTemporaryMemory).where(EmployeeTemporaryMemory.employee_id == emp_uuid)
+        stmt = select(TenantTemporaryMemory).where(TenantTemporaryMemory.employee_id == emp_uuid)
         if not include_inactive:
-            stmt = stmt.where(EmployeeTemporaryMemory.status == "active")
+            stmt = stmt.where(TenantTemporaryMemory.status == "active")
         if not include_expired:
-            stmt = stmt.where(EmployeeTemporaryMemory.expires_at > now_utc)
-        stmt = stmt.order_by(EmployeeTemporaryMemory.updated_at.desc(), EmployeeTemporaryMemory.created_at.desc()).limit(
+            stmt = stmt.where(TenantTemporaryMemory.expires_at > now_utc)
+        stmt = stmt.order_by(TenantTemporaryMemory.updated_at.desc(), TenantTemporaryMemory.created_at.desc()).limit(
             bounded
         )
         rows = session.scalars(stmt).all()
@@ -369,11 +350,10 @@ class TemporaryMemoryService:
     ) -> TemporaryMemoryItem | None:
         emp_uuid = _require_uuid(employee_id, "employee_id")
         mem_uuid = _require_uuid(memory_id, "memory_id")
-        apply_employee_rls_context(session, emp_uuid)
         row = session.scalar(
-            select(EmployeeTemporaryMemory).where(
-                EmployeeTemporaryMemory.id == mem_uuid,
-                EmployeeTemporaryMemory.employee_id == emp_uuid,
+            select(TenantTemporaryMemory).where(
+                TenantTemporaryMemory.id == mem_uuid,
+                TenantTemporaryMemory.employee_id == emp_uuid,
             )
         )
         return _to_item(row) if row is not None else None
@@ -393,12 +373,11 @@ class TemporaryMemoryService:
     ) -> TemporaryMemoryItem | None:
         emp_uuid = _require_uuid(employee_id, "employee_id")
         mem_uuid = _require_uuid(memory_id, "memory_id")
-        apply_employee_rls_context(session, emp_uuid)
 
         row = session.scalar(
-            select(EmployeeTemporaryMemory).where(
-                EmployeeTemporaryMemory.id == mem_uuid,
-                EmployeeTemporaryMemory.employee_id == emp_uuid,
+            select(TenantTemporaryMemory).where(
+                TenantTemporaryMemory.id == mem_uuid,
+                TenantTemporaryMemory.employee_id == emp_uuid,
             )
         )
         if row is None:
@@ -440,11 +419,10 @@ class TemporaryMemoryService:
     ) -> bool:
         emp_uuid = _require_uuid(employee_id, "employee_id")
         mem_uuid = _require_uuid(memory_id, "memory_id")
-        apply_employee_rls_context(session, emp_uuid)
         result = session.execute(
-            delete(EmployeeTemporaryMemory).where(
-                EmployeeTemporaryMemory.id == mem_uuid,
-                EmployeeTemporaryMemory.employee_id == emp_uuid,
+            delete(TenantTemporaryMemory).where(
+                TenantTemporaryMemory.id == mem_uuid,
+                TenantTemporaryMemory.employee_id == emp_uuid,
             )
         )
         session.flush()
@@ -465,16 +443,15 @@ class TemporaryMemoryService:
             raise ValueError(f"Invalid target_status: {target_status!r}.")
         emp_uuid = _require_uuid(employee_id, "employee_id")
         now_utc = _as_utc(now) or utcnow()
-        apply_employee_rls_context(session, emp_uuid)
 
         active_rows = session.scalars(
-            select(EmployeeTemporaryMemory)
+            select(TenantTemporaryMemory)
             .where(
-                EmployeeTemporaryMemory.employee_id == emp_uuid,
-                EmployeeTemporaryMemory.status == "active",
-                EmployeeTemporaryMemory.expires_at > now_utc,
+                TenantTemporaryMemory.employee_id == emp_uuid,
+                TenantTemporaryMemory.status == "active",
+                TenantTemporaryMemory.expires_at > now_utc,
             )
-            .order_by(EmployeeTemporaryMemory.updated_at.desc())
+            .order_by(TenantTemporaryMemory.updated_at.desc())
         ).all()
         q_tokens = _content_tokens(query_text)
         best_row: EmployeeTemporaryMemory | None = None
@@ -504,34 +481,40 @@ class TemporaryMemoryService:
         employee_id: str | uuid.UUID | None = None,
         now: datetime | None = None,
     ) -> int:
-        """Delete expired temporary memory rows (strictly expired rows only in global cleanup mode)."""
+        """Delete expired temporary memory rows inside the employee's isolated tenant DB."""
         now_utc = _as_utc(now) or utcnow()
-        stmt = delete(EmployeeTemporaryMemory).where(EmployeeTemporaryMemory.expires_at <= now_utc)
-        use_global_rls_cleanup = False
+        stmt = delete(TenantTemporaryMemory).where(TenantTemporaryMemory.expires_at <= now_utc)
         if employee_id is not None:
             emp_uuid = _require_uuid(employee_id, "employee_id")
-            apply_employee_rls_context(session, emp_uuid)
-            stmt = stmt.where(EmployeeTemporaryMemory.employee_id == emp_uuid)
-        elif _is_postgres_session(session):
-            rls_enforced = bool(
-                session.execute(text("SELECT row_security_active('employee_temporary_memories'::regclass)")).scalar()
+            stmt = stmt.where(TenantTemporaryMemory.employee_id == emp_uuid)
+        result = session.execute(stmt)
+        session.flush()
+        return int(result.rowcount or 0)
+
+    def record_private_conversation_note(
+        self,
+        session: Session,
+        *,
+        employee_id: str | uuid.UUID,
+        note_content: str,
+        conversation_id: str | uuid.UUID | None = None,
+        recorded_date: str | None = None,
+        now: datetime | None = None,
+    ) -> None:
+        """Persist private personal-recall conversation context strictly inside the tenant's DB."""
+        emp_uuid = _require_uuid(employee_id, "employee_id")
+        cleaned = " ".join((note_content or "").split()).strip()
+        if not cleaned or contains_sensitive_secret(cleaned):
+            return
+        conv_uuid = _require_uuid(conversation_id, "conversation_id") if conversation_id else None
+        now_utc = _as_utc(now) or utcnow()
+        session.add(
+            TenantPrivateConversationNote(
+                employee_id=emp_uuid,
+                conversation_id=conv_uuid,
+                note_content=cleaned[:2000],
+                recorded_date=recorded_date or now_utc.date().isoformat(),
+                created_at=now_utc,
             )
-            if rls_enforced:
-                # PostgreSQL applies FOR SELECT RLS to DELETE ... WHERE statements; when RLS is enforced
-                # for a non-bypass role, omit WHERE so emp_temp_mem_delete_expired deletes expired rows
-                # using DB CURRENT_TIMESTAMP without granting cross-employee SELECT visibility.
-                use_global_rls_cleanup = True
-                stmt = delete(EmployeeTemporaryMemory)
-                session.execute(
-                    text(
-                        "SELECT set_config('app.current_employee_id', '', true), "
-                        "set_config('app.cleanup_expired_only', 'true', true)"
-                    )
-                )
-        try:
-            result = session.execute(stmt)
-            session.flush()
-            return int(result.rowcount or 0)
-        finally:
-            if use_global_rls_cleanup:
-                session.execute(text("SELECT set_config('app.cleanup_expired_only', '', true)"))
+        )
+        session.flush()

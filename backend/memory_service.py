@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
+import hashlib
 import html
 import logging
 import os
@@ -211,12 +212,17 @@ class Mem0EmployeeMemoryService:
         self._default_min_score = max(0.0, min(1.0, float(default_min_score)))
 
     @classmethod
-    def from_settings(cls, settings: BackendSettings) -> "Mem0EmployeeMemoryService":
-        """Build a Mem0 OSS client configured exclusively with Gemini + PostgreSQL pgvector."""
+    def from_database_url(
+        cls,
+        *,
+        database_url: str,
+        settings: BackendSettings,
+    ) -> "Mem0EmployeeMemoryService":
+        """Build a Mem0 OSS client scoped strictly to one tenant PostgreSQL database URI."""
         api_key = (settings.gemini_api_key or "").strip()
         if not api_key:
             raise ValueError("GEMINI_API_KEY is required to initialize Mem0 employee memory.")
-        pg_dsn = _to_psycopg_dsn(settings.database_url)
+        pg_dsn = _to_psycopg_dsn(database_url)
 
         mem0_dir = _ensure_writable_mem0_dir(settings.memory_dir)
         os.environ["MEM0_DIR"] = str(mem0_dir)
@@ -237,11 +243,13 @@ class Mem0EmployeeMemoryService:
         if not embed_model.startswith("models/"):
             embed_model = f"models/{embed_model}"
 
+        tenant_suffix = hashlib.sha256(pg_dsn.encode("utf-8")).hexdigest()[:16]
+        history_db = mem0_dir / f"mem0_history_{tenant_suffix}.db"
+
         config_dict: dict[str, Any] = {
             "version": "v1.1",
-            "custom_fact_extraction_prompt": None,
             "custom_instructions": EMPLOYEE_MEMORY_EXTRACTION_INSTRUCTIONS,
-            "history_db_path": str(mem0_dir / "mem0_history.db"),
+            "history_db_path": str(history_db),
             "llm": {
                 "provider": "gemini",
                 "config": {
@@ -272,8 +280,6 @@ class Mem0EmployeeMemoryService:
                 },
             },
         }
-        # custom_fact_extraction_prompt=None is omitted unless customized; keep config minimal.
-        config_dict.pop("custom_fact_extraction_prompt", None)
 
         memory_client = Memory.from_config(config_dict)
         return cls(
@@ -281,6 +287,11 @@ class Mem0EmployeeMemoryService:
             default_top_k=settings.memory_top_k,
             default_min_score=settings.memory_min_score,
         )
+
+    @classmethod
+    def from_settings(cls, settings: BackendSettings) -> "Mem0EmployeeMemoryService":
+        """Build a Mem0 OSS client from explicit BackendSettings (used with tenant DB URLs)."""
+        return cls.from_database_url(database_url=settings.database_url or "", settings=settings)
 
     def _normalize_entries(
         self,

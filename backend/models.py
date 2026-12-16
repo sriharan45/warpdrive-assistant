@@ -522,22 +522,71 @@ class DocumentBlob(Base):
     )
 
 
-class EmployeeTemporaryMemory(Base):
-    """Per-employee short-term tasks, plans, events, and work progress (Phase 34)."""
+class EmployeeTenantDatabase(Base):
+    """Control-plane registry mapping an active employee to their dedicated Neon project/DB (Phase 34)."""
 
-    __tablename__ = "employee_temporary_memories"
+    __tablename__ = "employee_tenant_databases"
     __table_args__ = (
         CheckConstraint(
-            "memory_type IN ('task', 'plan', 'work_progress', 'event')",
-            name="emp_temp_mem_type_valid",
+            "provisioning_status IN ('pending', 'provisioning', 'ready', 'failed', 'suspended')",
+            name="emp_tenant_db_prov_status_valid",
         ),
         CheckConstraint(
-            "status IN ('active', 'completed', 'cancelled')",
-            name="emp_temp_mem_status_valid",
+            "access_status IN ('active', 'suspended')",
+            name="emp_tenant_db_access_status_valid",
         ),
-        Index("ix_emp_temp_mem_emp_status_expires", "employee_id", "status", "expires_at"),
-        Index("ix_emp_temp_mem_emp_created", "employee_id", "created_at"),
-        Index("ix_emp_temp_mem_expires_at", "expires_at"),
+        Index("ix_emp_tenant_db_status_access", "provisioning_status", "access_status"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    employee_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        unique=True,
+        index=True,
+        nullable=False,
+    )
+    neon_project_id: Mapped[str | None] = mapped_column(String(128), unique=True, nullable=True)
+    neon_branch_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    neon_endpoint_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    neon_database_name: Mapped[str] = mapped_column(
+        String(128), nullable=False, default="neondb", server_default=text("'neondb'")
+    )
+    neon_role_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    encrypted_connection_uri: Mapped[str | None] = mapped_column(Text, nullable=True)
+    schema_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    provisioning_status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="pending", server_default=text("'pending'")
+    )
+    access_status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="active", server_default=text("'active'")
+    )
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    provisioned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    suspended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow, server_default=func.now()
+    )
+
+
+class TenantProvisioningJob(Base):
+    """Durable idempotent outbox for provisioning and reconciling per-employee Neon databases."""
+
+    __tablename__ = "tenant_provisioning_jobs"
+    __table_args__ = (
+        CheckConstraint(
+            "job_type IN ('provision', 'migrate', 'reconcile')",
+            name="tenant_prov_job_type_valid",
+        ),
+        CheckConstraint(
+            "status IN ('pending', 'in_progress', 'completed', 'failed')",
+            name="tenant_prov_job_status_valid",
+        ),
+        CheckConstraint("attempts >= 0", name="tenant_prov_job_attempts_non_neg"),
+        Index("ix_tenant_prov_jobs_status_retry", "status", "next_retry_at"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -547,27 +596,27 @@ class EmployeeTemporaryMemory(Base):
         index=True,
         nullable=False,
     )
-    memory_content: Mapped[str] = mapped_column(Text, nullable=False)
-    memory_type: Mapped[str] = mapped_column(String(32), nullable=False, default="task", server_default=text("'task'"))
-    source_conversation_id: Mapped[uuid.UUID | None] = mapped_column(
+    tenant_db_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
-        ForeignKey("conversations.id", ondelete="SET NULL"),
+        ForeignKey("employee_tenant_databases.id", ondelete="CASCADE"),
         index=True,
-        nullable=True,
+        nullable=False,
     )
+    idempotency_key: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
+    job_type: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="provision", server_default=text("'provision'")
+    )
+    status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="pending", server_default=text("'pending'")
+    )
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    next_retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow, server_default=func.now()
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow, server_default=func.now()
-    )
-    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    event_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    status: Mapped[str] = mapped_column(String(32), nullable=False, default="active", server_default=text("'active'"))
-    extra_metadata: Mapped[dict[str, Any]] = mapped_column(
-        "metadata",
-        JSONVariant,
-        nullable=False,
-        default=dict,
-        server_default=text("'{}'"),
     )
