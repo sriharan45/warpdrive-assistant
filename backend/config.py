@@ -271,6 +271,9 @@ class BackendSettings:
     memory_min_score: float = 0.35
     memory_dir: str | None = None
     memory_model: str | None = None
+    temporary_memory_default_days: int = 7
+    temporary_memory_top_k: int = 5
+    temporary_memory_cleanup_on_read: bool = True
 
     def is_legacy_tinylm_enabled(self) -> bool:
         """Return False automatically when Gemini mode + key are configured unless explicitly enabled."""
@@ -380,6 +383,22 @@ class BackendSettings:
             or not (0.0 <= float(self.memory_min_score) <= 1.0)
         ):
             raise ValueError(f"'memory_min_score' must be in [0.0, 1.0], got {self.memory_min_score!r}.")
+        _require_non_bool_int(
+            "temporary_memory_default_days",
+            self.temporary_memory_default_days,
+            minimum=1,
+            maximum=365,
+        )
+        _require_non_bool_int(
+            "temporary_memory_top_k",
+            self.temporary_memory_top_k,
+            minimum=1,
+            maximum=20,
+        )
+        if not isinstance(self.temporary_memory_cleanup_on_read, bool):
+            raise ValueError(
+                f"'temporary_memory_cleanup_on_read' must be a bool, got {self.temporary_memory_cleanup_on_read!r}."
+            )
         self.default_generation.validate(max_allowed_tokens=self.max_allowed_tokens)
 
 
@@ -697,6 +716,26 @@ def load_backend_settings(config_path: str | Path | None = None) -> BackendSetti
             os.environ["MEMORY_MODEL"].strip()
             if "MEMORY_MODEL" in os.environ and os.environ["MEMORY_MODEL"].strip()
             else raw.get("memory_model")
+        ),
+        temporary_memory_default_days=(
+            _parse_int_env("TEMPORARY_MEMORY_DEFAULT_DAYS", os.environ["TEMPORARY_MEMORY_DEFAULT_DAYS"])
+            if "TEMPORARY_MEMORY_DEFAULT_DAYS" in os.environ
+            else raw.get("temporary_memory_default_days", 7)
+        ),
+        temporary_memory_top_k=(
+            _parse_int_env("TEMPORARY_MEMORY_TOP_K", os.environ["TEMPORARY_MEMORY_TOP_K"])
+            if "TEMPORARY_MEMORY_TOP_K" in os.environ
+            else raw.get("temporary_memory_top_k", 5)
+        ),
+        temporary_memory_cleanup_on_read=(
+            _parse_bool("TEMPORARY_MEMORY_CLEANUP_ON_READ", os.environ["TEMPORARY_MEMORY_CLEANUP_ON_READ"])
+            if "TEMPORARY_MEMORY_CLEANUP_ON_READ" in os.environ
+            and os.environ["TEMPORARY_MEMORY_CLEANUP_ON_READ"].strip()
+            else (
+                _parse_bool("temporary_memory_cleanup_on_read", raw["temporary_memory_cleanup_on_read"])
+                if raw.get("temporary_memory_cleanup_on_read") is not None
+                else True
+            )
         ),
     )
     settings.validate()

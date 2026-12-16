@@ -15,9 +15,11 @@ from backend.database import check_db_health, create_db_engine, create_session_f
 from backend.email_service import DevelopmentInvitationDelivery
 from backend.embeddings import create_embedding_provider
 from backend.llm_provider import create_llm_provider
+from backend.memory_classifier import MemoryClassifier
 from backend.memory_service import create_memory_service
 from backend.security import LoginRateLimiter, SlidingWindowRateLimiter
 from backend.storage import CloudflareR2Storage, LocalDocumentStorage, NeonDocumentStorage
+from backend.temporary_memory_service import TemporaryMemoryService
 
 
 logger = logging.getLogger("tinylm.backend")
@@ -106,6 +108,8 @@ def create_lifespan(
         app.state.llm_error = None
         app.state.memory_service = None
         app.state.memory_error = None
+        app.state.temporary_memory_service = None
+        app.state.memory_classifier = None
 
         if resolved_settings.database_url:
             try:
@@ -212,6 +216,18 @@ def create_lifespan(
             app.state.memory_service = None
             app.state.memory_error = "Employee memory service is unavailable."
 
+        if resolved_settings.memory_enabled:
+            app.state.temporary_memory_service = TemporaryMemoryService(
+                default_retention_days=resolved_settings.temporary_memory_default_days,
+                default_top_k=resolved_settings.temporary_memory_top_k,
+                cleanup_on_read=resolved_settings.temporary_memory_cleanup_on_read,
+            )
+            app.state.memory_classifier = MemoryClassifier(
+                gemini_api_key=resolved_settings.gemini_api_key,
+                gemini_model=(resolved_settings.memory_model or resolved_settings.gemini_model),
+                timeout_seconds=resolved_settings.gemini_timeout_seconds,
+            )
+
         try:
             yield
         finally:
@@ -226,6 +242,8 @@ def create_lifespan(
 
             active_memory_service = getattr(app.state, "memory_service", None)
             app.state.memory_service = None
+            app.state.temporary_memory_service = None
+            app.state.memory_classifier = None
             if active_memory_service is not None and hasattr(active_memory_service, "close"):
                 try:
                     active_memory_service.close()

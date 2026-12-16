@@ -250,6 +250,10 @@ def ask_question(
         settings.gemini_model if configured_provider == "gemini" else "tinylm-bpe-512"
     )
     memory_service = getattr(request.app.state, "memory_service", None) if settings.memory_enabled else None
+    temp_memory_service = (
+        getattr(request.app.state, "temporary_memory_service", None) if settings.memory_enabled else None
+    )
+    memory_classifier = getattr(request.app.state, "memory_classifier", None) if settings.memory_enabled else None
     current_date_iso = resolve_current_date_iso()
 
     try:
@@ -265,8 +269,10 @@ def ask_question(
             max_context_chars=settings.rag_max_context_chars,
             max_output_tokens=settings.max_output_tokens,
             memory_service=memory_service,
+            temporary_memory_service=temp_memory_service,
             employee_id=str(current_user.id),
             memory_top_k=settings.memory_top_k,
+            temporary_memory_top_k=settings.temporary_memory_top_k,
             memory_min_score=settings.memory_min_score,
             current_date_iso=current_date_iso,
         )
@@ -382,17 +388,75 @@ def ask_question(
     session.commit()
 
     if (
-        memory_service is not None
+        settings.memory_enabled
+        and (memory_service is not None or temp_memory_service is not None)
         and rag_res.finish_reason not in {"security_refusal", "conversational"}
     ):
         try:
-            memory_service.add_user_memories(
-                employee_id=str(current_user.id),
-                user_message=body.question,
-                current_date_iso=current_date_iso,
-                conversation_id=str(conv.id),
-            )
+            if memory_classifier is not None and temp_memory_service is not None:
+                active_temp = temp_memory_service.list_memories(
+                    session,
+                    employee_id=current_user.id,
+                    limit=10,
+                )
+                cls_res = memory_classifier.classify(
+                    body.question,
+                    current_date_iso=current_date_iso,
+                    active_temporary_memories=active_temp,
+                )
+                if cls_res.classification == "PERMANENT" and memory_service is not None:
+                    for fact in cls_res.permanent_facts:
+                        memory_service.add_user_memories(
+                            employee_id=str(current_user.id),
+                            user_message=fact,
+                            current_date_iso=current_date_iso,
+                            conversation_id=str(conv.id),
+                            infer=True,
+                            skip_prefilter=True,
+                        )
+                elif cls_res.classification == "TEMPORARY":
+                    for item in cls_res.temporary_items:
+                        if item.action in {"complete", "cancel"}:
+                            target_status = "completed" if item.action == "complete" else "cancelled"
+                            updated = temp_memory_service.apply_task_status_update(
+                                session,
+                                employee_id=current_user.id,
+                                query_text=item.content,
+                                target_status=target_status,
+                                updated_content=item.content,
+                            )
+                            if not updated and item.action == "complete" and item.memory_type == "work_progress":
+                                temp_memory_service.create_memory(
+                                    session,
+                                    employee_id=current_user.id,
+                                    memory_content=item.content,
+                                    memory_type="work_progress",
+                                    source_conversation_id=conv.id,
+                                    event_at=item.event_at,
+                                    duration_days=item.duration_days,
+                                    status="active",
+                                )
+                        else:
+                            temp_memory_service.create_memory(
+                                session,
+                                employee_id=current_user.id,
+                                memory_content=item.content,
+                                memory_type=item.memory_type,
+                                source_conversation_id=conv.id,
+                                event_at=item.event_at,
+                                duration_days=item.duration_days,
+                                status="active",
+                            )
+                    session.commit()
+            elif memory_service is not None:
+                memory_service.add_user_memories(
+                    employee_id=str(current_user.id),
+                    user_message=body.question,
+                    current_date_iso=current_date_iso,
+                    conversation_id=str(conv.id),
+                )
         except Exception as exc:
+            session.rollback()
             # Never log memory text/contents or crash the completed chat turn.
             logger.warning("Failed to store employee conversational memory: %s", type(exc).__name__)
 

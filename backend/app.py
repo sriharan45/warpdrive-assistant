@@ -21,6 +21,7 @@ from backend.chat_routes import chat_router
 from backend.config import BackendSettings, load_backend_settings
 from backend.document_routes import document_router
 from backend.lifespan import create_lifespan
+from backend.memory_routes import memory_router
 from backend.routes import router
 from backend.schemas import ErrorResponse
 
@@ -213,6 +214,7 @@ def create_app(
     app.include_router(auth_router)
     app.include_router(document_router)
     app.include_router(chat_router)
+    app.include_router(memory_router)
     app.include_router(admin_chat_router)
     app.include_router(admin_employee_router)
     app.include_router(admin_analytics_router)

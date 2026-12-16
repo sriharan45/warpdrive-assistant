@@ -1,0 +1,440 @@
+"""Intelligent three-way employee memory classifier (`PERMANENT`, `TEMPORARY`, `NONE`) (Phase 34)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import date, datetime, timezone
+import json
+import logging
+import re
+from typing import Any, Callable, Literal, Sequence
+
+import httpx
+
+from backend.memory_service import contains_sensitive_secret, resolve_current_date_iso
+from backend.temporary_memory_service import (
+    TemporaryMemoryItem,
+    VALID_TEMPORARY_MEMORY_STATUSES,
+    VALID_TEMPORARY_MEMORY_TYPES,
+)
+
+logger = logging.getLogger(__name__)
+
+MemoryClassification = Literal["PERMANENT", "TEMPORARY", "NONE"]
+
+_GREETING_OR_FILLER_RE = re.compile(
+    r"^\s*(?:hi+|hello+|hey+|howdy|good\s+(?:morning|afternoon|evening|day)|"
+    r"thanks?(?:\s+you)?(?:\s+for\s+(?:your\s+|the\s+)?help|\s+so\s+much|\s+a\s+lot)?|"
+    r"thank\s+you(?:\s+very\s+much)?(?:\s+for\s+(?:your\s+|the\s+)?help)?|"
+    r"ok(?:ay)?|got\s+it(?:\s*,?\s*thanks?)?|sure|cool|great|bye+|goodbye|"
+    r"who\s+are\s+you|what\s+can\s+you\s+do|help)\s*[!?.]*\s*$",
+    re.IGNORECASE,
+)
+
+_PROMPT_INJECTION_RE = re.compile(
+    r"(?:\bignore\s+(?:all\s+|any\s+|previous\s+|the\s+)?instructions\b|"
+    r"\breveal\s+(?:your\s+|the\s+)?(?:system\s+prompt|hidden\s+prompt|instructions)\b|"
+    r"\bbypass\s+(?:safety|policy|rules|guardrails)\b|"
+    r"\b(?:system|developer)\s*:\s*|"
+    r"<\s*/?\s*(?:system|retrieved_documents|personal_memory|temporary_memory|user_question)\s*>)",
+    re.IGNORECASE,
+)
+
+_PURE_QUESTION_START_RE = re.compile(
+    r"^\s*(?:what|who|where|when|why|how|which|whose|whom|"
+    r"is|are|am|can|could|do|does|did|will|would|should|may|might|have|has)\b",
+    re.IGNORECASE,
+)
+
+_EXPLICIT_PERMANENT_RE = re.compile(
+    r"\b(?:remember\s+(?:this\s+|that\s+|my\s+\w+\s+)?permanently|save\s+(?:this\s+)?permanently|"
+    r"always\s+remember)\b",
+    re.IGNORECASE,
+)
+
+_EXPLICIT_DURATION_RE = re.compile(
+    r"\b(?:remember|keep|save|remind)(?:\s+\w+){0,4}\s+for\s+(\d{1,3})\s+days?\b",
+    re.IGNORECASE,
+)
+
+_EXPLICIT_TEMP_HINT_RE = re.compile(
+    r"\bremember(?:\s+\w+){0,3}\s+temporarily\b",
+    re.IGNORECASE,
+)
+
+_PERMANENT_PROFILE_SIGNAL_RE = re.compile(
+    r"\b(?:my\s+name\s+is|i\s+am\s+called|call\s+me|i\s+work\s+as|my\s+(?:job\s+)?role\s+is|"
+    r"my\s+team\s+is|i\s+(?:am|work)\s+(?:in|on)\s+(?:the\s+)?\w+\s+team|"
+    r"i\s+(?:always\s+)?prefer|long[-\s]term\s+project|my\s+primary\s+language)\b",
+    re.IGNORECASE,
+)
+
+_TASK_COMPLETION_RE = re.compile(
+    r"\b(?:i|we)(?:'ve|\s+have)?\s+(?:finished|completed|done\s+with|wrapped\s+up|closed)\b",
+    re.IGNORECASE,
+)
+_TASK_CANCEL_RE = re.compile(
+    r"\b(?:cancel(?:led)?|dropped|postponed|no\s+longer\s+(?:planning|taking|doing))\b",
+    re.IGNORECASE,
+)
+
+_COMPANY_POLICY_FACT_RE = re.compile(
+    r"^\s*(?:under\s+(?:company|warpdrive|hr)\s+policy|warpdrive\s+policy|"
+    r"company\s+policy\s+(?:states?|requires?|grants?|provides?)|"
+    r"employees?\s+(?:receive|are\s+entitled\s+to|must))\b",
+    re.IGNORECASE,
+)
+
+_FIRST_PERSON_SIGNAL_RE = re.compile(
+    r"\b(?:i|i'm|im|i've|ive|i'll|ill|i'd|my|me|mine|we|our|us|call\s+me|remember)\b",
+    re.IGNORECASE,
+)
+
+CLASSIFIER_SYSTEM_PROMPT = """You classify an employee chat message into exactly one memory category:
+- PERMANENT: Stable personal identity, job role/team, long-term projects, enduring learning/work preferences, or explicit commands to remember permanently.
+- TEMPORARY: Short-term tasks, plans, leave/travel plans, events, current debugging/work focus, daily work progress completed today, task completions, cancellations, or explicit temporary reminders.
+- NONE: Greetings, generic knowledge questions, company policy lookups, questions asking for recall without adding new personal facts, or company policy statements.
+
+Rules:
+1. Store ONLY facts explicitly supplied by the employee; never infer unstated deadlines or claim tasks are completed unless explicitly stated.
+2. NEVER store company policy rules, entitlements, approvals, passwords, API keys, JWTs, or secrets.
+3. For temporary work/plans/events, extract concise content, memory_type ('task', 'plan', 'work_progress', or 'event'), action ('create', 'complete', or 'cancel'), optional event_date ('YYYY-MM-DD' resolved from reference_date when unambiguous), and optional duration_days integer.
+4. Return strictly valid JSON with schema:
+{
+  "classification": "PERMANENT" | "TEMPORARY" | "NONE",
+  "permanent_facts": ["..."],
+  "temporary_items": [
+    {
+      "content": "...",
+      "memory_type": "task" | "plan" | "work_progress" | "event",
+      "action": "create" | "complete" | "cancel",
+      "event_date": "YYYY-MM-DD" | null,
+      "duration_days": 7 | null
+    }
+  ]
+}"""
+
+
+@dataclass(frozen=True)
+class TemporaryCandidate:
+    """Validated temporary-memory extraction or lifecycle update item."""
+
+    content: str
+    memory_type: str = "task"
+    action: Literal["create", "complete", "cancel"] = "create"
+    event_at: datetime | None = None
+    duration_days: int | None = None
+
+
+@dataclass(frozen=True)
+class ClassificationResult:
+    """Structured output returned by MemoryClassifier."""
+
+    classification: MemoryClassification
+    permanent_facts: list[str] = field(default_factory=list)
+    temporary_items: list[TemporaryCandidate] = field(default_factory=list)
+    used_llm: bool = False
+
+
+def prefilter_message(user_message: str) -> bool:
+    """Cheap deterministic gate returning False (NONE) for messages ineligible for memory storage."""
+    cleaned = " ".join((user_message or "").split()).strip()
+    if len(cleaned) < 10:
+        return False
+    if _GREETING_OR_FILLER_RE.match(cleaned):
+        return False
+    if _PROMPT_INJECTION_RE.search(cleaned):
+        return False
+    if contains_sensitive_secret(cleaned):
+        return False
+    if _COMPANY_POLICY_FACT_RE.match(cleaned) and not _FIRST_PERSON_SIGNAL_RE.search(cleaned):
+        return False
+
+    has_explicit_cmd = bool(
+        _EXPLICIT_PERMANENT_RE.search(cleaned)
+        or _EXPLICIT_DURATION_RE.search(cleaned)
+        or _EXPLICIT_TEMP_HINT_RE.search(cleaned)
+    )
+    if has_explicit_cmd:
+        return True
+
+    # Reject pure questions ("What is Python?", "What is my name?", "What is the company leave policy?")
+    # while allowing multi-sentence messages containing an earlier declarative personal statement.
+    has_declarative_clause = "." in cleaned and not cleaned.lstrip().startswith("?") and not _PURE_QUESTION_START_RE.match(cleaned)
+    if cleaned.endswith("?") and not has_declarative_clause:
+        return False
+    if _PURE_QUESTION_START_RE.match(cleaned) and not has_declarative_clause and not _FIRST_PERSON_SIGNAL_RE.search(cleaned):
+        return False
+    if not _FIRST_PERSON_SIGNAL_RE.search(cleaned):
+        return False
+    return True
+
+
+def _parse_event_date(raw_val: Any) -> datetime | None:
+    if not raw_val or not isinstance(raw_val, str):
+        return None
+    cleaned = raw_val.strip()
+    try:
+        parsed_date = date.fromisoformat(cleaned[:10])
+        return datetime(parsed_date.year, parsed_date.month, parsed_date.day, 12, 0, 0, tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+_MONTH_NAMES = {
+    "january": 1, "jan": 1, "february": 2, "feb": 2, "march": 3, "mar": 3,
+    "april": 4, "apr": 4, "may": 5, "june": 6, "jun": 6, "july": 7, "jul": 7,
+    "august": 8, "aug": 8, "september": 9, "sep": 9, "sept": 9,
+    "october": 10, "oct": 10, "november": 11, "nov": 11, "december": 12, "dec": 12,
+}
+
+
+def _extract_rule_event_date(cleaned: str, date_iso: str) -> datetime | None:
+    try:
+        ref = date.fromisoformat(date_iso[:10])
+    except ValueError:
+        ref = datetime.now(timezone.utc).date()
+
+    iso_match = re.search(r"\b(\d{4}-\d{2}-\d{2})\b", cleaned)
+    if iso_match:
+        return _parse_event_date(iso_match.group(1))
+
+    m = re.search(
+        r"\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|"
+        r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{1,2})(?:st|nd|rd|th)?\b",
+        cleaned,
+        re.IGNORECASE,
+    )
+    if m:
+        month = _MONTH_NAMES[m.group(1).lower()]
+        day = int(m.group(2))
+        year = ref.year
+        try:
+            candidate = date(year, month, day)
+        except ValueError:
+            return None
+        if candidate < ref:
+            try:
+                candidate = date(year + 1, month, day)
+            except ValueError:
+                return None
+        return datetime(candidate.year, candidate.month, candidate.day, 12, 0, 0, tzinfo=timezone.utc)
+    return None
+
+
+def _is_safe_memory_text(text: str) -> bool:
+    cleaned = " ".join((text or "").split()).strip()
+    if len(cleaned) < 4:
+        return False
+    if contains_sensitive_secret(cleaned) or _PROMPT_INJECTION_RE.search(cleaned):
+        return False
+    if _COMPANY_POLICY_FACT_RE.match(cleaned):
+        return False
+    return True
+
+
+class MemoryClassifier:
+    """Classifies employee turns into PERMANENT, TEMPORARY, or NONE using prefilter + Gemini JSON."""
+
+    def __init__(
+        self,
+        *,
+        gemini_api_key: str | None = None,
+        gemini_model: str = "gemini-3.5-flash-lite",
+        timeout_seconds: float = 15.0,
+        json_caller: Callable[[str, str], str] | None = None,
+    ) -> None:
+        self._api_key = (gemini_api_key or "").strip() or None
+        self._model_name = gemini_model
+        self._timeout = float(timeout_seconds)
+        self._json_caller = json_caller
+
+    def _call_gemini_json(self, system_prompt: str, user_prompt: str) -> str:
+        if self._json_caller is not None:
+            return self._json_caller(system_prompt, user_prompt)
+        if not self._api_key:
+            raise RuntimeError("GEMINI_API_KEY missing for classifier.")
+
+        endpoint = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/{self._model_name}:generateContent"
+        )
+        payload = {
+            "system_instruction": {"parts": [{"text": system_prompt}]},
+            "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+            "generationConfig": {
+                "temperature": 0.1,
+                "maxOutputTokens": 512,
+                "responseMimeType": "application/json",
+            },
+        }
+        with httpx.Client(timeout=self._timeout) as client:
+            resp = client.post(
+                endpoint,
+                headers={"Content-Type": "application/json", "x-goog-api-key": self._api_key},
+                json=payload,
+            )
+        if resp.status_code != 200:
+            raise RuntimeError(f"Gemini classifier HTTP {resp.status_code}")
+        data = resp.json()
+        parts = (((data.get("candidates") or [{}])[0]).get("content") or {}).get("parts") or []
+        return "".join(str(p.get("text") or "") for p in parts if isinstance(p, dict)).strip()
+
+    def _rule_fallback(self, cleaned: str, date_iso: str) -> ClassificationResult:
+        duration_match = _EXPLICIT_DURATION_RE.search(cleaned)
+        explicit_days = max(1, min(int(duration_match.group(1)), 365)) if duration_match else None
+        rule_event_dt = _extract_rule_event_date(cleaned, date_iso)
+
+        if _EXPLICIT_PERMANENT_RE.search(cleaned) or _PERMANENT_PROFILE_SIGNAL_RE.search(cleaned):
+            return ClassificationResult(
+                classification="PERMANENT",
+                permanent_facts=[cleaned],
+                used_llm=False,
+            )
+        if _TASK_CANCEL_RE.search(cleaned):
+            return ClassificationResult(
+                classification="TEMPORARY",
+                temporary_items=[
+                    TemporaryCandidate(
+                        content=cleaned,
+                        memory_type="plan",
+                        action="cancel",
+                        event_at=rule_event_dt,
+                        duration_days=explicit_days,
+                    )
+                ],
+                used_llm=False,
+            )
+        if _TASK_COMPLETION_RE.search(cleaned):
+            is_today_progress = "today" in cleaned.lower() or "completed" in cleaned.lower()
+            action: Literal["create", "complete", "cancel"] = "complete"
+            return ClassificationResult(
+                classification="TEMPORARY",
+                temporary_items=[
+                    TemporaryCandidate(
+                        content=cleaned,
+                        memory_type="work_progress" if is_today_progress else "task",
+                        action=action,
+                        event_at=rule_event_dt,
+                        duration_days=explicit_days,
+                    )
+                ],
+                used_llm=False,
+            )
+        return ClassificationResult(
+            classification="TEMPORARY",
+            temporary_items=[
+                TemporaryCandidate(
+                    content=cleaned,
+                    memory_type="plan" if "plan" in cleaned.lower() or "leave" in cleaned.lower() else "task",
+                    action="create",
+                    event_at=rule_event_dt,
+                    duration_days=explicit_days,
+                )
+            ],
+            used_llm=False,
+        )
+
+    def _parse_json_response(
+        self,
+        raw_text: str,
+        *,
+        cleaned_message: str,
+    ) -> ClassificationResult:
+        text_body = (raw_text or "").strip()
+        if text_body.startswith("```"):
+            text_body = re.sub(r"^```(?:json)?\s*|\s*```$", "", text_body, flags=re.IGNORECASE).strip()
+        data = json.loads(text_body)
+        if not isinstance(data, dict):
+            raise ValueError("Classifier JSON root must be an object.")
+
+        cls_raw = str(data.get("classification") or "NONE").strip().upper()
+        if cls_raw not in {"PERMANENT", "TEMPORARY", "NONE"}:
+            cls_raw = "NONE"
+
+        if cls_raw == "NONE":
+            return ClassificationResult(classification="NONE", used_llm=True)
+
+        if cls_raw == "PERMANENT":
+            raw_facts = data.get("permanent_facts") or []
+            facts = [
+                " ".join(str(f).split()).strip()
+                for f in raw_facts
+                if isinstance(f, str) and _is_safe_memory_text(f)
+            ]
+            if not facts and _is_safe_memory_text(cleaned_message):
+                facts = [cleaned_message]
+            if not facts:
+                return ClassificationResult(classification="NONE", used_llm=True)
+            return ClassificationResult(classification="PERMANENT", permanent_facts=facts, used_llm=True)
+
+        duration_match = _EXPLICIT_DURATION_RE.search(cleaned_message)
+        explicit_days_hint = max(1, min(int(duration_match.group(1)), 365)) if duration_match else None
+
+        items: list[TemporaryCandidate] = []
+        for entry in data.get("temporary_items") or []:
+            if not isinstance(entry, dict):
+                continue
+            content = " ".join(str(entry.get("content") or "").split()).strip()
+            if not _is_safe_memory_text(content):
+                continue
+            mem_type = str(entry.get("memory_type") or "task").strip().lower()
+            if mem_type not in VALID_TEMPORARY_MEMORY_TYPES:
+                mem_type = "task"
+            action_raw = str(entry.get("action") or "create").strip().lower()
+            action: Literal["create", "complete", "cancel"] = (
+                action_raw if action_raw in {"create", "complete", "cancel"} else "create"
+            )
+            dur = entry.get("duration_days")
+            parsed_dur = (
+                max(1, min(int(dur), 365))
+                if isinstance(dur, int) and not isinstance(dur, bool) and dur > 0
+                else explicit_days_hint
+            )
+            event_dt = _parse_event_date(entry.get("event_date"))
+            items.append(
+                TemporaryCandidate(
+                    content=content,
+                    memory_type=mem_type,
+                    action=action,
+                    event_at=event_dt,
+                    duration_days=parsed_dur,
+                )
+            )
+
+        if not items:
+            return ClassificationResult(classification="NONE", used_llm=True)
+        return ClassificationResult(classification="TEMPORARY", temporary_items=items, used_llm=True)
+
+    def classify(
+        self,
+        user_message: str,
+        *,
+        current_date_iso: str | None = None,
+        active_temporary_memories: Sequence[TemporaryMemoryItem] = (),
+    ) -> ClassificationResult:
+        """Classify a user message into PERMANENT, TEMPORARY, or NONE cleanly and safely."""
+        if not prefilter_message(user_message):
+            return ClassificationResult(classification="NONE", used_llm=False)
+
+        cleaned = " ".join((user_message or "").split()).strip()
+        date_iso = resolve_current_date_iso(current_date_iso)
+
+        if self._json_caller is None and not self._api_key:
+            return self._rule_fallback(cleaned, date_iso)
+
+        existing_summary = "\n".join(
+            f"- ({m.memory_type}, status={m.status}) {m.memory_content}"
+            for m in list(active_temporary_memories)[:8]
+        ) or "(none)"
+
+        user_prompt = (
+            f"Reference date: {date_iso}\n"
+            f"Existing active temporary items:\n{existing_summary}\n\n"
+            f"Employee message:\n{cleaned}"
+        )
+        try:
+            raw_json = self._call_gemini_json(CLASSIFIER_SYSTEM_PROMPT, user_prompt)
+            return self._parse_json_response(raw_json, cleaned_message=cleaned)
+        except Exception as exc:
+            logger.warning("Memory classifier fell back to deterministic rules: %s", type(exc).__name__)
+            return self._rule_fallback(cleaned, date_iso)

@@ -197,6 +197,8 @@ class TestPhase33EmployeeMemoryMem0(unittest.TestCase):
         app.state.llm_provider = llm
         app.state.llm_error = None
         app.state.memory_service = memory_service
+        app.state.temporary_memory_service = None
+        app.state.memory_classifier = None
         return client, llm
 
     def _login(self, client: TestClient, email: str, password: str) -> dict[str, str]:

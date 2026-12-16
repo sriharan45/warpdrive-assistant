@@ -111,6 +111,7 @@ class TestDatabaseAndAlembicMigrations(unittest.TestCase):
                         "feedback",
                         "usage_events",
                         "document_blobs",
+                        "employee_temporary_memories",
                     },
                 )
 
