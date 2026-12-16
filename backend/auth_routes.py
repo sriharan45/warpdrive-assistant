@@ -549,40 +549,31 @@ def validate_invitation(
     )
 
 
-def _trigger_post_activation_provisioning(
-    request: Request | None,
-    session: Session,
-    employee_id: uuid.UUID,
-) -> None:
-    """Attempt immediate idempotent tenant DB provisioning after durable outbox enqueue commits."""
-    if request is None:
-        return
-    settings: BackendSettings | None = getattr(request.app.state, "settings", None)
-    if settings is not None and not getattr(settings, "tenant_auto_provision_on_activation", True):
-        return
-    prov_svc: TenantProvisioningService | None = getattr(request.app.state, "tenant_provisioning_service", None)
-    if prov_svc is None or getattr(prov_svc, "_neon_client", None) is None:
-        return
-    try:
-        prov_svc.provision_employee(session, employee_id=employee_id)
-        session.commit()
-    except Exception:
-        session.rollback()
-
-
 def _enqueue_provisioning_if_enabled(
     request: Request | None,
     session: Session,
     employee_id: uuid.UUID,
-) -> None:
+) -> str | None:
+    """Persist durable outbox job for async tenant provisioning and return accurate state."""
     settings: BackendSettings | None = getattr(request.app.state, "settings", None) if request is not None else None
     if settings is not None and not getattr(settings, "tenant_auto_provision_on_activation", True):
-        return
+        return None
     prov_svc: TenantProvisioningService | None = (
         getattr(request.app.state, "tenant_provisioning_service", None) if request is not None else None
     )
-    if prov_svc is not None:
-        prov_svc.enqueue_for_employee(session, employee_id=employee_id)
+    if prov_svc is None:
+        return None
+    tenant, _job = prov_svc.enqueue_for_employee(session, employee_id=employee_id)
+    return tenant.provisioning_status
+
+
+def _wake_provisioning_dispatcher(request: Request | None) -> None:
+    """Signal background dispatcher asynchronously after committing outbox entry (non-blocking)."""
+    if request is None:
+        return
+    dispatcher = getattr(request.app.state, "tenant_provisioning_dispatcher", None)
+    if dispatcher is not None and hasattr(dispatcher, "wake"):
+        dispatcher.wake()
 
 
 @auth_router.post("/invitations/accept", response_model=InvitationAcceptResponse)
@@ -625,7 +616,7 @@ def accept_invitation(
         ) from exc
 
     inv.accepted_at = utcnow()
-    _enqueue_provisioning_if_enabled(request, session, employee.id)
+    prov_status = _enqueue_provisioning_if_enabled(request, session, employee.id)
     _record_audit(
         session,
         action="invitation.accepted",
@@ -635,11 +626,12 @@ def accept_invitation(
         metadata={"email": employee.email, "role": employee.role},
     )
     session.commit()
-    _trigger_post_activation_provisioning(request, session, employee.id)
+    _wake_provisioning_dispatcher(request)
 
     return InvitationAcceptResponse(
         activated=True,
         user=UserSummary.model_validate(employee),
+        tenant_provisioning_status=prov_status,
     )
 
 
@@ -823,7 +815,7 @@ def employee_activate(
         jwt_secret=jwt_secret,
         expires_minutes=settings.access_token_expire_minutes,
     )
-    _enqueue_provisioning_if_enabled(request, session, employee.id)
+    prov_status = _enqueue_provisioning_if_enabled(request, session, employee.id)
     _record_audit(
         session,
         action="employee.activated",
@@ -833,7 +825,7 @@ def employee_activate(
         metadata={"email": employee.email, "invitation_id": str(inv.id), "ip": ip},
     )
     session.commit()
-    _trigger_post_activation_provisioning(request, session, employee.id)
+    _wake_provisioning_dispatcher(request)
 
     _set_refresh_cookie(response, raw_refresh, settings)
     return LoginResponse(
@@ -841,4 +833,5 @@ def employee_activate(
         refresh_token=raw_refresh,
         expires_in=expires_in,
         user=UserSummary.model_validate(employee),
+        tenant_provisioning_status=prov_status,
     )

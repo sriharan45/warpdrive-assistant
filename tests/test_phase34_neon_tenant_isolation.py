@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -17,13 +18,14 @@ from alembic import command as alembic_command
 from alembic.config import Config as AlembicConfig
 from fastapi.testclient import TestClient
 import httpx
-from sqlalchemy import inspect
+from sqlalchemy import inspect, text
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from backend.app import create_app
+from backend.backfill_tenant_chat import backfill_historical_chat_to_tenants, main as backfill_main
 from backend.config import BackendSettings, load_backend_settings
 from backend.database import create_db_engine, create_session_factory
 from backend.embeddings import DeterministicHashEmbeddingProvider
@@ -290,13 +292,20 @@ class TestPhase34NeonTenantIsolation(unittest.TestCase):
         self.engine.dispose()
         self._tmpdir.cleanup()
 
-    def _build_client(self, *, memory_enabled: bool = True, max_cached: int = 16) -> tuple[TestClient, _TenantMockLLM]:
+    def _build_client(
+        self,
+        *,
+        memory_enabled: bool = True,
+        max_cached: int = 16,
+        dispatcher_enabled: bool = False,
+    ) -> tuple[TestClient, _TenantMockLLM]:
         uploads = self.tmp_path / "uploads"
         uploads.mkdir(parents=True, exist_ok=True)
         settings = BackendSettings(
             database_url=self.db_url,
             jwt_secret="phase34_neon_jwt_secret_at_least_32chars!",
             cookie_secure=False,
+            expose_dev_invite_url=True,
             embedding_provider="deterministic",
             llm_provider="gemini",
             gemini_api_key="test-key",
@@ -306,6 +315,7 @@ class TestPhase34NeonTenantIsolation(unittest.TestCase):
             neon_api_key="neon_api_secret_test_only",
             tenant_secret_encryption_key=self.enc_key,
             tenant_pool_max_cached_clients=max_cached,
+            tenant_provisioning_dispatcher_enabled=dispatcher_enabled,
         )
         app = create_app(settings=settings)
         cm = TestClient(app)
@@ -411,7 +421,7 @@ class TestPhase34NeonTenantIsolation(unittest.TestCase):
         with self.factory() as s:
             self.assertEqual(s.query(EmployeeTenantDatabase).count(), 0)
 
-        # Completing activation (password setup) provisions ONE dedicated Neon project
+        # Completing activation is NON-BLOCKING: persists outbox job as 'pending' with 0 inline Neon POST calls
         act = client.post(
             "/api/auth/employee/activate",
             json={
@@ -422,16 +432,36 @@ class TestPhase34NeonTenantIsolation(unittest.TestCase):
             },
         )
         self.assertEqual(act.status_code, 200, act.text)
-        self.assertEqual(self.neon_harness.post_project_calls, 1)
+        self.assertEqual(act.json()["tenant_provisioning_status"], "pending")
+        self.assertEqual(self.neon_harness.post_project_calls, 0)
+        alice_h = {"Authorization": f"Bearer {act.json()['access_token']}"}
+
+        # While pending, chat MUST fail closed with HTTP 503
+        self.assertEqual(
+            client.post("/api/chat/ask", headers=alice_h, json={"question": "Hello?"}).status_code,
+            503,
+        )
 
         with self.factory() as s:
             reg = s.query(EmployeeTenantDatabase).one()
+            self.assertEqual(reg.provisioning_status, "pending")
+            job = s.query(TenantProvisioningJob).one()
+            self.assertEqual(job.status, "pending")
+            self.assertEqual(job.attempts, 0)
+
+            # Asynchronous dispatcher / reconciliation creates ONE dedicated Neon project
+            stats = client.app.state.tenant_provisioning_service.reconcile_due_jobs(s, force=True)
+            s.commit()
+            self.assertEqual(stats["ready"], 1)
+            self.assertEqual(self.neon_harness.post_project_calls, 1)
+
+            s.refresh(reg)
+            s.refresh(job)
             self.assertEqual(reg.provisioning_status, "ready")
             self.assertEqual(reg.access_status, "active")
             self.assertEqual(reg.schema_version, LATEST_TENANT_SCHEMA_VERSION)
             self.assertIsNotNone(reg.encrypted_connection_uri)
             self.assertNotIn("sqlite:///", reg.encrypted_connection_uri)
-            job = s.query(TenantProvisioningJob).one()
             self.assertEqual(job.status, "completed")
             self.assertEqual(job.attempts, 1)
 
@@ -447,8 +477,7 @@ class TestPhase34NeonTenantIsolation(unittest.TestCase):
         )
         code = approve.json()["activation_code"]
 
-        # Simulate transient Neon API 503 during activation
-        self.neon_harness.fail_next_post = True
+        # Activation succeeds immediately without calling Neon; then simulate transient Neon API 503 during async job run
         act = client.post(
             "/api/auth/employee/activate",
             json={
@@ -458,10 +487,17 @@ class TestPhase34NeonTenantIsolation(unittest.TestCase):
                 "password": "BobStrongPass123",
             },
         )
-        # Activation succeeds durably even when Neon API transiently fails!
+        # Activation succeeds durably in 'pending' state with 0 blocking Neon calls
         self.assertEqual(act.status_code, 200, act.text)
+        self.assertEqual(act.json()["tenant_provisioning_status"], "pending")
+        self.assertEqual(self.neon_harness.post_project_calls, 0)
         bob_h = {"Authorization": f"Bearer {act.json()['access_token']}"}
         bob_id = uuid.UUID(act.json()["user"]["id"])
+
+        self.neon_harness.fail_next_post = True
+        with self.factory() as s:
+            client.app.state.tenant_provisioning_service.reconcile_due_jobs(s, force=True)
+            s.commit()
 
         with self.factory() as s:
             reg = s.query(EmployeeTenantDatabase).filter_by(employee_id=bob_id).one()
@@ -526,6 +562,9 @@ class TestPhase34NeonTenantIsolation(unittest.TestCase):
                 json={"email": email, "activation_code": ac, "full_name": name, "password": "EmployeePass123"},
             )
             self.assertEqual(act.status_code, 200)
+            with self.factory() as s:
+                client.app.state.tenant_provisioning_service.reconcile_due_jobs(s, force=True)
+                s.commit()
             return uuid.UUID(act.json()["user"]["id"]), {"Authorization": f"Bearer {act.json()['access_token']}"}
 
         alice_id, alice_h = _create_active_employee("alice.iso@warpdrive.test", "Alice Iso")
@@ -599,6 +638,9 @@ class TestPhase34NeonTenantIsolation(unittest.TestCase):
         )
         dan_id = uuid.UUID(act.json()["user"]["id"])
         dan_h = {"Authorization": f"Bearer {act.json()['access_token']}"}
+        with self.factory() as s:
+            client.app.state.tenant_provisioning_service.reconcile_due_jobs(s, force=True)
+            s.commit()
         client.post("/api/memories", headers=dan_h, json={"category": "temporary", "content": "Keep across suspension"})
 
         # Suspend Dan -> tenant access blocked, Neon project preserved (0 delete calls!)
@@ -673,6 +715,9 @@ class TestPhase34NeonTenantIsolation(unittest.TestCase):
                 json={"email": email, "activation_code": ac, "full_name": name, "password": "EmpStrongPass123"},
             )
             self.assertEqual(act.status_code, 200, act.text)
+            with self.factory() as s:
+                client.app.state.tenant_provisioning_service.reconcile_due_jobs(s, force=True)
+                s.commit()
             return uuid.UUID(act.json()["user"]["id"]), {"Authorization": f"Bearer {act.json()['access_token']}"}
 
         alice_id, alice_h = _activate("alice.chat@warpdrive.test", "Alice Chat")
@@ -1113,6 +1158,453 @@ class TestPhase34NeonTenantIsolation(unittest.TestCase):
             for fid in failed_ids:
                 f_reg = s.query(EmployeeTenantDatabase).filter_by(employee_id=fid).one()
                 self.assertEqual(f_reg.provisioning_status, "failed")
+
+    def test_16_nonblocking_invitation_accept_and_dispatcher_wakeup(self) -> None:
+        client, _ = self._build_client(memory_enabled=False)
+        admin_h = self._login(client, "admin.tenant@warpdrive.test", "AdminStrong123")
+
+        inv_res = client.post(
+            "/api/auth/invitations",
+            headers=admin_h,
+            json={"email": "invitee.async@warpdrive.test"},
+        )
+        self.assertEqual(inv_res.status_code, 201, inv_res.text)
+        invite_url = inv_res.json()["invitation_url"]
+        raw_token = invite_url.split("token=")[-1]
+
+        woke_calls: list[bool] = []
+
+        class _WakeSpy:
+            def wake(self) -> None:
+                woke_calls.append(True)
+
+        client.app.state.tenant_provisioning_dispatcher = _WakeSpy()
+        acc = client.post(
+            "/api/auth/invitations/accept",
+            json={
+                "token": raw_token,
+                "full_name": "Async Invitee",
+                "password": "InviteeStrongPass123!",
+            },
+        )
+        self.assertEqual(acc.status_code, 200, acc.text)
+        self.assertTrue(acc.json()["activated"])
+        self.assertEqual(acc.json()["tenant_provisioning_status"], "pending")
+        self.assertEqual(self.neon_harness.post_project_calls, 0)
+        self.assertEqual(len(woke_calls), 1)
+
+        inv_h = self._login(client, "invitee.async@warpdrive.test", "InviteeStrongPass123!")
+        self.assertEqual(
+            client.post("/api/chat/ask", headers=inv_h, json={"question": "Any policy?"}).status_code,
+            503,
+        )
+
+        # Asynchronous reconciliation completes provisioning so employee chat unlocks cleanly
+        with self.factory() as s:
+            stats = client.app.state.tenant_provisioning_service.reconcile_due_jobs(s, force=True)
+            s.commit()
+            self.assertEqual(stats["ready"], 1)
+        self.assertEqual(self.neon_harness.post_project_calls, 1)
+
+    def test_17_admin_lazy_tenant_iteration_20_tenants_cache_4_pagination_and_audit(self) -> None:
+        client, llm = self._build_client(memory_enabled=False, max_cached=4)
+        self._seed_policy_doc()
+        admin_h = self._login(client, "admin.tenant@warpdrive.test", "AdminStrong123")
+        llm.handler = lambda req: "Planned leave requires 2 working days advance notice. [SOURCES: 1]"
+
+        emp_records: list[tuple[uuid.UUID, str, str]] = []
+        for idx in range(20):
+            email = f"emp{idx:02d}.admin@warpdrive.test"
+            ap = client.post("/api/admin/employees/approve", headers=admin_h, json={"email": email})
+            self.assertEqual(ap.status_code, 201, ap.text)
+            act = client.post(
+                "/api/auth/employee/activate",
+                json={
+                    "email": email,
+                    "activation_code": ap.json()["activation_code"],
+                    "full_name": f"Employee {idx:02d}",
+                    "password": "EmployeeStrongPass123!",
+                },
+            )
+            self.assertEqual(act.status_code, 200, act.text)
+            with self.factory() as s:
+                client.app.state.tenant_provisioning_service.reconcile_due_jobs(s, force=True)
+                s.commit()
+            emp_id = uuid.UUID(act.json()["user"]["id"])
+            emp_h = {"Authorization": f"Bearer {act.json()['access_token']}"}
+            ask = client.post(
+                "/api/chat/ask",
+                headers=emp_h,
+                json={"question": f"Secret question #{idx:02d}: What notice is needed for leave?"},
+            )
+            self.assertEqual(ask.status_code, 200, ask.text)
+            msg_id = ask.json()["assistant_message_id"]
+            conv_id = ask.json()["conversation_id"]
+            if idx % 2 == 0:
+                fb = client.post(
+                    f"/api/chat/messages/{msg_id}/feedback",
+                    headers=emp_h,
+                    json={"rating": "helpful", "reason": f"Helpful feedback #{idx:02d}"},
+                )
+                self.assertEqual(fb.status_code, 201, fb.text)
+            emp_records.append((emp_id, conv_id, msg_id))
+
+        mgr: TenantClientManager = client.app.state.tenant_client_manager
+        self.assertLessEqual(mgr.cached_count, 4)
+
+        # Page 1 and Page 2 of global tenant pagination across 20 tenants under max_cached=4
+        page1 = client.get("/api/admin/conversations?tenant_limit=10&tenant_offset=0&limit=50", headers=admin_h)
+        self.assertEqual(page1.status_code, 200, page1.text)
+        self.assertEqual(len(page1.json()["items"]), 10)
+        self.assertEqual(page1.json()["total"], 10)
+        self.assertLessEqual(mgr.cached_count, 4)
+
+        page2 = client.get("/api/admin/conversations?tenant_limit=10&tenant_offset=10&limit=50", headers=admin_h)
+        self.assertEqual(page2.status_code, 200, page2.text)
+        self.assertEqual(len(page2.json()["items"]), 10)
+        self.assertLessEqual(mgr.cached_count, 4)
+
+        all_ids = {item["id"] for item in page1.json()["items"]} | {item["id"] for item in page2.json()["items"]}
+        self.assertEqual(len(all_ids), 20)
+
+        # Inspecting conversation on tenant #17 works past LRU cache=4 and records redacted AuditLog
+        target_emp_id, target_conv_id, _ = emp_records[17]
+        detail = client.get(f"/api/admin/conversations/{target_conv_id}", headers=admin_h)
+        self.assertEqual(detail.status_code, 200, detail.text)
+        self.assertEqual(len(detail.json()["messages"]), 2)
+        self.assertLessEqual(mgr.cached_count, 4)
+
+        with self.factory() as s:
+            view_audit = s.query(AuditLog).filter_by(action="admin.conversation_viewed").one()
+            self.assertEqual(view_audit.target_id, target_conv_id)
+            self.assertEqual(view_audit.metadata_json.get("employee_id"), str(target_emp_id))
+            self.assertNotIn("Secret question", json.dumps(view_audit.metadata_json))
+
+        # Admin feedback listing across all 20 tenants respects max_cached=4 and preserves API contract
+        fb_res = client.get("/api/admin/feedback?tenant_limit=20&tenant_offset=0&limit=50", headers=admin_h)
+        self.assertEqual(fb_res.status_code, 200, fb_res.text)
+        self.assertEqual(fb_res.json()["total"], 10)
+        self.assertLessEqual(mgr.cached_count, 4)
+
+    def test_18_migration_0007_downgrade_nulls_only_tenant_only_usage_uuids(self) -> None:
+        mig_db = self.tmp_path / "mig_downgrade.sqlite"
+        mig_url = f"sqlite:///{mig_db.as_posix()}"
+        cfg = AlembicConfig(str(PROJECT_ROOT / "alembic.ini"))
+        cfg.set_main_option("script_location", str(PROJECT_ROOT / "alembic"))
+        cfg.set_main_option("sqlalchemy.url", mig_url)
+        alembic_command.upgrade(cfg, "head")
+
+        mig_engine = create_db_engine(mig_url)
+        try:
+            mig_factory = create_session_factory(mig_engine)
+            tenant_only_conv_id = uuid.uuid4()
+            tenant_only_msg_id = uuid.uuid4()
+            with mig_factory() as s:
+                emp = User(
+                    email="mig.emp@warpdrive.test",
+                    password_hash=hash_password("MigStrong123!"),
+                    full_name="Mig Emp",
+                    role="employee",
+                    is_active=True,
+                )
+                s.add(emp)
+                s.flush()
+                central_conv = Conversation(employee_id=emp.id, title="Central Legacy Conv")
+                s.add(central_conv)
+                s.flush()
+                central_msg = Message(conversation_id=central_conv.id, role="assistant", content="Central answer")
+                s.add(central_msg)
+                s.flush()
+
+                u_central = UsageEvent(
+                    employee_id=emp.id,
+                    conversation_id=central_conv.id,
+                    message_id=central_msg.id,
+                    provider="gemini",
+                    model_name="gemini-3.5-flash-lite",
+                    input_tokens=10,
+                    output_tokens=10,
+                    latency_ms=5,
+                    status="success",
+                    feedback_rating="helpful",
+                )
+                u_tenant = UsageEvent(
+                    employee_id=emp.id,
+                    conversation_id=tenant_only_conv_id,
+                    message_id=tenant_only_msg_id,
+                    provider="gemini",
+                    model_name="gemini-3.5-flash-lite",
+                    input_tokens=15,
+                    output_tokens=20,
+                    latency_ms=7,
+                    status="success",
+                    feedback_rating="unhelpful",
+                )
+                s.add_all([u_central, u_tenant])
+                s.commit()
+                u_central_id = u_central.id
+                u_tenant_id = u_tenant.id
+                central_conv_id = central_conv.id
+                central_msg_id = central_msg.id
+        finally:
+            mig_engine.dispose()
+
+        # Downgrade 20261216_0007 -> 20261216_0006 must succeed without FK IntegrityError
+        alembic_command.downgrade(cfg, "20261216_0006")
+
+        mig_engine2 = create_db_engine(mig_url)
+        try:
+            with create_session_factory(mig_engine2)() as s2:
+                rows = {
+                    row[0]: (row[1], row[2])
+                    for row in s2.execute(
+                        text("SELECT id, conversation_id, message_id FROM usage_events")
+                    ).fetchall()
+                }
+                self.assertEqual(uuid.UUID(str(rows[u_central_id.hex if isinstance(list(rows.keys())[0], str) else u_central_id][0])), central_conv_id)
+                tenant_row = rows[u_tenant_id.hex if isinstance(list(rows.keys())[0], str) else u_tenant_id]
+                self.assertIsNone(tenant_row[0])
+                self.assertIsNone(tenant_row[1])
+                self.assertEqual(len(rows), 2)
+        finally:
+            mig_engine2.dispose()
+
+        # Re-upgrade back to head cleanly
+        alembic_command.upgrade(cfg, "head")
+
+    def test_19_historical_chat_backfill_dry_run_execute_and_idempotent(self) -> None:
+        client, _ = self._build_client(memory_enabled=False)
+        admin_h = self._login(client, "admin.tenant@warpdrive.test", "AdminStrong123")
+        self._seed_policy_doc()
+
+        def _provision(email: str, name: str) -> uuid.UUID:
+            ap = client.post("/api/admin/employees/approve", headers=admin_h, json={"email": email})
+            act = client.post(
+                "/api/auth/employee/activate",
+                json={
+                    "email": email,
+                    "activation_code": ap.json()["activation_code"],
+                    "full_name": name,
+                    "password": "BackfillStrongPass123!",
+                },
+            )
+            self.assertEqual(act.status_code, 200)
+            with self.factory() as s:
+                client.app.state.tenant_provisioning_service.reconcile_due_jobs(s, force=True)
+                s.commit()
+            return uuid.UUID(act.json()["user"]["id"])
+
+        alice_id = _provision("alice.backfill@warpdrive.test", "Alice Backfill")
+        bob_id = _provision("bob.backfill@warpdrive.test", "Bob Backfill")
+
+        t0 = datetime(2026, 12, 10, 9, 0, 0, tzinfo=timezone.utc)
+        t_del = datetime(2026, 12, 11, 12, 30, 0, tzinfo=timezone.utc)
+        with self.factory() as s:
+            doc = s.query(Document).one()
+            chunk = s.query(DocumentChunk).first()
+
+            alice_conv = Conversation(
+                employee_id=alice_id,
+                title="Alice Legacy Deleted Chat",
+                created_at=t0,
+                updated_at=t_del,
+                deleted_at=t_del,
+            )
+            bob_conv = Conversation(
+                employee_id=bob_id,
+                title="Bob Legacy Active Chat",
+                created_at=t0,
+                updated_at=t0,
+            )
+            s.add_all([alice_conv, bob_conv])
+            s.flush()
+
+            alice_u = Message(conversation_id=alice_conv.id, role="user", content="Alice old Q?", created_at=t0)
+            alice_a = Message(
+                conversation_id=alice_conv.id,
+                role="assistant",
+                content="Alice old A [SOURCES: 1]",
+                provider="gemini",
+                model_name="gemini-3.5-flash-lite",
+                latency_ms=42,
+                token_usage={"has_evidence": True},
+                created_at=t0 + timedelta(seconds=1),
+            )
+            bob_u = Message(conversation_id=bob_conv.id, role="user", content="Bob old Q?", created_at=t0)
+            bob_a = Message(
+                conversation_id=bob_conv.id,
+                role="assistant",
+                content="Bob old A [SOURCES: NONE]",
+                provider="gemini",
+                model_name="gemini-3.5-flash-lite",
+                latency_ms=19,
+                created_at=t0 + timedelta(seconds=1),
+            )
+            s.add_all([alice_u, alice_a, bob_u, bob_a])
+            s.flush()
+
+            alice_cit = MessageCitation(
+                message_id=alice_a.id,
+                document_id=doc.id,
+                chunk_id=chunk.id if chunk else None,
+                source_chunk_id=str(chunk.id) if chunk else "chunk-0",
+                document_title_snapshot=doc.title,
+                original_filename_snapshot=doc.original_filename,
+                page_number=1,
+                supporting_excerpt="Leave notice requires 2 working days.",
+                relevance_score=0.91,
+                citation_rank=0,
+            )
+            alice_fb = Feedback(
+                message_id=alice_a.id,
+                employee_id=alice_id,
+                rating="helpful",
+                reason="Exact policy link",
+                created_at=t0 + timedelta(minutes=1),
+                updated_at=t0 + timedelta(minutes=1),
+            )
+            alice_usage = UsageEvent(
+                employee_id=alice_id,
+                conversation_id=alice_conv.id,
+                message_id=alice_a.id,
+                provider="gemini",
+                model_name="gemini-3.5-flash-lite",
+                input_tokens=20,
+                output_tokens=10,
+                latency_ms=42,
+                status="success",
+                feedback_rating=None,
+            )
+            s.add_all([alice_cit, alice_fb, alice_usage])
+            s.commit()
+            alice_conv_id, bob_conv_id = alice_conv.id, bob_conv.id
+
+        mgr: TenantClientManager = client.app.state.tenant_client_manager
+        with self.factory() as s:
+            # 1. Dry-run performs 0 writes into tenant DBs
+            dry = backfill_historical_chat_to_tenants(s, tenant_manager=mgr, dry_run=True)
+            self.assertEqual(dry.employees_scanned, 2)
+            self.assertEqual(dry.conversations_inserted, 2)
+            self.assertEqual(dry.messages_inserted, 4)
+            self.assertEqual(dry.citations_inserted, 1)
+            self.assertEqual(dry.feedback_inserted, 1)
+            with mgr.lease_for_employee(s, employee_id=alice_id) as ta:
+                with ta.session_factory() as ts:
+                    self.assertEqual(ts.query(TenantConversation).count(), 0)
+
+            # 2. Execute backfill -> each employee gets ONLY their own records with preserved state
+            exe = backfill_historical_chat_to_tenants(s, tenant_manager=mgr, dry_run=False)
+            self.assertEqual(exe.errors, [])
+            self.assertEqual(exe.conversations_inserted, 2)
+            self.assertEqual(exe.messages_inserted, 4)
+            self.assertEqual(exe.citations_inserted, 1)
+            self.assertEqual(exe.feedback_inserted, 1)
+            self.assertEqual(exe.usage_ratings_synced, 1)
+
+            with mgr.lease_for_employee(s, employee_id=alice_id) as ta:
+                with ta.session_factory() as ts:
+                    convs = ts.query(TenantConversation).all()
+                    self.assertEqual([c.id for c in convs], [alice_conv_id])
+                    self.assertIsNotNone(convs[0].deleted_at)
+                    self.assertEqual(convs[0].title, "Alice Legacy Deleted Chat")
+                    self.assertEqual(ts.query(TenantFeedback).one().reason, "Exact policy link")
+                    self.assertEqual(ts.query(TenantMessageCitation).one().document_title_snapshot, "WarpDrive Leave Policy")
+            with mgr.lease_for_employee(s, employee_id=bob_id) as tb:
+                with tb.session_factory() as ts:
+                    convs_b = ts.query(TenantConversation).all()
+                    self.assertEqual([c.id for c in convs_b], [bob_conv_id])
+                    self.assertIsNone(convs_b[0].deleted_at)
+                    self.assertEqual(ts.query(TenantFeedback).count(), 0)
+
+            # 3. Retry idempotency -> 0 inserts, 0 errors, no duplicates
+            again = backfill_historical_chat_to_tenants(s, tenant_manager=mgr, dry_run=False)
+            self.assertEqual(again.errors, [])
+            self.assertEqual(again.conversations_inserted, 0)
+            self.assertEqual(again.messages_inserted, 0)
+            self.assertEqual(again.citations_inserted, 0)
+            self.assertEqual(again.feedback_inserted, 0)
+            self.assertEqual(again.conversations_already_present, 2)
+
+        # CLI dry-run default exit check (uses temporary env DATABASE_URL)
+        with patch.dict(
+            "os.environ",
+            {
+                "DATABASE_URL": self.db_url,
+                "TENANT_SECRET_ENCRYPTION_KEY": self.enc_key,
+            },
+            clear=False,
+        ):
+            self.assertEqual(backfill_main([]), 0)
+
+    def test_20_concurrent_lease_prevents_premature_eviction_and_disposal(self) -> None:
+        client, _ = self._build_client(memory_enabled=True, max_cached=2)
+        admin_h = self._login(client, "admin.tenant@warpdrive.test", "AdminStrong123")
+
+        emp_ids: list[uuid.UUID] = []
+        for idx in range(4):
+            ap = client.post("/api/admin/employees/approve", headers=admin_h, json={"email": f"lease{idx}@warpdrive.test"})
+            act = client.post(
+                "/api/auth/employee/activate",
+                json={
+                    "email": f"lease{idx}@warpdrive.test",
+                    "activation_code": ap.json()["activation_code"],
+                    "full_name": f"Lease User {idx}",
+                    "password": "LeaseStrongPass123!",
+                },
+            )
+            self.assertEqual(act.status_code, 200)
+            with self.factory() as s:
+                client.app.state.tenant_provisioning_service.reconcile_due_jobs(s, force=True)
+                s.commit()
+            emp_ids.append(uuid.UUID(act.json()["user"]["id"]))
+
+        mgr: TenantClientManager = client.app.state.tenant_client_manager
+        with self.factory() as s:
+            reg0 = s.query(EmployeeTenantDatabase).filter_by(employee_id=emp_ids[0]).one()
+            uri0 = decrypt_tenant_uri(reg0.encrypted_connection_uri, encryption_key=self.enc_key, employee_id=emp_ids[0])
+
+        acquired = threading.Event()
+        release = threading.Event()
+        worker_errors: list[BaseException] = []
+        closed_before_release: list[bool] = []
+        closed_inside_lease: list[bool] = []
+        held_client_ref = []
+
+        def _hold_lease() -> None:
+            try:
+                with self.factory() as ws:
+                    with mgr.lease_for_employee(ws, employee_id=emp_ids[0]) as tenant0:
+                        held_client_ref.append(tenant0)
+                        acquired.set()
+                        release.wait(timeout=5.0)
+                        closed_inside_lease.append(tenant0.is_closed or self.mem_stores_by_uri[uri0].closed)
+                        with tenant0.session_factory() as ts:
+                            self.assertEqual(ts.execute(text("SELECT 1")).scalar_one(), 1)
+            except BaseException as exc:
+                worker_errors.append(exc)
+
+        t = threading.Thread(target=_hold_lease)
+        t.start()
+        self.assertTrue(acquired.wait(timeout=3.0))
+
+        # Trigger LRU pressure (max_cached=2) AND explicit eviction while emp_ids[0] lease is active
+        with self.factory() as s:
+            for other_id in emp_ids[1:]:
+                with mgr.lease_for_employee(s, employee_id=other_id) as other_c:
+                    with other_c.session_factory() as ts:
+                        self.assertEqual(ts.execute(text("SELECT 1")).scalar_one(), 1)
+            mgr.evict_tenant(emp_ids[0])
+            closed_before_release.append(held_client_ref[0].is_closed or self.mem_stores_by_uri[uri0].closed)
+
+        release.set()
+        t.join(timeout=5.0)
+
+        self.assertEqual(worker_errors, [])
+        self.assertEqual(closed_before_release, [False])
+        self.assertEqual(closed_inside_lease, [False])
+        # Deferred retirement closes the resources as soon as the final active lease exits
+        self.assertTrue(held_client_ref[0].is_closed)
+        self.assertTrue(self.mem_stores_by_uri[uri0].closed)
 
 
 if __name__ == "__main__":

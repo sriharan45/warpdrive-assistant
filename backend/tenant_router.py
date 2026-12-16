@@ -1,10 +1,11 @@
-"""Bounded lazy per-employee DB engine & Mem0 router with single-flight locking (Phase 34)."""
+"""Bounded lazy per-employee DB engine & Mem0 router with single-flight locking & lease-safe eviction (Phase 34)."""
 
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 import hashlib
 import logging
 import threading
@@ -33,15 +34,28 @@ class TenantNotProvisionedError(RuntimeError):
 
 @dataclass
 class TenantClients:
-    """Bound per-tenant SQLAlchemy session factory and Mem0 permanent memory client."""
+    """Bound per-tenant SQLAlchemy session factory and Mem0 permanent memory client with active lease tracking."""
 
     employee_id: str
     engine: Engine
     session_factory: sessionmaker[Session]
     memory_service: EmployeeMemoryService | None
     uri_fingerprint: str
+    active_uses: int = 0
+    retired: bool = False
+    _close_lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
+    _closed: bool = field(default=False, repr=False, compare=False)
+
+    @property
+    def is_closed(self) -> bool:
+        with self._close_lock:
+            return self._closed
 
     def close(self) -> None:
+        with self._close_lock:
+            if self._closed:
+                return
+            self._closed = True
         if self.memory_service is not None and hasattr(self.memory_service, "close"):
             try:
                 self.memory_service.close()
@@ -54,7 +68,7 @@ class TenantClients:
 
 
 class TenantClientManager:
-    """Thread-safe bounded LRU cache routing authenticated employees with per-employee single-flight locks."""
+    """Thread-safe bounded LRU cache routing authenticated employees with single-flight & active-lease safety."""
 
     def __init__(
         self,
@@ -158,14 +172,14 @@ class TenantClientManager:
             engine.dispose()
             raise
 
-    def resolve_for_employee(
+    def _resolve_internal(
         self,
         control_session: Session,
         *,
         employee_id: str | uuid.UUID,
         allow_suspended: bool = False,
+        acquire_lease: bool = False,
     ) -> TenantClients:
-        """Resolve bounded DB/Mem0 clients exclusively for the authenticated employee using single-flight locking."""
         emp_uuid = uuid.UUID(str(employee_id).strip())
         emp_key = str(emp_uuid)
         emp_lock = self._get_employee_lock(emp_key)
@@ -198,8 +212,10 @@ class TenantClientManager:
 
             with self._lock:
                 existing = self._cache.get(emp_key)
-                if existing is not None and existing.uri_fingerprint == fingerprint:
+                if existing is not None and not existing.retired and existing.uri_fingerprint == fingerprint:
                     self._cache.move_to_end(emp_key)
+                    if acquire_lease:
+                        existing.active_uses += 1
                     return existing
 
             ensure_schema = tenant.schema_version != LATEST_TENANT_SCHEMA_VERSION
@@ -212,38 +228,105 @@ class TenantClientManager:
                 tenant.schema_version = LATEST_TENANT_SCHEMA_VERSION
                 control_session.flush()
 
-            evicted: list[TenantClients] = []
+            to_close_now: list[TenantClients] = []
             with self._lock:
                 prior = self._cache.pop(emp_key, None)
                 if prior is not None:
-                    evicted.append(prior)
+                    prior.retired = True
+                    if prior.active_uses == 0:
+                        to_close_now.append(prior)
+                if acquire_lease:
+                    fresh_clients.active_uses = 1
                 self._cache[emp_key] = fresh_clients
                 while len(self._cache) > self._max_cached:
-                    _, old_client = self._cache.popitem(last=False)
-                    evicted.append(old_client)
+                    # Prefer evicting an idle entry first so active in-flight tenants stay cached if possible.
+                    victim_key = next(
+                        (k for k, v in self._cache.items() if k != emp_key and v.active_uses == 0),
+                        None,
+                    )
+                    if victim_key is None:
+                        oldest_key, oldest_val = next(iter(self._cache.items()))
+                        if oldest_key == emp_key and len(self._cache) > 1:
+                            # Skip self if only other entries exist
+                            keys = list(self._cache.keys())
+                            victim_key = keys[1]
+                        else:
+                            victim_key = oldest_key
+                    old_client = self._cache.pop(victim_key)
+                    old_client.retired = True
+                    if old_client.active_uses == 0:
+                        to_close_now.append(old_client)
 
-            for old in evicted:
+            for old in to_close_now:
                 old.close()
 
             return fresh_clients
 
+    def resolve_for_employee(
+        self,
+        control_session: Session,
+        *,
+        employee_id: str | uuid.UUID,
+        allow_suspended: bool = False,
+    ) -> TenantClients:
+        """Resolve bounded DB/Mem0 clients exclusively for the authenticated employee."""
+        return self._resolve_internal(
+            control_session,
+            employee_id=employee_id,
+            allow_suspended=allow_suspended,
+            acquire_lease=False,
+        )
+
+    @contextmanager
+    def lease_for_employee(
+        self,
+        control_session: Session,
+        *,
+        employee_id: str | uuid.UUID,
+        allow_suspended: bool = False,
+    ) -> Iterator[TenantClients]:
+        """Acquire an active-use lease protecting tenant engines/pools from premature LRU disposal."""
+        client = self._resolve_internal(
+            control_session,
+            employee_id=employee_id,
+            allow_suspended=allow_suspended,
+            acquire_lease=True,
+        )
+        try:
+            yield client
+        finally:
+            should_close = False
+            with self._lock:
+                if client.active_uses > 0:
+                    client.active_uses -= 1
+                if client.retired and client.active_uses == 0:
+                    should_close = True
+            if should_close:
+                client.close()
+
     def _evict_locked(self, emp_key: str) -> None:
+        should_close = False
         with self._lock:
             prior = self._cache.pop(emp_key, None)
-        if prior is not None:
+            if prior is not None:
+                prior.retired = True
+                should_close = prior.active_uses == 0
+        if prior is not None and should_close:
             prior.close()
 
     def evict_tenant(self, employee_id: str | uuid.UUID) -> None:
-        """Close and evict cached engine/Mem0 clients serialized behind the employee lock."""
+        """Evict cached engine/Mem0 clients behind employee lock; defers close until active leases finish."""
         emp_key = str(uuid.UUID(str(employee_id).strip()))
         emp_lock = self._get_employee_lock(emp_key)
         with emp_lock:
             self._evict_locked(emp_key)
 
     def close_all(self) -> None:
-        """Dispose all cached tenant engines and Mem0 PGVector pools cleanly."""
+        """Dispose all cached idle tenant engines and Mem0 PGVector pools cleanly."""
         with self._lock:
             clients = list(self._cache.values())
             self._cache.clear()
+            for c in clients:
+                c.retired = True
         for c in clients:
             c.close()

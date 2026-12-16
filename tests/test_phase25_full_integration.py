@@ -236,6 +236,12 @@ class TestPhase25FullIntegrationAndSecurity(unittest.TestCase):
         self.assertEqual(r_a2.status_code, 200)
         h_emp2 = {"Authorization": f"Bearer {r_a2.json()['access_token']}"}
 
+        # Reconcile async provisioning outbox jobs before employees begin chatting
+        with self.app.state.db_session_factory() as s:
+            stats = self.app.state.tenant_provisioning_service.reconcile_due_jobs(s, force=True)
+            s.commit()
+            self.assertEqual(stats["ready"], 2)
+
         # Subsequent password login succeeds
         emp1_login = self._login("emp1@warpdrive.test", "Emp1StrongPassword!")
         h_emp1 = {"Authorization": f"Bearer {emp1_login['access_token']}"}

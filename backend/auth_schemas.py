@@ -49,6 +49,7 @@ class LoginResponse(BaseModel):
     token_type: Literal["bearer"] = "bearer"
     expires_in: int
     user: UserSummary
+    tenant_provisioning_status: str | None = None
 
 
 class RefreshRequest(BaseModel):
@@ -154,6 +155,7 @@ class InvitationAcceptResponse(BaseModel):
 
     activated: bool
     user: UserSummary
+    tenant_provisioning_status: str | None = None
 
 
 class EmployeeCheckEmailRequest(BaseModel):

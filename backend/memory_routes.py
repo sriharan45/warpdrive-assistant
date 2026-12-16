@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import logging
-from typing import Literal
+from contextlib import contextmanager
+from typing import Iterator, Literal
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -44,11 +45,13 @@ def _require_memory_enabled(request: Request) -> BackendSettings:
     return settings
 
 
-def _resolve_tenant_clients(
+@contextmanager
+def _lease_tenant_clients(
     request: Request,
     control_session: Session,
     employee_id: uuid.UUID,
-) -> TenantClients:
+) -> Iterator[TenantClients]:
+    """Acquire an active-use lease on the authenticated employee's tenant DB client."""
     manager: TenantClientManager | None = getattr(request.app.state, "tenant_client_manager", None)
     if manager is None:
         raise HTTPException(
@@ -56,7 +59,10 @@ def _resolve_tenant_clients(
             detail="Employee tenant memory router is unavailable.",
         )
     try:
-        return manager.resolve_for_employee(control_session, employee_id=employee_id)
+        with manager.lease_for_employee(control_session, employee_id=employee_id) as tenant:
+            yield tenant
+    except HTTPException:
+        raise
     except TenantAccessSuspendedError as exc:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -128,41 +134,41 @@ def list_my_memories(
 ) -> MemoryListResponse:
     """List the authenticated employee's own permanent and temporary memories from their tenant DB."""
     settings = _require_memory_enabled(request)
-    tenant = _resolve_tenant_clients(request, session, current_user.id)
-    records: list[MemoryRecordOut] = []
+    with _lease_tenant_clients(request, session, current_user.id) as tenant:
+        records: list[MemoryRecordOut] = []
 
-    if category in {"all", "temporary"}:
-        temp_svc = _get_temp_service(request, settings)
-        with tenant.session_factory() as tenant_session:
-            temp_items = temp_svc.list_memories(
-                tenant_session,
-                employee_id=current_user.id,
-                include_expired=include_expired,
-                include_inactive=include_inactive,
-                limit=limit,
-            )
-            if temp_svc.cleanup_on_read and not include_expired:
-                tenant_session.commit()
-            records.extend(_temp_to_out(item) for item in temp_items)
-
-    if category in {"all", "permanent"}:
-        perm_svc = tenant.memory_service
-        if perm_svc is not None and hasattr(perm_svc, "list_permanent_memories"):
-            try:
-                perm_items = perm_svc.list_permanent_memories(
-                    employee_id=str(current_user.id),
+        if category in {"all", "temporary"}:
+            temp_svc = _get_temp_service(request, settings)
+            with tenant.session_factory() as tenant_session:
+                temp_items = temp_svc.list_memories(
+                    tenant_session,
+                    employee_id=current_user.id,
+                    include_expired=include_expired,
+                    include_inactive=include_inactive,
                     limit=limit,
                 )
-                records.extend(_perm_to_out(item) for item in perm_items)
-            except Exception as exc:
-                logger.warning("Failed to list permanent memories: %s", type(exc).__name__)
-                if category == "permanent":
-                    raise HTTPException(
-                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                        detail="Permanent memory store is currently unavailable.",
-                    ) from exc
+                if temp_svc.cleanup_on_read and not include_expired:
+                    tenant_session.commit()
+                records.extend(_temp_to_out(item) for item in temp_items)
 
-    return MemoryListResponse(memories=records, total=len(records))
+        if category in {"all", "permanent"}:
+            perm_svc = tenant.memory_service
+            if perm_svc is not None and hasattr(perm_svc, "list_permanent_memories"):
+                try:
+                    perm_items = perm_svc.list_permanent_memories(
+                        employee_id=str(current_user.id),
+                        limit=limit,
+                    )
+                    records.extend(_perm_to_out(item) for item in perm_items)
+                except Exception as exc:
+                    logger.warning("Failed to list permanent memories: %s", type(exc).__name__)
+                    if category == "permanent":
+                        raise HTTPException(
+                            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                            detail="Permanent memory store is currently unavailable.",
+                        ) from exc
+
+        return MemoryListResponse(memories=records, total=len(records))
 
 
 @memory_router.post("", response_model=MemoryRecordOut, status_code=status.HTTP_201_CREATED)
@@ -174,54 +180,53 @@ def create_my_memory(
 ) -> MemoryRecordOut:
     """Explicitly save a permanent or temporary memory strictly inside the employee's tenant DB."""
     settings = _require_memory_enabled(request)
-    tenant = _resolve_tenant_clients(request, session, current_user.id)
+    with _lease_tenant_clients(request, session, current_user.id) as tenant:
+        if body.category == "temporary":
+            temp_svc = _get_temp_service(request, settings)
+            with tenant.session_factory() as tenant_session:
+                try:
+                    created = temp_svc.create_memory(
+                        tenant_session,
+                        employee_id=current_user.id,
+                        memory_content=body.content,
+                        memory_type=body.memory_type,
+                        duration_days=body.duration_days,
+                        event_at=body.event_at,
+                    )
+                    tenant_session.commit()
+                    return _temp_to_out(created)
+                except ValueError as exc:
+                    tenant_session.rollback()
+                    raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
 
-    if body.category == "temporary":
-        temp_svc = _get_temp_service(request, settings)
-        with tenant.session_factory() as tenant_session:
-            try:
-                created = temp_svc.create_memory(
-                    tenant_session,
-                    employee_id=current_user.id,
-                    memory_content=body.content,
-                    memory_type=body.memory_type,
-                    duration_days=body.duration_days,
-                    event_at=body.event_at,
-                )
-                tenant_session.commit()
-                return _temp_to_out(created)
-            except ValueError as exc:
-                tenant_session.rollback()
-                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+        perm_svc = tenant.memory_service
+        if perm_svc is None or not hasattr(perm_svc, "add_permanent_memory_explicit"):
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Permanent memory store is not configured.",
+            )
+        try:
+            item = perm_svc.add_permanent_memory_explicit(
+                employee_id=str(current_user.id),
+                content=body.content,
+                current_date_iso=resolve_current_date_iso(),
+                infer=False,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+        except Exception as exc:
+            logger.warning("Failed explicit permanent memory create: %s", type(exc).__name__)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Permanent memory store is currently unavailable.",
+            ) from exc
 
-    perm_svc = tenant.memory_service
-    if perm_svc is None or not hasattr(perm_svc, "add_permanent_memory_explicit"):
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Permanent memory store is not configured.",
-        )
-    try:
-        item = perm_svc.add_permanent_memory_explicit(
-            employee_id=str(current_user.id),
-            content=body.content,
-            current_date_iso=resolve_current_date_iso(),
-            infer=False,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
-    except Exception as exc:
-        logger.warning("Failed explicit permanent memory create: %s", type(exc).__name__)
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Permanent memory store is currently unavailable.",
-        ) from exc
-
-    if item is None:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Permanent memory could not be persisted.",
-        )
-    return _perm_to_out(item)
+        if item is None:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Permanent memory could not be persisted.",
+            )
+        return _perm_to_out(item)
 
 
 @memory_router.patch("/{memory_id}", response_model=MemoryRecordOut)
@@ -241,60 +246,60 @@ def update_my_memory(
             detail="At least one field must be provided to update memory.",
         )
 
-    tenant = _resolve_tenant_clients(request, session, current_user.id)
-    temp_svc = _get_temp_service(request, settings)
-    if category in {None, "temporary"}:
-        try:
-            mem_uuid = uuid.UUID(memory_id)
-        except ValueError:
-            mem_uuid = None
-        if mem_uuid is not None:
-            with tenant.session_factory() as tenant_session:
+    with _lease_tenant_clients(request, session, current_user.id) as tenant:
+        temp_svc = _get_temp_service(request, settings)
+        if category in {None, "temporary"}:
+            try:
+                mem_uuid = uuid.UUID(memory_id)
+            except ValueError:
+                mem_uuid = None
+            if mem_uuid is not None:
+                with tenant.session_factory() as tenant_session:
+                    try:
+                        updated = temp_svc.update_memory(
+                            tenant_session,
+                            employee_id=current_user.id,
+                            memory_id=mem_uuid,
+                            memory_content=body.content,
+                            status=body.status,
+                            duration_days=body.duration_days,
+                            event_at=body.event_at,
+                        )
+                    except ValueError as exc:
+                        tenant_session.rollback()
+                        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+                    if updated is not None:
+                        tenant_session.commit()
+                        return _temp_to_out(updated)
+                if category == "temporary":
+                    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Memory not found.")
+
+        if category in {None, "permanent"}:
+            perm_svc = tenant.memory_service
+            if perm_svc is not None and hasattr(perm_svc, "update_permanent_memory"):
+                if body.content is None:
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                        detail="Permanent memory updates require 'content'.",
+                    )
                 try:
-                    updated = temp_svc.update_memory(
-                        tenant_session,
-                        employee_id=current_user.id,
-                        memory_id=mem_uuid,
-                        memory_content=body.content,
-                        status=body.status,
-                        duration_days=body.duration_days,
-                        event_at=body.event_at,
+                    updated_perm = perm_svc.update_permanent_memory(
+                        employee_id=str(current_user.id),
+                        memory_id=memory_id,
+                        text=body.content,
                     )
                 except ValueError as exc:
-                    tenant_session.rollback()
                     raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
-                if updated is not None:
-                    tenant_session.commit()
-                    return _temp_to_out(updated)
-            if category == "temporary":
-                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Memory not found.")
+                except Exception as exc:
+                    logger.warning("Failed updating permanent memory: %s", type(exc).__name__)
+                    raise HTTPException(
+                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                        detail="Permanent memory store is currently unavailable.",
+                    ) from exc
+                if updated_perm is not None:
+                    return _perm_to_out(updated_perm)
 
-    if category in {None, "permanent"}:
-        perm_svc = tenant.memory_service
-        if perm_svc is not None and hasattr(perm_svc, "update_permanent_memory"):
-            if body.content is None:
-                raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                    detail="Permanent memory updates require 'content'.",
-                )
-            try:
-                updated_perm = perm_svc.update_permanent_memory(
-                    employee_id=str(current_user.id),
-                    memory_id=memory_id,
-                    text=body.content,
-                )
-            except ValueError as exc:
-                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
-            except Exception as exc:
-                logger.warning("Failed updating permanent memory: %s", type(exc).__name__)
-                raise HTTPException(
-                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail="Permanent memory store is currently unavailable.",
-                ) from exc
-            if updated_perm is not None:
-                return _perm_to_out(updated_perm)
-
-    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Memory not found.")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Memory not found.")
 
 
 @memory_router.delete("/{memory_id}", response_model=MemoryDeleteResponse)
@@ -307,42 +312,42 @@ def delete_my_memory(
 ) -> MemoryDeleteResponse:
     """Delete a temporary or permanent memory strictly inside the employee's tenant DB."""
     settings = _require_memory_enabled(request)
-    tenant = _resolve_tenant_clients(request, session, current_user.id)
-    temp_svc = _get_temp_service(request, settings)
+    with _lease_tenant_clients(request, session, current_user.id) as tenant:
+        temp_svc = _get_temp_service(request, settings)
 
-    if category in {None, "temporary"}:
-        try:
-            mem_uuid = uuid.UUID(memory_id)
-        except ValueError:
-            mem_uuid = None
-        if mem_uuid is not None:
-            with tenant.session_factory() as tenant_session:
-                deleted_temp = temp_svc.delete_memory(
-                    tenant_session,
-                    employee_id=current_user.id,
-                    memory_id=mem_uuid,
-                )
-                if deleted_temp:
-                    tenant_session.commit()
-                    return MemoryDeleteResponse(deleted=True, id=str(mem_uuid), category="temporary")
-            if category == "temporary":
-                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Memory not found.")
-
-    if category in {None, "permanent"}:
-        perm_svc = tenant.memory_service
-        if perm_svc is not None and hasattr(perm_svc, "delete_permanent_memory"):
+        if category in {None, "temporary"}:
             try:
-                deleted_perm = perm_svc.delete_permanent_memory(
-                    employee_id=str(current_user.id),
-                    memory_id=memory_id,
-                )
-            except Exception as exc:
-                logger.warning("Failed deleting permanent memory: %s", type(exc).__name__)
-                raise HTTPException(
-                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail="Permanent memory store is currently unavailable.",
-                ) from exc
-            if deleted_perm:
-                return MemoryDeleteResponse(deleted=True, id=memory_id, category="permanent")
+                mem_uuid = uuid.UUID(memory_id)
+            except ValueError:
+                mem_uuid = None
+            if mem_uuid is not None:
+                with tenant.session_factory() as tenant_session:
+                    deleted_temp = temp_svc.delete_memory(
+                        tenant_session,
+                        employee_id=current_user.id,
+                        memory_id=mem_uuid,
+                    )
+                    if deleted_temp:
+                        tenant_session.commit()
+                        return MemoryDeleteResponse(deleted=True, id=str(mem_uuid), category="temporary")
+                if category == "temporary":
+                    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Memory not found.")
 
-    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Memory not found.")
+        if category in {None, "permanent"}:
+            perm_svc = tenant.memory_service
+            if perm_svc is not None and hasattr(perm_svc, "delete_permanent_memory"):
+                try:
+                    deleted_perm = perm_svc.delete_permanent_memory(
+                        employee_id=str(current_user.id),
+                        memory_id=memory_id,
+                    )
+                except Exception as exc:
+                    logger.warning("Failed deleting permanent memory: %s", type(exc).__name__)
+                    raise HTTPException(
+                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                        detail="Permanent memory store is currently unavailable.",
+                    ) from exc
+                if deleted_perm:
+                    return MemoryDeleteResponse(deleted=True, id=memory_id, category="permanent")
+
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Memory not found.")

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 import uuid
+from contextlib import ExitStack, contextmanager
+from typing import Iterator
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func, select, update
@@ -138,12 +140,13 @@ def _get_llm_provider_or_none(request: Request) -> ModelProvider | None:
     return provider
 
 
-def _require_chat_tenant(
+@contextmanager
+def _lease_chat_tenant(
     request: Request,
     control_session: Session,
     employee_id: uuid.UUID,
-) -> TenantClients:
-    """Resolve authenticated employee's dedicated tenant DB client or raise HTTP 403/503."""
+) -> Iterator[TenantClients]:
+    """Acquire an active-use lease on the authenticated employee's dedicated tenant DB client."""
     manager: TenantClientManager | None = getattr(request.app.state, "tenant_client_manager", None)
     if manager is None:
         raise HTTPException(
@@ -151,7 +154,10 @@ def _require_chat_tenant(
             detail="Employee tenant database router is unavailable.",
         )
     try:
-        return manager.resolve_for_employee(control_session, employee_id=employee_id)
+        with manager.lease_for_employee(control_session, employee_id=employee_id) as tenant:
+            yield tenant
+    except HTTPException:
+        raise
     except TenantAccessSuspendedError as exc:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -265,298 +271,298 @@ def ask_question(
     embedder = _get_embedder_or_503(request)
     llm_provider = _get_llm_provider_or_none(request)
     # Fail closed with HTTP 403/503 if tenant DB is suspended, unprovisioned, or unreachable;
-    # never return an unpersisted/ephemeral chat response as successful.
-    tenant_clients = _require_chat_tenant(request, session, current_user.id)
-    # Flush any schema_version upgrade recorded while opening tenant_clients before RAG runs.
-    session.commit()
+    # hold an active-use lease across the request so cache eviction cannot dispose in-flight pools.
+    with _lease_chat_tenant(request, session, current_user.id) as tenant_clients:
+        # Flush any schema_version upgrade recorded while opening tenant_clients before RAG runs.
+        session.commit()
 
-    configured_provider = settings.llm_provider
-    configured_model = (
-        settings.gemini_model if configured_provider == "gemini" else "tinylm-bpe-512"
-    )
-    temp_memory_service = (
-        getattr(request.app.state, "temporary_memory_service", None) if settings.memory_enabled else None
-    )
-    memory_classifier = getattr(request.app.state, "memory_classifier", None) if settings.memory_enabled else None
-    memory_service = (
-        tenant_clients.memory_service
-        if (settings.memory_enabled and tenant_clients is not None)
-        else None
-    )
-    current_date_iso = resolve_current_date_iso()
+        configured_provider = settings.llm_provider
+        configured_model = (
+            settings.gemini_model if configured_provider == "gemini" else "tinylm-bpe-512"
+        )
+        temp_memory_service = (
+            getattr(request.app.state, "temporary_memory_service", None) if settings.memory_enabled else None
+        )
+        memory_classifier = getattr(request.app.state, "memory_classifier", None) if settings.memory_enabled else None
+        memory_service = (
+            tenant_clients.memory_service
+            if (settings.memory_enabled and tenant_clients is not None)
+            else None
+        )
+        current_date_iso = resolve_current_date_iso()
 
-    def _run_rag_with_error_mapping(
-        active_tenant_session: Session | None,
-        history_turns: list[ConversationTurn],
-        existing_conv_id: uuid.UUID | None,
-    ):
-        try:
-            return run_rag_answer_pipeline(
-                session=session,
-                question=body.question,
-                embedding_provider=embedder,
-                llm_provider=llm_provider,
-                history=history_turns,
-                top_k=settings.rag_top_k,
-                min_similarity=settings.rag_min_similarity,
-                semantic_min_similarity=settings.rag_semantic_min_similarity,
-                max_context_chars=settings.rag_max_context_chars,
-                max_output_tokens=settings.max_output_tokens,
-                memory_service=memory_service,
-                temporary_memory_service=(
-                    temp_memory_service if (active_tenant_session is not None and settings.memory_enabled) else None
-                ),
-                tenant_session=active_tenant_session,
-                employee_id=str(current_user.id),
-                memory_top_k=settings.memory_top_k,
-                temporary_memory_top_k=settings.temporary_memory_top_k,
-                memory_min_score=settings.memory_min_score,
-                current_date_iso=current_date_iso,
-            )
-        except LLMProviderRateLimitError as exc:
-            session.rollback()
-            _record_usage_event_isolated(
-                request,
-                employee_id=current_user.id,
-                conversation_id=existing_conv_id,
-                provider=configured_provider,
-                model_name=configured_model,
-                latency_ms=0,
-                status_label="rate_limited",
-            )
-            headers = {"Retry-After": str(exc.retry_after_seconds)} if exc.retry_after_seconds else None
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Answer generation quota or rate limit exceeded. Please try again later.",
-                headers=headers,
-            ) from exc
-        except LLMProviderTimeoutError as exc:
-            session.rollback()
-            _record_usage_event_isolated(
-                request,
-                employee_id=current_user.id,
-                conversation_id=existing_conv_id,
-                provider=configured_provider,
-                model_name=configured_model,
-                latency_ms=int(settings.gemini_timeout_seconds * 1000),
-                status_label="timeout",
-            )
-            raise HTTPException(
-                status_code=status.HTTP_504_GATEWAY_TIMEOUT,
-                detail="Answer generation timed out. Please retry.",
-            ) from exc
-        except (LLMProviderConfigError, LLMProviderAuthError, LLMProviderUnavailableError, LLMProviderError) as exc:
-            session.rollback()
-            _record_usage_event_isolated(
-                request,
-                employee_id=current_user.id,
-                conversation_id=existing_conv_id,
-                provider=configured_provider,
-                model_name=configured_model,
-                latency_ms=0,
-                status_label="error",
-            )
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Configured answer generation provider is currently unavailable.",
-            ) from exc
+        def _run_rag_with_error_mapping(
+            active_tenant_session: Session | None,
+            history_turns: list[ConversationTurn],
+            existing_conv_id: uuid.UUID | None,
+        ):
+            try:
+                return run_rag_answer_pipeline(
+                    session=session,
+                    question=body.question,
+                    embedding_provider=embedder,
+                    llm_provider=llm_provider,
+                    history=history_turns,
+                    top_k=settings.rag_top_k,
+                    min_similarity=settings.rag_min_similarity,
+                    semantic_min_similarity=settings.rag_semantic_min_similarity,
+                    max_context_chars=settings.rag_max_context_chars,
+                    max_output_tokens=settings.max_output_tokens,
+                    memory_service=memory_service,
+                    temporary_memory_service=(
+                        temp_memory_service if (active_tenant_session is not None and settings.memory_enabled) else None
+                    ),
+                    tenant_session=active_tenant_session,
+                    employee_id=str(current_user.id),
+                    memory_top_k=settings.memory_top_k,
+                    temporary_memory_top_k=settings.temporary_memory_top_k,
+                    memory_min_score=settings.memory_min_score,
+                    current_date_iso=current_date_iso,
+                )
+            except LLMProviderRateLimitError as exc:
+                session.rollback()
+                _record_usage_event_isolated(
+                    request,
+                    employee_id=current_user.id,
+                    conversation_id=existing_conv_id,
+                    provider=configured_provider,
+                    model_name=configured_model,
+                    latency_ms=0,
+                    status_label="rate_limited",
+                )
+                headers = {"Retry-After": str(exc.retry_after_seconds)} if exc.retry_after_seconds else None
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail="Answer generation quota or rate limit exceeded. Please try again later.",
+                    headers=headers,
+                ) from exc
+            except LLMProviderTimeoutError as exc:
+                session.rollback()
+                _record_usage_event_isolated(
+                    request,
+                    employee_id=current_user.id,
+                    conversation_id=existing_conv_id,
+                    provider=configured_provider,
+                    model_name=configured_model,
+                    latency_ms=int(settings.gemini_timeout_seconds * 1000),
+                    status_label="timeout",
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+                    detail="Answer generation timed out. Please retry.",
+                ) from exc
+            except (LLMProviderConfigError, LLMProviderAuthError, LLMProviderUnavailableError, LLMProviderError) as exc:
+                session.rollback()
+                _record_usage_event_isolated(
+                    request,
+                    employee_id=current_user.id,
+                    conversation_id=existing_conv_id,
+                    provider=configured_provider,
+                    model_name=configured_model,
+                    latency_ms=0,
+                    status_label="error",
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Configured answer generation provider is currently unavailable.",
+                ) from exc
 
-    with tenant_clients.session_factory() as tenant_session:
-        existing_conv_id: uuid.UUID | None = None
-        history_turns: list[ConversationTurn] = []
-        if body.conversation_id is not None:
-            conv = _get_owned_active_conversation(
-                tenant_session,
-                body.conversation_id,
-                current_user.id,
-                with_messages=True,
+        with tenant_clients.session_factory() as tenant_session:
+            existing_conv_id: uuid.UUID | None = None
+            history_turns: list[ConversationTurn] = []
+            if body.conversation_id is not None:
+                conv = _get_owned_active_conversation(
+                    tenant_session,
+                    body.conversation_id,
+                    current_user.id,
+                    with_messages=True,
+                )
+                existing_conv_id = conv.id
+                prior_msgs = conv.messages[-6:]
+                history_turns = [
+                    ConversationTurn(role=m.role, content=m.content)  # type: ignore[arg-type]
+                    for m in prior_msgs
+                    if m.role in {"user", "assistant"}
+                ]
+            else:
+                conv = TenantConversation(
+                    employee_id=current_user.id,
+                    title=_derive_conversation_title(body.question),
+                )
+                tenant_session.add(conv)
+                tenant_session.flush()
+
+            rag_res = _run_rag_with_error_mapping(tenant_session, history_turns, existing_conv_id)
+
+            now = utcnow()
+            conv.updated_at = now
+
+            user_msg = TenantMessage(
+                conversation_id=conv.id,
+                role="user",
+                content=body.question,
             )
-            existing_conv_id = conv.id
-            prior_msgs = conv.messages[-6:]
-            history_turns = [
-                ConversationTurn(role=m.role, content=m.content)  # type: ignore[arg-type]
-                for m in prior_msgs
-                if m.role in {"user", "assistant"}
-            ]
-        else:
-            conv = TenantConversation(
-                employee_id=current_user.id,
-                title=_derive_conversation_title(body.question),
-            )
-            tenant_session.add(conv)
+            tenant_session.add(user_msg)
             tenant_session.flush()
 
-        rag_res = _run_rag_with_error_mapping(tenant_session, history_turns, existing_conv_id)
-
-        now = utcnow()
-        conv.updated_at = now
-
-        user_msg = TenantMessage(
-            conversation_id=conv.id,
-            role="user",
-            content=body.question,
-        )
-        tenant_session.add(user_msg)
-        tenant_session.flush()
-
-        token_usage_payload = {
-            "input_tokens": rag_res.input_tokens,
-            "output_tokens": rag_res.output_tokens,
-            "finish_reason": rag_res.finish_reason,
-            "context_truncated": rag_res.context_truncated,
-            "has_evidence": rag_res.has_evidence,
-        }
-        assistant_msg = TenantMessage(
-            conversation_id=conv.id,
-            role="assistant",
-            content=rag_res.answer_text,
-            provider=rag_res.provider_name,
-            model_name=rag_res.model_name,
-            latency_ms=rag_res.latency_ms,
-            token_usage=token_usage_payload,
-        )
-        tenant_session.add(assistant_msg)
-        tenant_session.flush()
-
-        persisted_citations: list[TenantMessageCitation] = []
-        for idx, cit in enumerate(rag_res.citations):
-            row = TenantMessageCitation(
-                message_id=assistant_msg.id,
-                document_id=uuid.UUID(cit.document_id),
-                chunk_id=uuid.UUID(cit.chunk_id),
-                source_chunk_id=cit.chunk_id,
-                document_title_snapshot=cit.title,
-                original_filename_snapshot=cit.original_filename,
-                page_number=cit.page_number,
-                supporting_excerpt=cit.snippet,
-                relevance_score=float(cit.similarity_score),
-                citation_rank=idx,
+            token_usage_payload = {
+                "input_tokens": rag_res.input_tokens,
+                "output_tokens": rag_res.output_tokens,
+                "finish_reason": rag_res.finish_reason,
+                "context_truncated": rag_res.context_truncated,
+                "has_evidence": rag_res.has_evidence,
+            }
+            assistant_msg = TenantMessage(
+                conversation_id=conv.id,
+                role="assistant",
+                content=rag_res.answer_text,
+                provider=rag_res.provider_name,
+                model_name=rag_res.model_name,
+                latency_ms=rag_res.latency_ms,
+                token_usage=token_usage_payload,
             )
-            tenant_session.add(row)
-            persisted_citations.append(row)
+            tenant_session.add(assistant_msg)
+            tenant_session.flush()
 
-        tenant_session.commit()
+            persisted_citations: list[TenantMessageCitation] = []
+            for idx, cit in enumerate(rag_res.citations):
+                row = TenantMessageCitation(
+                    message_id=assistant_msg.id,
+                    document_id=uuid.UUID(cit.document_id),
+                    chunk_id=uuid.UUID(cit.chunk_id),
+                    source_chunk_id=cit.chunk_id,
+                    document_title_snapshot=cit.title,
+                    original_filename_snapshot=cit.original_filename,
+                    page_number=cit.page_number,
+                    supporting_excerpt=cit.snippet,
+                    relevance_score=float(cit.similarity_score),
+                    citation_rank=idx,
+                )
+                tenant_session.add(row)
+                persisted_citations.append(row)
 
-        conv_id = conv.id
-        conv_title = conv.title
-        user_msg_id = user_msg.id
-        assistant_msg_id = assistant_msg.id
-        assistant_content = assistant_msg.content
-        assistant_created_at = assistant_msg.created_at
-        citation_outs = [to_citation_out(c) for c in persisted_citations]
+            tenant_session.commit()
 
-    # Control-plane stores aggregate usage counters only (no chat text or cross-DB FKs).
-    session.add(
-        UsageEvent(
-            employee_id=current_user.id,
-            conversation_id=conv_id,
-            message_id=assistant_msg_id,
-            provider=rag_res.provider_name,
-            model_name=rag_res.model_name,
-            input_tokens=rag_res.input_tokens,
-            output_tokens=rag_res.output_tokens,
-            latency_ms=rag_res.latency_ms,
-            status=rag_res.usage_status,
+            conv_id = conv.id
+            conv_title = conv.title
+            user_msg_id = user_msg.id
+            assistant_msg_id = assistant_msg.id
+            assistant_content = assistant_msg.content
+            assistant_created_at = assistant_msg.created_at
+            citation_outs = [to_citation_out(c) for c in persisted_citations]
+
+        # Control-plane stores aggregate usage counters only (no chat text or cross-DB FKs).
+        session.add(
+            UsageEvent(
+                employee_id=current_user.id,
+                conversation_id=conv_id,
+                message_id=assistant_msg_id,
+                provider=rag_res.provider_name,
+                model_name=rag_res.model_name,
+                input_tokens=rag_res.input_tokens,
+                output_tokens=rag_res.output_tokens,
+                latency_ms=rag_res.latency_ms,
+                status=rag_res.usage_status,
+            )
         )
-    )
-    session.commit()
+        session.commit()
 
-    if (
-        settings.memory_enabled
-        and (memory_service is not None or temp_memory_service is not None)
-        and rag_res.finish_reason not in {"security_refusal", "conversational"}
-    ):
-        try:
-            with tenant_clients.session_factory() as tenant_write_session:
-                if temp_memory_service is not None and should_consider_for_memory(body.question):
-                    temp_memory_service.record_private_conversation_note(
-                        tenant_write_session,
-                        employee_id=current_user.id,
-                        note_content=body.question,
-                        conversation_id=conv_id,
-                        recorded_date=current_date_iso,
-                    )
-                if memory_classifier is not None and temp_memory_service is not None:
-                    active_temp = temp_memory_service.list_memories(
-                        tenant_write_session,
-                        employee_id=current_user.id,
-                        limit=10,
-                    )
-                    cls_res = memory_classifier.classify(
-                        body.question,
-                        current_date_iso=current_date_iso,
-                        active_temporary_memories=active_temp,
-                    )
-                    if cls_res.classification == "PERMANENT" and memory_service is not None:
-                        for fact in cls_res.permanent_facts:
-                            memory_service.add_user_memories(
-                                employee_id=str(current_user.id),
-                                user_message=fact,
-                                current_date_iso=current_date_iso,
-                                conversation_id=str(conv_id),
-                                infer=True,
-                                skip_prefilter=True,
-                            )
-                    elif cls_res.classification == "TEMPORARY":
-                        for item in cls_res.temporary_items:
-                            if item.action in {"complete", "cancel"}:
-                                target_status = "completed" if item.action == "complete" else "cancelled"
-                                updated = temp_memory_service.apply_task_status_update(
-                                    tenant_write_session,
-                                    employee_id=current_user.id,
-                                    query_text=item.content,
-                                    target_status=target_status,
-                                    updated_content=item.content,
+        if (
+            settings.memory_enabled
+            and (memory_service is not None or temp_memory_service is not None)
+            and rag_res.finish_reason not in {"security_refusal", "conversational"}
+        ):
+            try:
+                with tenant_clients.session_factory() as tenant_write_session:
+                    if temp_memory_service is not None and should_consider_for_memory(body.question):
+                        temp_memory_service.record_private_conversation_note(
+                            tenant_write_session,
+                            employee_id=current_user.id,
+                            note_content=body.question,
+                            conversation_id=conv_id,
+                            recorded_date=current_date_iso,
+                        )
+                    if memory_classifier is not None and temp_memory_service is not None:
+                        active_temp = temp_memory_service.list_memories(
+                            tenant_write_session,
+                            employee_id=current_user.id,
+                            limit=10,
+                        )
+                        cls_res = memory_classifier.classify(
+                            body.question,
+                            current_date_iso=current_date_iso,
+                            active_temporary_memories=active_temp,
+                        )
+                        if cls_res.classification == "PERMANENT" and memory_service is not None:
+                            for fact in cls_res.permanent_facts:
+                                memory_service.add_user_memories(
+                                    employee_id=str(current_user.id),
+                                    user_message=fact,
+                                    current_date_iso=current_date_iso,
+                                    conversation_id=str(conv_id),
+                                    infer=True,
+                                    skip_prefilter=True,
                                 )
-                                if not updated and item.action == "complete" and item.memory_type == "work_progress":
+                        elif cls_res.classification == "TEMPORARY":
+                            for item in cls_res.temporary_items:
+                                if item.action in {"complete", "cancel"}:
+                                    target_status = "completed" if item.action == "complete" else "cancelled"
+                                    updated = temp_memory_service.apply_task_status_update(
+                                        tenant_write_session,
+                                        employee_id=current_user.id,
+                                        query_text=item.content,
+                                        target_status=target_status,
+                                        updated_content=item.content,
+                                    )
+                                    if not updated and item.action == "complete" and item.memory_type == "work_progress":
+                                        temp_memory_service.create_memory(
+                                            tenant_write_session,
+                                            employee_id=current_user.id,
+                                            memory_content=item.content,
+                                            memory_type="work_progress",
+                                            source_conversation_id=conv_id,
+                                            event_at=item.event_at,
+                                            duration_days=item.duration_days,
+                                            status="active",
+                                        )
+                                else:
                                     temp_memory_service.create_memory(
                                         tenant_write_session,
                                         employee_id=current_user.id,
                                         memory_content=item.content,
-                                        memory_type="work_progress",
+                                        memory_type=item.memory_type,
                                         source_conversation_id=conv_id,
                                         event_at=item.event_at,
                                         duration_days=item.duration_days,
                                         status="active",
                                     )
-                            else:
-                                temp_memory_service.create_memory(
-                                    tenant_write_session,
-                                    employee_id=current_user.id,
-                                    memory_content=item.content,
-                                    memory_type=item.memory_type,
-                                    source_conversation_id=conv_id,
-                                    event_at=item.event_at,
-                                    duration_days=item.duration_days,
-                                    status="active",
-                                )
-                elif memory_service is not None:
-                    memory_service.add_user_memories(
-                        employee_id=str(current_user.id),
-                        user_message=body.question,
-                        current_date_iso=current_date_iso,
-                        conversation_id=str(conv_id),
-                    )
-                tenant_write_session.commit()
-        except Exception as exc:
-            logger.warning("Failed to store employee conversational memory: %s", type(exc).__name__)
+                    elif memory_service is not None:
+                        memory_service.add_user_memories(
+                            employee_id=str(current_user.id),
+                            user_message=body.question,
+                            current_date_iso=current_date_iso,
+                            conversation_id=str(conv_id),
+                        )
+                    tenant_write_session.commit()
+            except Exception as exc:
+                logger.warning("Failed to store employee conversational memory: %s", type(exc).__name__)
 
-    return ChatAskResponse(
-        conversation_id=conv_id,
-        conversation_title=conv_title,
-        user_message_id=user_msg_id,
-        assistant_message_id=assistant_msg_id,
-        answer=assistant_content,
-        grounded=rag_res.has_evidence,
-        citations=citation_outs,
-        provider=rag_res.provider_name,
-        model_name=rag_res.model_name,
-        latency_ms=rag_res.latency_ms,
-        input_tokens=rag_res.input_tokens,
-        output_tokens=rag_res.output_tokens,
-        context_truncated=rag_res.context_truncated,
-        created_at=assistant_created_at,
-    )
+        return ChatAskResponse(
+            conversation_id=conv_id,
+            conversation_title=conv_title,
+            user_message_id=user_msg_id,
+            assistant_message_id=assistant_msg_id,
+            answer=assistant_content,
+            grounded=rag_res.has_evidence,
+            citations=citation_outs,
+            provider=rag_res.provider_name,
+            model_name=rag_res.model_name,
+            latency_ms=rag_res.latency_ms,
+            input_tokens=rag_res.input_tokens,
+            output_tokens=rag_res.output_tokens,
+            context_truncated=rag_res.context_truncated,
+            created_at=assistant_created_at,
+        )
 
 
 @chat_router.get("/conversations", response_model=ConversationListResponse)
@@ -568,44 +574,44 @@ def list_my_conversations(
     session: Session = Depends(get_db_session),
 ) -> ConversationListResponse:
     """List paginated active conversations from the authenticated employee's dedicated tenant DB."""
-    tenant = _require_chat_tenant(request, session, current_user.id)
-    session.commit()
-    with tenant.session_factory() as tenant_session:
-        base_filter = (
-            TenantConversation.employee_id == current_user.id,
-            TenantConversation.deleted_at.is_(None),
-        )
-        total = int(
-            tenant_session.scalar(select(func.count()).select_from(TenantConversation).where(*base_filter)) or 0
-        )
-        rows = tenant_session.scalars(
-            select(TenantConversation)
-            .where(*base_filter)
-            .order_by(TenantConversation.updated_at.desc(), TenantConversation.id.asc())
-            .limit(limit)
-            .offset(offset)
-        ).all()
+    with _lease_chat_tenant(request, session, current_user.id) as tenant:
+        session.commit()
+        with tenant.session_factory() as tenant_session:
+            base_filter = (
+                TenantConversation.employee_id == current_user.id,
+                TenantConversation.deleted_at.is_(None),
+            )
+            total = int(
+                tenant_session.scalar(select(func.count()).select_from(TenantConversation).where(*base_filter)) or 0
+            )
+            rows = tenant_session.scalars(
+                select(TenantConversation)
+                .where(*base_filter)
+                .order_by(TenantConversation.updated_at.desc(), TenantConversation.id.asc())
+                .limit(limit)
+                .offset(offset)
+            ).all()
 
-        items: list[ConversationSummary] = []
-        for conv in rows:
-            msg_count = int(
-                tenant_session.scalar(
-                    select(func.count())
-                    .select_from(TenantMessage)
-                    .where(TenantMessage.conversation_id == conv.id)
+            items: list[ConversationSummary] = []
+            for conv in rows:
+                msg_count = int(
+                    tenant_session.scalar(
+                        select(func.count())
+                        .select_from(TenantMessage)
+                        .where(TenantMessage.conversation_id == conv.id)
+                    )
+                    or 0
                 )
-                or 0
-            )
-            items.append(
-                ConversationSummary(
-                    id=conv.id,
-                    title=conv.title,
-                    message_count=msg_count,
-                    created_at=conv.created_at,
-                    updated_at=conv.updated_at,
+                items.append(
+                    ConversationSummary(
+                        id=conv.id,
+                        title=conv.title,
+                        message_count=msg_count,
+                        created_at=conv.created_at,
+                        updated_at=conv.updated_at,
+                    )
                 )
-            )
-        return ConversationListResponse(items=items, total=total)
+            return ConversationListResponse(items=items, total=total)
 
 
 @chat_router.get("/conversations/{conversation_id}", response_model=ConversationDetailResponse)
@@ -616,22 +622,22 @@ def get_my_conversation(
     session: Session = Depends(get_db_session),
 ) -> ConversationDetailResponse:
     """Return an owned active conversation and its chronological messages/citations from tenant DB."""
-    tenant = _require_chat_tenant(request, session, current_user.id)
-    session.commit()
-    with tenant.session_factory() as tenant_session:
-        conv = _get_owned_active_conversation(
-            tenant_session,
-            conversation_id,
-            current_user.id,
-            with_messages=True,
-        )
-        return ConversationDetailResponse(
-            id=conv.id,
-            title=conv.title,
-            created_at=conv.created_at,
-            updated_at=conv.updated_at,
-            messages=build_chat_messages_out(conv.messages, owner_user_id=current_user.id),
-        )
+    with _lease_chat_tenant(request, session, current_user.id) as tenant:
+        session.commit()
+        with tenant.session_factory() as tenant_session:
+            conv = _get_owned_active_conversation(
+                tenant_session,
+                conversation_id,
+                current_user.id,
+                with_messages=True,
+            )
+            return ConversationDetailResponse(
+                id=conv.id,
+                title=conv.title,
+                created_at=conv.created_at,
+                updated_at=conv.updated_at,
+                messages=build_chat_messages_out(conv.messages, owner_user_id=current_user.id),
+            )
 
 
 @chat_router.patch("/conversations/{conversation_id}", response_model=ConversationSummary)
@@ -643,28 +649,28 @@ def update_my_conversation(
     session: Session = Depends(get_db_session),
 ) -> ConversationSummary:
     """Allow an employee to rename their own non-deleted conversation inside their tenant DB."""
-    tenant = _require_chat_tenant(request, session, current_user.id)
-    session.commit()
-    with tenant.session_factory() as tenant_session:
-        conv = _get_owned_active_conversation(tenant_session, conversation_id, current_user.id)
-        conv.title = body.title
-        conv.updated_at = utcnow()
-        tenant_session.commit()
-        msg_count = int(
-            tenant_session.scalar(
-                select(func.count())
-                .select_from(TenantMessage)
-                .where(TenantMessage.conversation_id == conv.id)
+    with _lease_chat_tenant(request, session, current_user.id) as tenant:
+        session.commit()
+        with tenant.session_factory() as tenant_session:
+            conv = _get_owned_active_conversation(tenant_session, conversation_id, current_user.id)
+            conv.title = body.title
+            conv.updated_at = utcnow()
+            tenant_session.commit()
+            msg_count = int(
+                tenant_session.scalar(
+                    select(func.count())
+                    .select_from(TenantMessage)
+                    .where(TenantMessage.conversation_id == conv.id)
+                )
+                or 0
             )
-            or 0
-        )
-        return ConversationSummary(
-            id=conv.id,
-            title=conv.title,
-            message_count=msg_count,
-            created_at=conv.created_at,
-            updated_at=conv.updated_at,
-        )
+            return ConversationSummary(
+                id=conv.id,
+                title=conv.title,
+                message_count=msg_count,
+                created_at=conv.created_at,
+                updated_at=conv.updated_at,
+            )
 
 
 @chat_router.delete("/conversations/{conversation_id}", response_model=ConversationDeleteResponse)
@@ -675,13 +681,13 @@ def soft_delete_my_conversation(
     session: Session = Depends(get_db_session),
 ) -> ConversationDeleteResponse:
     """Soft-delete conversation inside tenant DB while keeping redacted audit metadata in control plane."""
-    tenant = _require_chat_tenant(request, session, current_user.id)
-    now = utcnow()
-    with tenant.session_factory() as tenant_session:
-        conv = _get_owned_active_conversation(tenant_session, conversation_id, current_user.id)
-        conv.deleted_at = now
-        conv.updated_at = now
-        tenant_session.commit()
+    with _lease_chat_tenant(request, session, current_user.id) as tenant:
+        now = utcnow()
+        with tenant.session_factory() as tenant_session:
+            conv = _get_owned_active_conversation(tenant_session, conversation_id, current_user.id)
+            conv.deleted_at = now
+            conv.updated_at = now
+            tenant_session.commit()
 
     session.add(
         AuditLog(
@@ -719,59 +725,59 @@ def submit_message_feedback(
     session: Session = Depends(get_db_session),
 ) -> FeedbackOut:
     """Submit helpful/unhelpful feedback on an owned assistant message inside the tenant DB."""
-    tenant = _require_chat_tenant(request, session, current_user.id)
-    with tenant.session_factory() as tenant_session:
-        row = tenant_session.execute(
-            select(TenantMessage, TenantConversation)
-            .join(TenantConversation, TenantMessage.conversation_id == TenantConversation.id)
-            .where(
-                TenantMessage.id == message_id,
-                TenantConversation.employee_id == current_user.id,
-                TenantConversation.deleted_at.is_(None),
-            )
-        ).first()
-        if row is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Message not found.",
-            )
-        msg, conv = row
-        if msg.role != "assistant":
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail="Feedback can only be submitted for assistant responses.",
-            )
+    with _lease_chat_tenant(request, session, current_user.id) as tenant:
+        with tenant.session_factory() as tenant_session:
+            row = tenant_session.execute(
+                select(TenantMessage, TenantConversation)
+                .join(TenantConversation, TenantMessage.conversation_id == TenantConversation.id)
+                .where(
+                    TenantMessage.id == message_id,
+                    TenantConversation.employee_id == current_user.id,
+                    TenantConversation.deleted_at.is_(None),
+                )
+            ).first()
+            if row is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Message not found.",
+                )
+            msg, conv = row
+            if msg.role != "assistant":
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="Feedback can only be submitted for assistant responses.",
+                )
 
-        existing = tenant_session.scalar(
-            select(TenantFeedback).where(
-                TenantFeedback.message_id == msg.id,
-                TenantFeedback.employee_id == current_user.id,
+            existing = tenant_session.scalar(
+                select(TenantFeedback).where(
+                    TenantFeedback.message_id == msg.id,
+                    TenantFeedback.employee_id == current_user.id,
+                )
             )
-        )
-        if existing is not None:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Feedback has already been submitted for this response.",
-            )
+            if existing is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Feedback has already been submitted for this response.",
+                )
 
-        fb = TenantFeedback(
-            message_id=msg.id,
-            employee_id=current_user.id,
-            rating=body.rating,
-            reason=body.reason,
-        )
-        tenant_session.add(fb)
-        try:
-            tenant_session.commit()
-        except IntegrityError as exc:
-            tenant_session.rollback()
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Feedback has already been submitted for this response.",
-            ) from exc
-        conv_id = conv.id
-        msg_id = msg.id
-        fb_out = to_feedback_out(fb)
+            fb = TenantFeedback(
+                message_id=msg.id,
+                employee_id=current_user.id,
+                rating=body.rating,
+                reason=body.reason,
+            )
+            tenant_session.add(fb)
+            try:
+                tenant_session.commit()
+            except IntegrityError as exc:
+                tenant_session.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Feedback has already been submitted for this response.",
+                ) from exc
+            conv_id = conv.id
+            msg_id = msg.id
+            fb_out = to_feedback_out(fb)
 
     # Update central aggregate telemetry rating only (never stores feedback text/reason).
     session.execute(
@@ -805,25 +811,25 @@ def get_message_citations(
     session: Session = Depends(get_db_session),
 ) -> MessageCitationsResponse:
     """Return citation snapshots for a specific message inside the authenticated employee's tenant DB."""
-    tenant = _require_chat_tenant(request, session, current_user.id)
-    session.commit()
-    with tenant.session_factory() as tenant_session:
-        msg = tenant_session.scalar(
-            select(TenantMessage)
-            .join(TenantConversation, TenantMessage.conversation_id == TenantConversation.id)
-            .options(selectinload(TenantMessage.citations))
-            .where(
-                TenantMessage.id == message_id,
-                TenantConversation.employee_id == current_user.id,
-                TenantConversation.deleted_at.is_(None),
+    with _lease_chat_tenant(request, session, current_user.id) as tenant:
+        session.commit()
+        with tenant.session_factory() as tenant_session:
+            msg = tenant_session.scalar(
+                select(TenantMessage)
+                .join(TenantConversation, TenantMessage.conversation_id == TenantConversation.id)
+                .options(selectinload(TenantMessage.citations))
+                .where(
+                    TenantMessage.id == message_id,
+                    TenantConversation.employee_id == current_user.id,
+                    TenantConversation.deleted_at.is_(None),
+                )
             )
-        )
-        if msg is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Message not found.",
+            if msg is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Message not found.",
+                )
+            return MessageCitationsResponse(
+                message_id=msg.id,
+                citations=[to_citation_out(c) for c in msg.citations],
             )
-        return MessageCitationsResponse(
-            message_id=msg.id,
-            citations=[to_citation_out(c) for c in msg.citations],
-        )

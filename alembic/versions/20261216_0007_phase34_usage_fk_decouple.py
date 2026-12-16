@@ -39,6 +39,23 @@ def downgrade() -> None:
     bind = op.get_bind()
     is_sqlite = bind.dialect.name == "sqlite"
 
+    # Safely NULL only tenant-only conversation/message UUIDs that have no corresponding
+    # central row so restoring central FKs succeeds while preserving valid central references.
+    bind.execute(
+        sa.text(
+            "UPDATE usage_events SET conversation_id = NULL "
+            "WHERE conversation_id IS NOT NULL "
+            "AND NOT EXISTS (SELECT 1 FROM conversations c WHERE c.id = usage_events.conversation_id)"
+        )
+    )
+    bind.execute(
+        sa.text(
+            "UPDATE usage_events SET message_id = NULL "
+            "WHERE message_id IS NOT NULL "
+            "AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = usage_events.message_id)"
+        )
+    )
+
     with op.batch_alter_table("usage_events", recreate="always" if is_sqlite else "auto") as batch_op:
         batch_op.drop_constraint(
             op.f("ck_usage_events_usage_event_feedback_rating_valid"),

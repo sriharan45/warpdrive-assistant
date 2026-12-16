@@ -469,11 +469,16 @@ class TenantProvisioningDispatcher:
         self._poll_interval = max(0.02, float(poll_interval_seconds))
         self._batch_limit = max(1, min(int(batch_limit), 100))
         self._stop_event = threading.Event()
+        self._wake_event = threading.Event()
         self._thread: threading.Thread | None = None
 
     @property
     def is_running(self) -> bool:
         return self._thread is not None and self._thread.is_alive()
+
+    def wake(self) -> None:
+        """Wake the background dispatcher thread immediately without blocking the caller."""
+        self._wake_event.set()
 
     def run_once(self, *, force: bool = False) -> dict[str, int]:
         with self._session_factory() as session:
@@ -489,13 +494,18 @@ class TenantProvisioningDispatcher:
                 return {"checked": 0, "ready": 0, "failed": 0, "skipped": 0}
 
     def _loop(self) -> None:
-        while not self._stop_event.wait(self._poll_interval):
+        while not self._stop_event.is_set():
+            self._wake_event.wait(self._poll_interval)
+            if self._stop_event.is_set():
+                break
+            self._wake_event.clear()
             self.run_once(force=False)
 
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
             return
         self._stop_event.clear()
+        self._wake_event.clear()
         self._thread = threading.Thread(
             target=self._loop,
             name="tenant-provisioning-dispatcher",
@@ -505,6 +515,7 @@ class TenantProvisioningDispatcher:
 
     def stop(self, timeout: float = 2.0) -> None:
         self._stop_event.set()
+        self._wake_event.set()
         thread = self._thread
         if thread is not None and thread.is_alive():
             thread.join(timeout=timeout)
