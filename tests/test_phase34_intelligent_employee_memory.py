@@ -700,6 +700,158 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
             self.assertEqual(res.citations[0].title, "WarpDrive Leave Policy")
             self.assertIn("2 working days", res.answer_text)
 
+    def test_18_future_event_retained_even_when_explicit_duration_days_shorter(self) -> None:
+        svc = TemporaryMemoryService(default_retention_days=7, default_top_k=5, cleanup_on_read=True)
+        day0 = datetime(2026, 12, 16, 10, 0, 0, tzinfo=timezone.utc)
+        dec25 = datetime(2026, 12, 25, 12, 0, 0, tzinfo=timezone.utc)
+        dec18 = datetime(2026, 12, 18, 12, 0, 0, tzinfo=timezone.utc)
+
+        with self.factory() as s:
+            # Explicit shorter duration_days=3 must NOT prematurely expire a future Dec 25 event
+            future_item = svc.create_memory(
+                s,
+                employee_id=self.emp_a.id,
+                memory_content="Company holiday travel plan on December 25",
+                memory_type="plan",
+                event_at=dec25,
+                duration_days=3,
+                now=day0,
+            )
+            self.assertEqual(future_item.expires_at, datetime(2026, 12, 25, 23, 59, 59, tzinfo=timezone.utc))
+
+            # Explicit longer duration_days=14 overrides both 7-day default and near Dec 18 event
+            longer_item = svc.create_memory(
+                s,
+                employee_id=self.emp_a.id,
+                memory_content="Wrap up milestone by December 18",
+                memory_type="task",
+                event_at=dec18,
+                duration_days=14,
+                now=day0,
+            )
+            self.assertEqual(longer_item.expires_at, day0 + timedelta(days=14))
+
+            # Explicit duration_days=3 without event_at still expires at day 3
+            short_plain = svc.create_memory(
+                s,
+                employee_id=self.emp_a.id,
+                memory_content="Short 3-day note",
+                memory_type="task",
+                duration_days=3,
+                now=day0,
+            )
+            self.assertEqual(short_plain.expires_at, day0 + timedelta(days=3))
+            s.commit()
+
+            # On Dec 24 (day 8): short 3-day note expired, Dec 25 future event & 14-day item remain active
+            active_dec24 = svc.list_memories(
+                s,
+                employee_id=self.emp_a.id,
+                include_expired=False,
+                now=datetime(2026, 12, 24, 12, 0, 0, tzinfo=timezone.utc),
+            )
+            contents = {item.memory_content for item in active_dec24}
+            self.assertEqual(
+                contents,
+                {"Company holiday travel plan on December 25", "Wrap up milestone by December 18"},
+            )
+
+    def test_19_unrelated_temporary_memories_not_injected_into_unrelated_queries(self) -> None:
+        self._seed_leave_policy()
+        client, llm = self._build_client()
+        headers = self._login(client, "sriharan.p34@warpdrive.test", "SriharanStrong123")
+
+        client.post(
+            "/api/memories",
+            headers=headers,
+            json={
+                "category": "temporary",
+                "content": "Debugging OAuth token rotation module",
+                "memory_type": "task",
+            },
+        )
+
+        # Direct service check: unrelated queries return [] instead of unrelated temporary memories
+        temp_svc = TemporaryMemoryService(default_retention_days=7, default_top_k=5)
+        with self.factory() as s:
+            for unrelated_q in (
+                "What is Python?",
+                "What is my name?",
+                "What is the reimbursement limit for home office ergonomic chairs?",
+                "How many paid sick days does WarpDrive allow?",
+            ):
+                self.assertEqual(
+                    temp_svc.search_relevant_memories(s, employee_id=self.emp_a.id, query=unrelated_q),
+                    [],
+                    f"Expected no temporary memories for unrelated query {unrelated_q!r}",
+                )
+
+        # Unrelated policy question hitting RAG doc must NOT receive "Debugging OAuth" in temporary_memory_context
+        llm.handler = lambda req: (
+            "Full-time employees receive 10 paid sick days annually. [SOURCES: 1]"
+            if "sick" in req.question.lower() or "leave" in req.question.lower()
+            else "[NO_EVIDENCE] Not found."
+        )
+        r_pol = client.post(
+            "/api/chat/ask",
+            headers=headers,
+            json={"question": "How many sick days does leave policy allow?"},
+        )
+        self.assertEqual(r_pol.status_code, 200)
+        self.assertGreaterEqual(len(llm.calls), 1)
+        self.assertEqual(llm.calls[-1].temporary_memory_context, "")
+
+        # Generic question with no docs also must NOT wake LLM via unrelated temporary memory
+        calls_before = len(llm.calls)
+        r_py = client.post("/api/chat/ask", headers=headers, json={"question": "What is Python?"})
+        self.assertEqual(r_py.status_code, 200)
+        self.assertFalse(r_py.json()["grounded"])
+        if len(llm.calls) > calls_before:
+            self.assertEqual(llm.calls[-1].temporary_memory_context, "")
+
+        # Add future Dec 25 leave plan now and verify topic-matched & recall queries DO retrieve appropriately
+        client.post(
+            "/api/memories",
+            headers=headers,
+            json={
+                "category": "temporary",
+                "content": "Annual leave planned for December 25",
+                "memory_type": "plan",
+                "event_at": "2026-12-25T12:00:00Z",
+            },
+        )
+        llm.handler = lambda req: "Checked temporary context. [SOURCES: NONE]"
+        client.post("/api/chat/ask", headers=headers, json={"question": "What did I note about OAuth rotation?"})
+        self.assertIn("Debugging OAuth token rotation module", llm.calls[-1].temporary_memory_context)
+        self.assertNotIn("December 25", llm.calls[-1].temporary_memory_context)
+
+        client.post("/api/chat/ask", headers=headers, json={"question": "What about December 25?"})
+        self.assertIn("December 25", llm.calls[-1].temporary_memory_context)
+        self.assertNotIn("OAuth", llm.calls[-1].temporary_memory_context)
+
+        client.post("/api/chat/ask", headers=headers, json={"question": "What pending tasks do I have?"})
+        self.assertIn("OAuth", llm.calls[-1].temporary_memory_context)
+
+        client.post("/api/chat/ask", headers=headers, json={"question": "Help me prepare my timesheet"})
+        self.assertIn("OAuth", llm.calls[-1].temporary_memory_context)
+
+    def test_20_postgresql_rls_migration_has_no_unrestricted_admin_or_read_bypass(self) -> None:
+        mig_path = PROJECT_ROOT / "alembic" / "versions" / "20261216_0006_phase34_temporary_memories.py"
+        sql_text = mig_path.read_text(encoding="utf-8")
+        self.assertIn("FORCE ROW LEVEL SECURITY", sql_text)
+        self.assertNotIn("app.rls_mode", sql_text)
+        self.assertNotIn("'admin'", sql_text)
+        for policy_name in (
+            "emp_temp_mem_select",
+            "emp_temp_mem_insert",
+            "emp_temp_mem_update",
+            "emp_temp_mem_delete_own",
+            "emp_temp_mem_delete_expired",
+        ):
+            self.assertIn(policy_name, sql_text)
+        self.assertIn("expires_at <= CURRENT_TIMESTAMP", sql_text)
+        self.assertIn("app.cleanup_expired_only", sql_text)
+
 
 if __name__ == "__main__":
     unittest.main()

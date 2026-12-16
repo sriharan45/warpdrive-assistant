@@ -93,21 +93,49 @@ def _is_postgres_session(session: Session) -> bool:
     return bind is not None and getattr(bind.dialect, "name", "") == "postgresql"
 
 
+_GENERAL_TEMP_RECALL_RE = re.compile(
+    r"\b(?:"
+    r"(?:pending|open|my|upcoming|current|today(?:'s)?)\s+(?:tasks?|plans?|events?|deadlines?|todos?|to-dos?|work|projects?)|"
+    r"to-?do\s+list|timesheet|work\s+progress|worked\s+on|schedule|"
+    r"what\s+did\s+i\s+(?:say|mention|note|complete|finish|work\s+on|plan)|"
+    r"remind\s+me\s+(?:of|about)?\s*(?:my\s+)?(?:tasks?|plans?|work|progress|notes?|schedule)|"
+    r"prior\s+notes?|anything\s+(?:pending|planned|upcoming)"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
 def apply_employee_rls_context(session: Session, employee_id: uuid.UUID) -> None:
-    """Bind transaction-local PostgreSQL RLS employee identity (resets automatically on commit/rollback)."""
+    """Bind transaction-local PostgreSQL RLS employee identity and clear cleanup flag."""
     if _is_postgres_session(session):
         session.execute(
-            text("SELECT set_config('app.current_employee_id', :eid, true)"),
+            text(
+                "SELECT set_config('app.current_employee_id', :eid, true), "
+                "set_config('app.cleanup_expired_only', '', true)"
+            ),
             {"eid": str(employee_id)},
         )
 
 
+def _stem_token(tok: str) -> str:
+    if len(tok) >= 5 and tok.endswith("s") and not tok.endswith(("ss", "us", "is")):
+        return tok[:-1]
+    return tok
+
+
 def _content_tokens(text_val: str) -> set[str]:
     return {
-        tok
-        for tok in re.findall(r"[a-z0-9]{3,}", (text_val or "").lower())
-        if tok not in _TOKEN_STOPWORDS and not tok.isdigit()
+        _stem_token(tok)
+        for tok in re.findall(r"[a-z0-9]{2,}", (text_val or "").lower())
+        if tok not in _TOKEN_STOPWORDS and (len(tok) >= 3 or tok.isdigit())
     }
+
+
+def _item_search_tokens(item: TemporaryMemoryItem) -> set[str]:
+    extra_parts = [item.memory_content, item.memory_type.replace("_", " ")]
+    if item.event_at is not None:
+        extra_parts.append(item.event_at.strftime("%B %d %A %Y-%m-%d"))
+    return _content_tokens(" ".join(extra_parts))
 
 
 def _to_item(row: EmployeeTemporaryMemory) -> TemporaryMemoryItem:
@@ -133,20 +161,21 @@ def compute_temporary_expires_at(
     duration_days: int | None = None,
     event_at: datetime | None = None,
 ) -> datetime:
-    """Compute retention deadline honoring explicit durations, future events, and default TTL."""
+    """Compute retention deadline honoring explicit durations AND keeping future events until day end."""
     now_utc = _as_utc(now) or utcnow()
     if duration_days is not None:
         bounded = max(1, min(int(duration_days), 365))
-        return now_utc + timedelta(days=bounded)
+        base_expiry = now_utc + timedelta(days=bounded)
+    else:
+        base_expiry = now_utc + timedelta(days=max(1, int(default_days)))
 
-    default_expiry = now_utc + timedelta(days=max(1, int(default_days)))
     if event_at is not None:
         ev_utc = _as_utc(event_at)
         assert ev_utc is not None
-        # Keep future-dated plans/events active through the end of the event calendar day (UTC).
+        # Future-dated tasks/events remain available until end of event day even if duration_days/default is shorter.
         event_end = ev_utc.replace(hour=23, minute=59, second=59, microsecond=0)
-        return max(default_expiry, event_end)
-    return default_expiry
+        return max(base_expiry, event_end)
+    return base_expiry
 
 
 def format_temporary_memories_for_prompt(items: Sequence[TemporaryMemoryItem]) -> str:
@@ -292,15 +321,44 @@ class TemporaryMemoryService:
             return []
 
         q_tokens = _content_tokens(query)
-        scored: list[tuple[int, float, TemporaryMemoryItem]] = []
-        for idx, item in enumerate(candidates):
-            overlap = len(q_tokens & _content_tokens(item.memory_content)) if q_tokens else 0
-            # Keep slight recency ordering on ties; boost work/plan items subtly when query mentions plans/tasks.
-            recency_rank = -idx
-            scored.append((overlap, float(recency_rank), item))
+        is_general_recall = bool(_GENERAL_TEMP_RECALL_RE.search(query or ""))
+        q_lower = (query or "").lower()
 
-        scored.sort(key=lambda t: (t[0], t[1]), reverse=True)
-        return [item for _, _, item in scored[:top_k]]
+        scored_with_overlap: list[tuple[int, int, float, TemporaryMemoryItem]] = []
+        for idx, item in enumerate(candidates):
+            overlap = len(q_tokens & _item_search_tokens(item)) if q_tokens else 0
+            recency_rank = -idx
+            scored_with_overlap.append((overlap, 0, float(recency_rank), item))
+
+        max_overlap = max((row[0] for row in scored_with_overlap), default=0)
+        scored: list[tuple[int, int, float, TemporaryMemoryItem]] = []
+        for overlap, _, recency_rank, item in scored_with_overlap:
+            # If any memories explicitly match query keywords, exclude zero-overlap memories.
+            if max_overlap > 0:
+                if overlap == 0:
+                    continue
+                scored.append((overlap, 0, recency_rank, item))
+                continue
+
+            # Otherwise require explicit recall/timesheet/task-list intent to include recent items.
+            if not is_general_recall:
+                continue
+
+            type_boost = 0
+            if ("timesheet" in q_lower or "progress" in q_lower or "worked on" in q_lower) and item.memory_type in {
+                "work_progress",
+                "task",
+            }:
+                type_boost = 1
+            elif ("plan" in q_lower or "schedule" in q_lower or "event" in q_lower) and item.memory_type in {
+                "plan",
+                "event",
+            }:
+                type_boost = 1
+            scored.append((overlap, type_boost, recency_rank, item))
+
+        scored.sort(key=lambda t: (t[0], t[1], t[2]), reverse=True)
+        return [item for _, _, _, item in scored[:top_k]]
 
     def get_memory(
         self,
@@ -446,15 +504,34 @@ class TemporaryMemoryService:
         employee_id: str | uuid.UUID | None = None,
         now: datetime | None = None,
     ) -> int:
-        """Delete expired temporary memory rows (all employees in cleanup mode, or one employee)."""
+        """Delete expired temporary memory rows (strictly expired rows only in global cleanup mode)."""
         now_utc = _as_utc(now) or utcnow()
         stmt = delete(EmployeeTemporaryMemory).where(EmployeeTemporaryMemory.expires_at <= now_utc)
+        use_global_rls_cleanup = False
         if employee_id is not None:
             emp_uuid = _require_uuid(employee_id, "employee_id")
             apply_employee_rls_context(session, emp_uuid)
             stmt = stmt.where(EmployeeTemporaryMemory.employee_id == emp_uuid)
         elif _is_postgres_session(session):
-            session.execute(text("SELECT set_config('app.rls_mode', 'cleanup', true)"))
-        result = session.execute(stmt)
-        session.flush()
-        return int(result.rowcount or 0)
+            rls_enforced = bool(
+                session.execute(text("SELECT row_security_active('employee_temporary_memories'::regclass)")).scalar()
+            )
+            if rls_enforced:
+                # PostgreSQL applies FOR SELECT RLS to DELETE ... WHERE statements; when RLS is enforced
+                # for a non-bypass role, omit WHERE so emp_temp_mem_delete_expired deletes expired rows
+                # using DB CURRENT_TIMESTAMP without granting cross-employee SELECT visibility.
+                use_global_rls_cleanup = True
+                stmt = delete(EmployeeTemporaryMemory)
+                session.execute(
+                    text(
+                        "SELECT set_config('app.current_employee_id', '', true), "
+                        "set_config('app.cleanup_expired_only', 'true', true)"
+                    )
+                )
+        try:
+            result = session.execute(stmt)
+            session.flush()
+            return int(result.rowcount or 0)
+        finally:
+            if use_global_rls_cleanup:
+                session.execute(text("SELECT set_config('app.cleanup_expired_only', '', true)"))

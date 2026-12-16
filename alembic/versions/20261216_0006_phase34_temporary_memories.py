@@ -90,16 +90,44 @@ def upgrade() -> None:
     if op.get_bind().dialect.name == "postgresql":
         op.execute("ALTER TABLE employee_temporary_memories ENABLE ROW LEVEL SECURITY")
         op.execute("ALTER TABLE employee_temporary_memories FORCE ROW LEVEL SECURITY")
+        # Strict per-employee isolation for all reads, inserts, updates, and employee-owned deletes.
         op.execute(
             """
-            CREATE POLICY employee_temporary_memories_isolation ON employee_temporary_memories
+            CREATE POLICY emp_temp_mem_select ON employee_temporary_memories
+                FOR SELECT
+                USING (employee_id::text = NULLIF(current_setting('app.current_employee_id', true), ''))
+            """
+        )
+        op.execute(
+            """
+            CREATE POLICY emp_temp_mem_insert ON employee_temporary_memories
+                FOR INSERT
+                WITH CHECK (employee_id::text = NULLIF(current_setting('app.current_employee_id', true), ''))
+            """
+        )
+        op.execute(
+            """
+            CREATE POLICY emp_temp_mem_update ON employee_temporary_memories
+                FOR UPDATE
+                USING (employee_id::text = NULLIF(current_setting('app.current_employee_id', true), ''))
+                WITH CHECK (employee_id::text = NULLIF(current_setting('app.current_employee_id', true), ''))
+            """
+        )
+        op.execute(
+            """
+            CREATE POLICY emp_temp_mem_delete_own ON employee_temporary_memories
+                FOR DELETE
+                USING (employee_id::text = NULLIF(current_setting('app.current_employee_id', true), ''))
+            """
+        )
+        # Global maintenance cleanup may DELETE ONLY rows already expired per DB clock; never SELECT/INSERT/UPDATE.
+        op.execute(
+            """
+            CREATE POLICY emp_temp_mem_delete_expired ON employee_temporary_memories
+                FOR DELETE
                 USING (
-                    current_setting('app.rls_mode', true) IN ('cleanup', 'admin')
-                    OR employee_id::text = NULLIF(current_setting('app.current_employee_id', true), '')
-                )
-                WITH CHECK (
-                    current_setting('app.rls_mode', true) IN ('cleanup', 'admin')
-                    OR employee_id::text = NULLIF(current_setting('app.current_employee_id', true), '')
+                    expires_at <= CURRENT_TIMESTAMP
+                    AND current_setting('app.cleanup_expired_only', true) = 'true'
                 )
             """
         )
@@ -107,7 +135,11 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     if op.get_bind().dialect.name == "postgresql":
-        op.execute("DROP POLICY IF EXISTS employee_temporary_memories_isolation ON employee_temporary_memories")
+        op.execute("DROP POLICY IF EXISTS emp_temp_mem_delete_expired ON employee_temporary_memories")
+        op.execute("DROP POLICY IF EXISTS emp_temp_mem_delete_own ON employee_temporary_memories")
+        op.execute("DROP POLICY IF EXISTS emp_temp_mem_update ON employee_temporary_memories")
+        op.execute("DROP POLICY IF EXISTS emp_temp_mem_insert ON employee_temporary_memories")
+        op.execute("DROP POLICY IF EXISTS emp_temp_mem_select ON employee_temporary_memories")
         op.execute("ALTER TABLE employee_temporary_memories NO FORCE ROW LEVEL SECURITY")
         op.execute("ALTER TABLE employee_temporary_memories DISABLE ROW LEVEL SECURITY")
 
