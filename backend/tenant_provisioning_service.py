@@ -1,18 +1,20 @@
-"""Durable outbox provisioning, reconciliation, and lifecycle sync for per-employee Neon DBs (Phase 34)."""
+"""Durable outbox provisioning, atomic job claiming, retry dispatcher & lifecycle sync (Phase 34)."""
 
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
 import logging
+import threading
 from typing import Protocol
 import uuid
 
-from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy import or_, select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, sessionmaker
 
 from backend.models import AuditLog, EmployeeTenantDatabase, TenantProvisioningJob, User, utcnow
-from backend.neon_client import NeonProjectProvisionResult
+from backend.neon_client import NeonAPIError, NeonProjectProvisionResult
 from backend.security import ensure_utc
 from backend.tenant_crypto import decrypt_tenant_uri, encrypt_tenant_uri, redact_connection_uris
 from backend.tenant_migrations import LATEST_TENANT_SCHEMA_VERSION, apply_tenant_migrations
@@ -32,7 +34,7 @@ class ProvisioningBackend(Protocol):
 
 
 class TenantProvisioningService:
-    """Idempotent control-plane outbox processor and lifecycle coordinator for employee databases."""
+    """Idempotent control-plane outbox processor with atomic job leasing and retry backoff."""
 
     def __init__(
         self,
@@ -40,10 +42,12 @@ class TenantProvisioningService:
         neon_client: ProvisioningBackend | None,
         encryption_key: str | None,
         migration_runner: Callable[[str], str] = apply_tenant_migrations,
+        lease_seconds: int = 120,
     ) -> None:
         self._neon_client = neon_client
         self._encryption_key = encryption_key
         self._migration_runner = migration_runner
+        self._lease_seconds = max(5, int(lease_seconds))
 
     def enqueue_for_employee(
         self,
@@ -61,35 +65,114 @@ class TenantProvisioningService:
             select(EmployeeTenantDatabase).where(EmployeeTenantDatabase.employee_id == emp_uuid)
         )
         if tenant is None:
-            tenant = EmployeeTenantDatabase(
-                employee_id=emp_uuid,
-                provisioning_status="pending",
-                access_status="active",
-                created_at=now_utc,
-                updated_at=now_utc,
-            )
-            session.add(tenant)
-            session.flush()
+            try:
+                with session.begin_nested():
+                    tenant = EmployeeTenantDatabase(
+                        employee_id=emp_uuid,
+                        provisioning_status="pending",
+                        access_status="active",
+                        created_at=now_utc,
+                        updated_at=now_utc,
+                    )
+                    session.add(tenant)
+                    session.flush()
+            except IntegrityError:
+                tenant = session.scalar(
+                    select(EmployeeTenantDatabase).where(EmployeeTenantDatabase.employee_id == emp_uuid)
+                )
+                if tenant is None:
+                    raise
 
         idempotency_key = f"provision:{emp_uuid}"
         job = session.scalar(
             select(TenantProvisioningJob).where(TenantProvisioningJob.idempotency_key == idempotency_key)
         )
         if job is None:
-            job = TenantProvisioningJob(
-                employee_id=emp_uuid,
-                tenant_db_id=tenant.id,
-                idempotency_key=idempotency_key,
-                job_type=job_type,
-                status="pending",
-                attempts=0,
-                created_at=now_utc,
-                updated_at=now_utc,
-            )
-            session.add(job)
-            session.flush()
+            try:
+                with session.begin_nested():
+                    job = TenantProvisioningJob(
+                        employee_id=emp_uuid,
+                        tenant_db_id=tenant.id,
+                        idempotency_key=idempotency_key,
+                        job_type=job_type,
+                        status="pending",
+                        attempts=0,
+                        created_at=now_utc,
+                        updated_at=now_utc,
+                    )
+                    session.add(job)
+                    session.flush()
+            except IntegrityError:
+                job = session.scalar(
+                    select(TenantProvisioningJob).where(TenantProvisioningJob.idempotency_key == idempotency_key)
+                )
+                if job is None:
+                    raise
 
         return tenant, job
+
+    def _claim_job_atomically(
+        self,
+        session: Session,
+        *,
+        job_id: uuid.UUID,
+        now_utc: datetime,
+    ) -> bool:
+        """Atomically claim a pending, failed, or stale-leased outbox job across workers."""
+        stale_before = now_utc - timedelta(seconds=self._lease_seconds)
+        bind = session.get_bind()
+        is_pg = bind is not None and getattr(bind.dialect, "name", "") == "postgresql"
+
+        if is_pg:
+            locked_row = session.scalar(
+                select(TenantProvisioningJob.id)
+                .where(
+                    TenantProvisioningJob.id == job_id,
+                    or_(
+                        TenantProvisioningJob.status.in_(("pending", "failed")),
+                        (
+                            (TenantProvisioningJob.status == "in_progress")
+                            & (
+                                TenantProvisioningJob.locked_at.is_(None)
+                                | (TenantProvisioningJob.locked_at < stale_before)
+                            )
+                        ),
+                    ),
+                )
+                .with_for_update(skip_locked=True)
+            )
+            if locked_row is None:
+                return False
+
+        claim_stmt = (
+            update(TenantProvisioningJob)
+            .where(
+                TenantProvisioningJob.id == job_id,
+                or_(
+                    TenantProvisioningJob.status.in_(("pending", "failed")),
+                    (
+                        (TenantProvisioningJob.status == "in_progress")
+                        & (
+                            TenantProvisioningJob.locked_at.is_(None)
+                            | (TenantProvisioningJob.locked_at < stale_before)
+                        )
+                    ),
+                ),
+            )
+            .values(
+                status="in_progress",
+                locked_at=now_utc,
+                attempts=TenantProvisioningJob.attempts + 1,
+                updated_at=now_utc,
+            )
+            .execution_options(synchronize_session=False)
+        )
+        res = session.execute(claim_stmt)
+        if int(res.rowcount or 0) != 1:
+            return False
+        # Commit claim lease immediately when caller holds an open session so concurrent workers observe in_progress.
+        session.commit()
+        return True
 
     def provision_employee(
         self,
@@ -98,7 +181,7 @@ class TenantProvisioningService:
         employee_id: str | uuid.UUID,
         now: datetime | None = None,
     ) -> EmployeeTenantDatabase:
-        """Execute idempotent Neon project creation, URI encryption, and tenant schema migrations."""
+        """Execute atomic-claimed, idempotent Neon provisioning, URI encryption & tenant migrations."""
         emp_uuid = uuid.UUID(str(employee_id).strip())
         now_utc = now or utcnow()
 
@@ -133,14 +216,26 @@ class TenantProvisioningService:
                 control_session.flush()
             return tenant
 
-        job.status = "in_progress"
-        job.locked_at = now_utc
-        job.attempts = int(job.attempts) + 1
-        job.updated_at = now_utc
+        # Acquire atomic lease claim before making any Neon API call.
+        if not self._claim_job_atomically(control_session, job_id=job.id, now_utc=now_utc):
+            control_session.expire_all()
+            current_tenant = control_session.scalar(
+                select(EmployeeTenantDatabase).where(EmployeeTenantDatabase.employee_id == emp_uuid)
+            )
+            return current_tenant or tenant
+
+        tenant = control_session.scalar(
+            select(EmployeeTenantDatabase).where(EmployeeTenantDatabase.employee_id == emp_uuid)
+        )
+        job = control_session.scalar(
+            select(TenantProvisioningJob).where(TenantProvisioningJob.id == job.id)
+        )
+        assert tenant is not None and job is not None
+
         if tenant.provisioning_status != "ready":
             tenant.provisioning_status = "provisioning"
         tenant.updated_at = now_utc
-        control_session.flush()
+        control_session.commit()
 
         try:
             raw_uri: str | None = None
@@ -168,8 +263,7 @@ class TenantProvisioningService:
                     employee_id=emp_uuid,
                 )
                 raw_uri = provisioned.connection_uri
-                # Flush Neon IDs & encrypted URI before tenant migrations so retries never create duplicates.
-                control_session.flush()
+                control_session.commit()
 
             schema_version = self._migration_runner(raw_uri)
             tenant.schema_version = schema_version
@@ -183,6 +277,7 @@ class TenantProvisioningService:
             job.status = "completed"
             job.completed_at = now_utc
             job.next_retry_at = None
+            job.locked_at = None
             job.last_error = None
             job.updated_at = now_utc
 
@@ -199,9 +294,11 @@ class TenantProvisioningService:
                     },
                 )
             )
-            control_session.flush()
+            control_session.commit()
             return tenant
         except Exception as exc:
+            if isinstance(exc, NeonAPIError) and exc.project_id and not tenant.neon_project_id:
+                tenant.neon_project_id = exc.project_id
             sanitized = f"{type(exc).__name__}: {redact_connection_uris(str(exc))}".strip(": ")
             tenant.provisioning_status = "failed"
             tenant.last_error = sanitized[:500]
@@ -210,9 +307,10 @@ class TenantProvisioningService:
             backoff_seconds = min(3600, 30 * (2 ** min(int(job.attempts), 6)))
             job.status = "failed"
             job.last_error = sanitized[:500]
+            job.locked_at = None
             job.next_retry_at = now_utc + timedelta(seconds=backoff_seconds)
             job.updated_at = now_utc
-            control_session.flush()
+            control_session.commit()
             logger.warning(
                 "Tenant database provisioning failed for employee %s (%s)",
                 emp_uuid,
@@ -228,14 +326,32 @@ class TenantProvisioningService:
         force: bool = False,
         now: datetime | None = None,
     ) -> dict[str, int]:
-        """Process pending/retryable provisioning jobs idempotently."""
+        """Claim and process due pending/failed or stale-leased outbox jobs safely."""
         now_utc = now or utcnow()
+        stale_before = now_utc - timedelta(seconds=self._lease_seconds)
+        bind = control_session.get_bind()
+        is_pg = bind is not None and getattr(bind.dialect, "name", "") == "postgresql"
+
         stmt = (
             select(TenantProvisioningJob)
-            .where(TenantProvisioningJob.status.in_(("pending", "failed")))
+            .where(
+                or_(
+                    TenantProvisioningJob.status.in_(("pending", "failed")),
+                    (
+                        (TenantProvisioningJob.status == "in_progress")
+                        & (
+                            TenantProvisioningJob.locked_at.is_(None)
+                            | (TenantProvisioningJob.locked_at < stale_before)
+                        )
+                    ),
+                )
+            )
             .order_by(TenantProvisioningJob.created_at.asc())
             .limit(max(1, min(int(limit), 200)))
         )
+        if is_pg:
+            stmt = stmt.with_for_update(skip_locked=True)
+
         jobs = list(control_session.scalars(stmt).all())
         stats = {"checked": 0, "ready": 0, "failed": 0, "skipped": 0}
         for job in jobs:
@@ -253,7 +369,7 @@ class TenantProvisioningService:
                 stats["ready"] += 1
             else:
                 stats["failed"] += 1
-        control_session.flush()
+        control_session.commit()
         return stats
 
     @staticmethod
@@ -305,7 +421,7 @@ class TenantProvisioningService:
         roles: Sequence[str] = ("employee",),
         emails: Sequence[str] | None = None,
     ) -> dict[str, int]:
-        """Idempotently provision dedicated databases for existing active accounts (employees/test admins)."""
+        """Idempotently provision dedicated databases for existing active accounts."""
         role_set = tuple({str(r).strip().lower() for r in roles if str(r).strip()}) or ("employee",)
         stmt = select(User).where(User.is_active.is_(True), User.role.in_(role_set))
         if emails:
@@ -320,5 +436,63 @@ class TenantProvisioningService:
                 summary["ready"] += 1
             else:
                 summary["failed"] += 1
-        control_session.flush()
+        control_session.commit()
         return summary
+
+
+class TenantProvisioningDispatcher:
+    """Automatic bounded background retry/reconciliation worker running inside backend lifespan."""
+
+    def __init__(
+        self,
+        *,
+        session_factory: sessionmaker[Session],
+        provisioning_service: TenantProvisioningService,
+        poll_interval_seconds: float = 15.0,
+        batch_limit: int = 10,
+    ) -> None:
+        self._session_factory = session_factory
+        self._provisioning_service = provisioning_service
+        self._poll_interval = max(0.02, float(poll_interval_seconds))
+        self._batch_limit = max(1, min(int(batch_limit), 100))
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    @property
+    def is_running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def run_once(self, *, force: bool = False) -> dict[str, int]:
+        with self._session_factory() as session:
+            try:
+                return self._provisioning_service.reconcile_due_jobs(
+                    session,
+                    limit=self._batch_limit,
+                    force=force,
+                )
+            except Exception as exc:
+                session.rollback()
+                logger.warning("Provisioning dispatcher tick failed: %s", type(exc).__name__)
+                return {"checked": 0, "ready": 0, "failed": 0, "skipped": 0}
+
+    def _loop(self) -> None:
+        while not self._stop_event.wait(self._poll_interval):
+            self.run_once(force=False)
+
+    def start(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop_event.clear()
+        self._thread = threading.Thread(
+            target=self._loop,
+            name="tenant-provisioning-dispatcher",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def stop(self, timeout: float = 2.0) -> None:
+        self._stop_event.set()
+        thread = self._thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=timeout)
+        self._thread = None

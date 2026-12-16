@@ -443,7 +443,7 @@ class Feedback(Base):
 
 
 class UsageEvent(Base):
-    """Provider token usage, latency, and status telemetry for chat requests."""
+    """Provider token usage, latency, and aggregate status telemetry (no chat text or cross-DB FKs)."""
 
     __tablename__ = "usage_events"
     __table_args__ = (
@@ -454,8 +454,13 @@ class UsageEvent(Base):
         CheckConstraint("latency_ms >= 0", name="usage_event_latency_non_negative"),
         CheckConstraint("input_tokens IS NULL OR input_tokens >= 0", name="usage_event_in_tok_non_neg"),
         CheckConstraint("output_tokens IS NULL OR output_tokens >= 0", name="usage_event_out_tok_non_neg"),
+        CheckConstraint(
+            "feedback_rating IS NULL OR feedback_rating IN ('helpful', 'unhelpful')",
+            name="usage_event_feedback_rating_valid",
+        ),
         Index("ix_usage_events_emp_created", "employee_id", "created_at"),
         Index("ix_usage_events_provider_status", "provider", "status"),
+        Index("ix_usage_events_emp_msg", "employee_id", "message_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -465,15 +470,14 @@ class UsageEvent(Base):
         index=True,
         nullable=False,
     )
+    # Opaque tenant conversation/message identifiers (no FK to central conversations/messages tables).
     conversation_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True),
-        ForeignKey("conversations.id", ondelete="SET NULL"),
         index=True,
         nullable=True,
     )
     message_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True),
-        ForeignKey("messages.id", ondelete="SET NULL"),
         nullable=True,
     )
     provider: Mapped[str] = mapped_column(String(64), nullable=False)
@@ -482,6 +486,7 @@ class UsageEvent(Base):
     output_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     latency_ms: Mapped[int] = mapped_column(Integer, nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False)
+    feedback_rating: Mapped[str | None] = mapped_column(String(16), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow, server_default=func.now(), index=True
     )

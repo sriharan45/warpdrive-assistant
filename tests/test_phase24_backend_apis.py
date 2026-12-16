@@ -25,6 +25,7 @@ from backend.database import create_db_engine, create_session_factory
 from backend.embeddings import DeterministicHashEmbeddingProvider
 from backend.models import AuditLog, Conversation, Document, DocumentChunk, Feedback, Invitation, Message, UsageEvent, User, utcnow
 from backend.security import hash_password
+from tests.tenant_test_helpers import TEST_TENANT_ENCRYPTION_KEY, seed_test_tenant_databases
 
 
 class _FakeTinyEngine:
@@ -71,6 +72,7 @@ class TestPhase24BackendAPIs(unittest.TestCase):
             s.add(admin)
             s.commit()
             self.admin_id = admin.id
+        seed_test_tenant_databases(factory, self.tmp_path)
         engine.dispose()
 
         self.settings = BackendSettings(
@@ -83,6 +85,7 @@ class TestPhase24BackendAPIs(unittest.TestCase):
             gemini_api_key="top-secret-gemini-api-key-never-leak",
             gemini_model="gemini-3.5-flash-lite",
             login_max_attempts=20,
+            tenant_secret_encryption_key=TEST_TENANT_ENCRYPTION_KEY,
         )
         self.app = create_app(settings=self.settings, engine_factory=lambda _cfg: _FakeTinyEngine())
         self._client_cm = TestClient(self.app)
@@ -317,6 +320,7 @@ class TestPhase24BackendAPIs(unittest.TestCase):
                     output_tokens=20,
                     latency_ms=320,
                     status="success",
+                    feedback_rating="helpful",
                 )
             )
             s.commit()

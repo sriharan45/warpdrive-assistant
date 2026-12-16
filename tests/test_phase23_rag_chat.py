@@ -52,6 +52,7 @@ from backend.models import (
 )
 from backend.rag_answer import NO_EVIDENCE_RESPONSE, RAG_SYSTEM_PROMPT, run_rag_answer_pipeline
 from backend.security import SlidingWindowRateLimiter, hash_password
+from tests.tenant_test_helpers import TEST_TENANT_ENCRYPTION_KEY, seed_test_tenant_databases
 from backend.storage import build_safe_storage_key
 
 
@@ -462,6 +463,7 @@ class TestPhase23EmployeeAndAdminChatAPI(unittest.TestCase):
             s.add(chunk)
             s.commit()
             self.chunk_id = chunk.id
+        seed_test_tenant_databases(factory, self.tmp_path)
         engine.dispose()
 
         self.settings = BackendSettings(
@@ -476,6 +478,7 @@ class TestPhase23EmployeeAndAdminChatAPI(unittest.TestCase):
             rag_min_similarity=0.1,
             chat_rate_limit_max_requests=20,
             chat_rate_limit_window_seconds=60,
+            tenant_secret_encryption_key=TEST_TENANT_ENCRYPTION_KEY,
         )
         self.app = create_app(settings=self.settings, engine_factory=lambda _cfg: _FakeTinyEngine())
         self._client_cm = TestClient(self.app)

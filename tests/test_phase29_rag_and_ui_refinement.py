@@ -39,6 +39,8 @@ from backend.rag_answer import (
     run_rag_answer_pipeline,
 )
 from backend.security import hash_password
+from backend.tenant_models import TenantMessage, TenantMessageCitation
+from tests.tenant_test_helpers import TEST_TENANT_ENCRYPTION_KEY, seed_test_tenant_databases
 from backend.storage import build_safe_storage_key
 
 
@@ -200,12 +202,14 @@ class TestPhase29RAGIntentsSecurityAndSynthesis(unittest.TestCase):
                     )
                     s.commit()
 
+                seed_test_tenant_databases(factory, Path(tmpdir))
                 settings = BackendSettings(
                     database_url=db_url,
                     jwt_secret="phase29-test-jwt-secret-key-min-32-bytes",
                     embedding_provider="deterministic",
                     llm_provider="gemini",
                     gemini_api_key="phase29-fake-secret-never-leak",
+                    tenant_secret_encryption_key=TEST_TENANT_ENCRYPTION_KEY,
                 )
                 app = create_app(settings=settings)
                 with TestClient(app) as client:
@@ -307,6 +311,7 @@ class TestPhase29SupplementaryCoverage(unittest.TestCase):
             )
             s.add_all([admin, emp])
             s.flush()
+            self.emp_supp_id = emp.id
 
             self.leave_doc = Document(
                 title="Employee Leave Policy",
@@ -367,6 +372,7 @@ class TestPhase29SupplementaryCoverage(unittest.TestCase):
             self.leave_doc_id = str(self.leave_doc.id)
             self.it_doc_id = str(self.it_doc.id)
 
+        self.tenant_uris = seed_test_tenant_databases(self.factory, Path(self._tmpdir.name))
         settings = BackendSettings(
             database_url=self.db_url,
             jwt_secret="phase29-supp-jwt-secret-key-min-32-bytes",
@@ -374,6 +380,7 @@ class TestPhase29SupplementaryCoverage(unittest.TestCase):
             llm_provider="gemini",
             gemini_api_key="phase29-supp-secret-never-expose",
             rag_min_similarity=0.1,
+            tenant_secret_encryption_key=TEST_TENANT_ENCRYPTION_KEY,
         )
         self.app = create_app(settings=settings)
         self._client_cm = TestClient(self.app)
@@ -576,13 +583,24 @@ class TestPhase29SupplementaryCoverage(unittest.TestCase):
 
         with self.factory() as s:
             for msg_id in (d_ood["assistant_message_id"], d_ref["assistant_message_id"]):
-                cits = s.query(MessageCitation).filter(MessageCitation.message_id == uuid.UUID(msg_id)).all()
-                self.assertEqual(cits, [])
                 usage = s.query(UsageEvent).filter(UsageEvent.message_id == uuid.UUID(msg_id)).one()
                 self.assertEqual(usage.status, "no_evidence")
-            msg_ok = s.get(Message, uuid.UUID(d_ok["assistant_message_id"]))
-            self.assertIsNotNone(msg_ok)
-            self.assertGreaterEqual(len(msg_ok.citations), 1)  # type: ignore[union-attr]
+            # Control-plane DB stores zero tenant messages/citations
+            self.assertIsNone(s.get(Message, uuid.UUID(d_ok["assistant_message_id"])))
+
+        tenant_eng = create_db_engine(self.tenant_uris[self.emp_supp_id])
+        try:
+            with create_session_factory(tenant_eng)() as ts:
+                for msg_id in (d_ood["assistant_message_id"], d_ref["assistant_message_id"]):
+                    cits = ts.query(TenantMessageCitation).filter(
+                        TenantMessageCitation.message_id == uuid.UUID(msg_id)
+                    ).all()
+                    self.assertEqual(cits, [])
+                msg_ok = ts.get(TenantMessage, uuid.UUID(d_ok["assistant_message_id"]))
+                self.assertIsNotNone(msg_ok)
+                self.assertGreaterEqual(len(msg_ok.citations), 1)  # type: ignore[union-attr]
+        finally:
+            tenant_eng.dispose()
 
 
 if __name__ == "__main__":

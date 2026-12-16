@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import json
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 import uuid
@@ -15,6 +17,7 @@ from alembic import command as alembic_command
 from alembic.config import Config as AlembicConfig
 from fastapi.testclient import TestClient
 import httpx
+from sqlalchemy import inspect
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
@@ -28,13 +31,19 @@ from backend.llm_provider import LLMGenerationRequest, LLMGenerationResult
 from backend.memory_classifier import MemoryClassifier
 from backend.memory_service import Mem0EmployeeMemoryService
 from backend.models import (
+    AuditLog,
+    Conversation,
     Document,
     DocumentChunk,
     EmployeeTenantDatabase,
+    Feedback,
+    Message,
+    MessageCitation,
     TenantProvisioningJob,
+    UsageEvent,
     User,
 )
-from backend.neon_client import NeonManagementClient
+from backend.neon_client import NeonAPIError, NeonManagementClient
 from backend.security import hash_password
 from backend.storage import build_safe_storage_key
 from backend.temporary_memory_service import TemporaryMemoryService
@@ -46,8 +55,15 @@ from backend.tenant_crypto import (
     redact_connection_uris,
 )
 from backend.tenant_migrations import LATEST_TENANT_SCHEMA_VERSION, apply_tenant_migrations
-from backend.tenant_models import TenantTemporaryMemory
-from backend.tenant_provisioning_service import TenantProvisioningService
+from backend.tenant_models import (
+    TenantBase,
+    TenantConversation,
+    TenantFeedback,
+    TenantMessage,
+    TenantMessageCitation,
+    TenantTemporaryMemory,
+)
+from backend.tenant_provisioning_service import TenantProvisioningDispatcher, TenantProvisioningService
 from backend.tenant_router import TenantAccessSuspendedError, TenantClientManager
 
 
@@ -633,6 +649,358 @@ class TestPhase34NeonTenantIsolation(unittest.TestCase):
             s.commit()
             self.assertEqual(second["ready"], 2)
             self.assertEqual(self.neon_harness.post_project_calls, calls_after_first)
+
+    def test_09_full_chat_history_citations_feedback_soft_delete_isolated_and_survive_restart(self) -> None:
+        client, llm = self._build_client(memory_enabled=False)
+        self._seed_policy_doc()
+        admin_h = self._login(client, "admin.tenant@warpdrive.test", "AdminStrong123")
+
+        def _activate(email: str, name: str) -> tuple[uuid.UUID, dict[str, str]]:
+            ap = client.post("/api/admin/employees/approve", headers=admin_h, json={"email": email})
+            ac = ap.json()["activation_code"]
+            act = client.post(
+                "/api/auth/employee/activate",
+                json={"email": email, "activation_code": ac, "full_name": name, "password": "EmpStrongPass123"},
+            )
+            self.assertEqual(act.status_code, 200, act.text)
+            return uuid.UUID(act.json()["user"]["id"]), {"Authorization": f"Bearer {act.json()['access_token']}"}
+
+        alice_id, alice_h = _activate("alice.chat@warpdrive.test", "Alice Chat")
+        bob_id, bob_h = _activate("bob.chat@warpdrive.test", "Bob Chat")
+
+        llm.handler = lambda req: "Planned leave requires 2 working days advance notice and manager approval. [SOURCES: 1]"
+        ask1 = client.post(
+            "/api/chat/ask",
+            headers=alice_h,
+            json={"question": "What notice is needed for planned leave?"},
+        )
+        self.assertEqual(ask1.status_code, 200, ask1.text)
+        conv_id = ask1.json()["conversation_id"]
+        msg_id = ask1.json()["assistant_message_id"]
+        self.assertEqual(len(ask1.json()["citations"]), 1)
+
+        # Follow-up in same conversation + feedback
+        ask2 = client.post(
+            "/api/chat/ask",
+            headers=alice_h,
+            json={"question": "And does it need approval?", "conversation_id": conv_id},
+        )
+        self.assertEqual(ask2.status_code, 200)
+        self.assertIn("What notice is needed for planned leave?", [t.content for t in llm.calls[-1].history])
+
+        fb_res = client.post(
+            f"/api/chat/messages/{msg_id}/feedback",
+            headers=alice_h,
+            json={"rating": "helpful", "reason": "Clear policy answer"},
+        )
+        self.assertEqual(fb_res.status_code, 201, fb_res.text)
+
+        # Control plane has ZERO copied conversations, messages, citations, or feedback!
+        with self.factory() as s:
+            self.assertEqual(s.query(Conversation).count(), 0)
+            self.assertEqual(s.query(Message).count(), 0)
+            self.assertEqual(s.query(MessageCitation).count(), 0)
+            self.assertEqual(s.query(Feedback).count(), 0)
+            # Only aggregate telemetry is in central usage_events
+            self.assertEqual(s.query(UsageEvent).filter_by(feedback_rating="helpful").count(), 1)
+
+            t_bob = s.query(EmployeeTenantDatabase).filter_by(employee_id=bob_id).one()
+            bob_uri = decrypt_tenant_uri(t_bob.encrypted_connection_uri, encryption_key=self.enc_key, employee_id=bob_id)
+        bob_eng = create_db_engine(bob_uri)
+        try:
+            with create_session_factory(bob_eng)() as bs:
+                self.assertEqual(bs.query(TenantConversation).count(), 0)
+                self.assertEqual(bs.query(TenantMessage).count(), 0)
+        finally:
+            bob_eng.dispose()
+
+        # Bob receives 404 across all conversation, message, citation, and feedback endpoints even with Alice's UUIDs
+        self.assertEqual(client.get("/api/chat/conversations", headers=bob_h).json()["total"], 0)
+        self.assertEqual(client.get(f"/api/chat/conversations/{conv_id}", headers=bob_h).status_code, 404)
+        self.assertEqual(
+            client.patch(f"/api/chat/conversations/{conv_id}", headers=bob_h, json={"title": "Stolen"}).status_code,
+            404,
+        )
+        self.assertEqual(client.delete(f"/api/chat/conversations/{conv_id}", headers=bob_h).status_code, 404)
+        self.assertEqual(client.get(f"/api/chat/messages/{msg_id}/citations", headers=bob_h).status_code, 404)
+        self.assertEqual(
+            client.post(f"/api/chat/messages/{msg_id}/feedback", headers=bob_h, json={"rating": "helpful"}).status_code,
+            404,
+        )
+
+        # Delete central policy document -> Alice's citation snapshot still survives inside her tenant DB
+        with self.factory() as s:
+            doc = s.query(Document).one()
+            s.delete(doc)
+            s.commit()
+
+        # Simulate backend restart -> history & citation snapshots still load cleanly for Alice
+        restarted_client, _ = self._build_client(memory_enabled=False)
+        alice_h2 = self._login(restarted_client, "alice.chat@warpdrive.test", "EmpStrongPass123")
+        detail = restarted_client.get(f"/api/chat/conversations/{conv_id}", headers=alice_h2)
+        self.assertEqual(detail.status_code, 200, detail.text)
+        self.assertEqual(len(detail.json()["messages"]), 4)
+        self.assertEqual(detail.json()["messages"][1]["citations"][0]["document_title"], "WarpDrive Leave Policy")
+        self.assertEqual(detail.json()["messages"][1]["feedback"]["rating"], "helpful")
+
+        # Soft delete hides from Alice and logs only redacted metadata in central AuditLog
+        del_res = restarted_client.delete(f"/api/chat/conversations/{conv_id}", headers=alice_h2)
+        self.assertEqual(del_res.status_code, 200)
+        self.assertEqual(restarted_client.get("/api/chat/conversations", headers=alice_h2).json()["total"], 0)
+        with self.factory() as s:
+            audit = s.query(AuditLog).filter_by(action="conversation.soft_deleted").one()
+            self.assertEqual(audit.target_id, conv_id)
+            self.assertNotIn("What notice", json.dumps(audit.metadata_json))
+
+        # Central analytics overview uses aggregate UsageEvent counts without reading tenant chat text
+        admin_h2 = self._login(restarted_client, "admin.tenant@warpdrive.test", "AdminStrong123")
+        ov = restarted_client.get("/api/admin/overview", headers=admin_h2).json()
+        self.assertEqual(ov["total_questions"], 2)
+        self.assertEqual(ov["helpful_feedback_count"], 1)
+
+    def test_10_neon_readiness_polling_success_and_retryable_timeout(self) -> None:
+        emp_id = uuid.uuid4()
+        op_calls = 0
+        branch_calls = 0
+        endpoint_calls = 0
+
+        def _slow_ready_handler(request: httpx.Request) -> httpx.Response:
+            nonlocal op_calls, branch_calls, endpoint_calls
+            path = request.url.path.removeprefix("/api/v2")
+            if request.method == "GET" and path == "/projects":
+                return httpx.Response(200, json={"projects": []})
+            if request.method == "POST" and path == "/projects":
+                return httpx.Response(
+                    201,
+                    json={
+                        "project": {"id": "proj-poll-1", "name": NeonManagementClient.deterministic_project_name(emp_id)},
+                        "branch": {"id": "br-poll-1", "name": "main", "current_state": "init", "pending_state": "ready"},
+                        "endpoints": [{"id": "ep-poll-1", "branch_id": "br-poll-1", "current_state": "init"}],
+                        "databases": [{"name": "neondb"}],
+                        "roles": [{"name": "neondb_owner"}],
+                        "operations": [{"id": "op-1", "status": "running"}],
+                        "connection_uris": [{"connection_uri": "postgresql://u:p@h/neondb"}],
+                    },
+                )
+            if path == "/projects/proj-poll-1/operations/op-1":
+                op_calls += 1
+                st = "running" if op_calls < 2 else "finished"
+                return httpx.Response(200, json={"operation": {"id": "op-1", "status": st}})
+            if path == "/projects/proj-poll-1/branches":
+                branch_calls += 1
+                st = "init" if branch_calls < 2 else "ready"
+                pend = "ready" if st == "init" else ""
+                return httpx.Response(200, json={"branches": [{"id": "br-poll-1", "default": True, "current_state": st, "pending_state": pend}]})
+            if path == "/projects/proj-poll-1/endpoints":
+                endpoint_calls += 1
+                st = "init" if endpoint_calls < 2 else "active"
+                return httpx.Response(200, json={"endpoints": [{"id": "ep-poll-1", "branch_id": "br-poll-1", "current_state": st}]})
+            return httpx.Response(404, json={})
+
+        sleeps: list[float] = []
+        cli_ok = NeonManagementClient(
+            api_key="k",
+            readiness_timeout_seconds=5.0,
+            readiness_poll_interval_seconds=0.05,
+            sleep_fn=sleeps.append,
+            transport=httpx.MockTransport(_slow_ready_handler),
+        )
+        res = cli_ok.ensure_employee_project(employee_id=emp_id)
+        self.assertEqual(res.project_id, "proj-poll-1")
+        self.assertGreaterEqual(len(sleeps), 2)
+
+        def _never_ready_handler(request: httpx.Request) -> httpx.Response:
+            path = request.url.path.removeprefix("/api/v2")
+            if request.method == "GET" and path == "/projects":
+                return httpx.Response(200, json={"projects": []})
+            if request.method == "POST" and path == "/projects":
+                return httpx.Response(
+                    201,
+                    json={
+                        "project": {"id": "proj-timeout-1"},
+                        "branch": {"id": "br-t-1", "current_state": "init", "pending_state": "ready"},
+                        "endpoints": [{"id": "ep-t-1", "current_state": "init"}],
+                        "operations": [{"id": "op-t-1", "status": "running"}],
+                    },
+                )
+            if "operations" in path:
+                return httpx.Response(200, json={"operation": {"id": "op-t-1", "status": "running"}})
+            if "branches" in path:
+                return httpx.Response(200, json={"branches": [{"id": "br-t-1", "current_state": "init"}]})
+            if "endpoints" in path:
+                return httpx.Response(200, json={"endpoints": [{"id": "ep-t-1", "current_state": "init"}]})
+            return httpx.Response(404, json={})
+
+        cli_timeout = NeonManagementClient(
+            api_key="k",
+            readiness_timeout_seconds=0.08,
+            readiness_poll_interval_seconds=0.02,
+            transport=httpx.MockTransport(_never_ready_handler),
+        )
+        with self.assertRaises(NeonAPIError) as ctx:
+            cli_timeout.ensure_employee_project(employee_id=emp_id)
+        self.assertTrue(ctx.exception.retryable)
+        self.assertEqual(ctx.exception.project_id, "proj-timeout-1")
+
+    def test_11_automatic_retry_dispatcher_recovers_failed_activation(self) -> None:
+        with self.factory() as s:
+            emp = User(
+                email="auto.retry@warpdrive.test",
+                password_hash=hash_password("RetryStrong123"),
+                full_name="Auto Retry Emp",
+                role="employee",
+                is_active=True,
+            )
+            s.add(emp)
+            s.commit()
+            emp_id = emp.id
+
+        self.neon_harness.fail_next_post = True
+        neon_client = NeonManagementClient(
+            api_key="neon_api_secret_test_only",
+            transport=httpx.MockTransport(self.neon_harness.handler),
+        )
+        prov = TenantProvisioningService(neon_client=neon_client, encryption_key=self.enc_key)
+
+        with self.factory() as s:
+            reg = prov.provision_employee(s, employee_id=emp_id)
+            self.assertEqual(reg.provisioning_status, "failed")
+            # Simulate backoff due now so automatic background dispatcher picks it up cleanly
+            job = s.query(TenantProvisioningJob).filter_by(employee_id=emp_id).one()
+            job.next_retry_at = datetime(2020, 1, 1, tzinfo=timezone.utc)
+            s.commit()
+
+        dispatcher = TenantProvisioningDispatcher(
+            session_factory=self.factory,
+            provisioning_service=prov,
+            poll_interval_seconds=0.05,
+        )
+        dispatcher.start()
+        try:
+            deadline = time.monotonic() + 3.0
+            ready = False
+            while time.monotonic() < deadline:
+                with self.factory() as s:
+                    reg = s.query(EmployeeTenantDatabase).filter_by(employee_id=emp_id).one()
+                    if reg.provisioning_status == "ready":
+                        ready = True
+                        break
+                time.sleep(0.05)
+            self.assertTrue(ready, "Dispatcher did not automatically retry and complete provisioning")
+        finally:
+            dispatcher.stop(timeout=2.0)
+
+    def test_12_atomic_job_claim_prevents_concurrent_duplicate_neon_projects(self) -> None:
+        with self.factory() as s:
+            emp = User(
+                email="conc.claim@warpdrive.test",
+                password_hash=hash_password("ConcStrong123"),
+                full_name="Concurrent Emp",
+                role="employee",
+                is_active=True,
+            )
+            s.add(emp)
+            s.commit()
+            emp_id = emp.id
+
+        neon_client = NeonManagementClient(
+            api_key="neon_api_secret_test_only",
+            transport=httpx.MockTransport(self.neon_harness.handler),
+        )
+        prov = TenantProvisioningService(neon_client=neon_client, encryption_key=self.enc_key)
+        with self.factory() as s:
+            prov.enqueue_for_employee(s, employee_id=emp_id)
+            s.commit()
+
+        def _worker(_idx: int) -> str:
+            with self.factory() as ws:
+                t = prov.provision_employee(ws, employee_id=emp_id)
+                return t.provisioning_status
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            statuses = list(pool.map(_worker, range(4)))
+
+        self.assertIn("ready", statuses)
+        self.assertEqual(self.neon_harness.post_project_calls, 1)
+
+    def test_13_single_flight_tenant_client_cache_and_schema_upgrade_from_0002(self) -> None:
+        # Prepare a legacy v0002 tenant DB containing temporary memory row
+        v2_path = (self.tmp_path / "tenant_v2.sqlite").as_posix()
+        v2_uri = f"sqlite:///{v2_path}"
+        v2_engine = create_db_engine(v2_uri)
+        try:
+            with v2_engine.begin() as conn:
+                from backend.tenant_models import TenantPrivateConversationNote, TenantSchemaMigration
+                TenantSchemaMigration.__table__.create(conn, checkfirst=True)
+                TenantTemporaryMemory.__table__.create(conn, checkfirst=True)
+                TenantPrivateConversationNote.__table__.create(conn, checkfirst=True)
+                conn.execute(TenantSchemaMigration.__table__.insert().values(version="0001_tenant_initial"))
+                conn.execute(TenantSchemaMigration.__table__.insert().values(version="0002_tenant_private_context"))
+        finally:
+            v2_engine.dispose()
+
+        with self.factory() as s:
+            emp = User(
+                email="single.flight@warpdrive.test",
+                password_hash=hash_password("SingleFlight123"),
+                full_name="Single Flight",
+                role="employee",
+                is_active=True,
+            )
+            s.add(emp)
+            s.flush()
+            emp_id = emp.id
+            s.add(
+                EmployeeTenantDatabase(
+                    employee_id=emp_id,
+                    neon_project_id="proj-sf-1",
+                    encrypted_connection_uri=encrypt_tenant_uri(v2_uri, encryption_key=self.enc_key, employee_id=emp_id),
+                    schema_version="0002_tenant_private_context",
+                    provisioning_status="ready",
+                    access_status="active",
+                )
+            )
+            s.commit()
+
+        factory_calls = 0
+
+        def _counting_mem_factory(raw_uri: str, _emp_id: str, _s: BackendSettings):
+            nonlocal factory_calls
+            factory_calls += 1
+            time.sleep(0.05)
+            store = self.mem_stores_by_uri.setdefault(raw_uri, _TrackableFakeMem0())
+            return _TrackableMemoryService(store)
+
+        settings = BackendSettings(
+            database_url=self.db_url,
+            jwt_secret="phase34_sf_jwt_secret_at_least_32chars!",
+            memory_enabled=True,
+            tenant_secret_encryption_key=self.enc_key,
+        )
+        mgr = TenantClientManager(settings=settings, tenant_memory_factory=_counting_mem_factory)
+        try:
+            def _resolve(_idx: int):
+                with self.factory() as rs:
+                    clients = mgr.resolve_for_employee(rs, employee_id=emp_id)
+                    rs.commit()
+                    return id(clients), clients.memory_service._store.closed
+
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                results = list(pool.map(_resolve, range(6)))
+
+            # Single-flight guarantees only 1 initialization and NO caller receives a closed client
+            self.assertEqual(factory_calls, 1)
+            self.assertEqual(len({cid for cid, _ in results}), 1)
+            self.assertTrue(all(not closed for _, closed in results))
+            self.assertEqual(mgr.cached_count, 1)
+
+            # Tenant DB automatically upgraded from 0002 to 0003_tenant_full_chat_history
+            with self.factory() as s:
+                reg = s.query(EmployeeTenantDatabase).filter_by(employee_id=emp_id).one()
+                self.assertEqual(reg.schema_version, LATEST_TENANT_SCHEMA_VERSION)
+                self.assertIn("tenant_conversations", set(inspect(mgr.resolve_for_employee(s, employee_id=emp_id).engine).get_table_names()))
+        finally:
+            mgr.close_all()
 
 
 if __name__ == "__main__":

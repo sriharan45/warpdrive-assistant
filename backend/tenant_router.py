@@ -1,4 +1,4 @@
-"""Bounded lazy per-employee database engine & Mem0 client router (Phase 34)."""
+"""Bounded lazy per-employee DB engine & Mem0 router with single-flight locking (Phase 34)."""
 
 from __future__ import annotations
 
@@ -54,7 +54,7 @@ class TenantClients:
 
 
 class TenantClientManager:
-    """Thread-safe bounded LRU cache routing authenticated employees to their own Neon DBs."""
+    """Thread-safe bounded LRU cache routing authenticated employees with per-employee single-flight locks."""
 
     def __init__(
         self,
@@ -70,6 +70,7 @@ class TenantClientManager:
         )
         self._tenant_memory_factory = tenant_memory_factory
         self._lock = threading.Lock()
+        self._employee_locks: dict[str, threading.RLock] = {}
         self._cache: OrderedDict[str, TenantClients] = OrderedDict()
 
     def __repr__(self) -> str:
@@ -81,6 +82,14 @@ class TenantClientManager:
     def cached_count(self) -> int:
         with self._lock:
             return len(self._cache)
+
+    def _get_employee_lock(self, emp_key: str) -> threading.RLock:
+        with self._lock:
+            lock = self._employee_locks.get(emp_key)
+            if lock is None:
+                lock = threading.RLock()
+                self._employee_locks[emp_key] = lock
+            return lock
 
     def _create_tenant_engine(self, raw_uri: str) -> Engine:
         normalized = normalize_database_url(raw_uri)
@@ -111,6 +120,8 @@ class TenantClientManager:
     def _build_memory_service(self, raw_uri: str, employee_id: str) -> EmployeeMemoryService | None:
         if self._tenant_memory_factory is not None:
             return self._tenant_memory_factory(raw_uri, employee_id, self._settings)
+        if not self._settings.memory_enabled:
+            return None
 
         lowered = normalize_database_url(raw_uri).lower()
         if not lowered.startswith("postgresql"):
@@ -152,71 +163,82 @@ class TenantClientManager:
         control_session: Session,
         *,
         employee_id: str | uuid.UUID,
+        allow_suspended: bool = False,
     ) -> TenantClients:
-        """Resolve bounded DB/Mem0 clients exclusively for the authenticated active employee UUID."""
+        """Resolve bounded DB/Mem0 clients exclusively for the authenticated employee using single-flight locking."""
         emp_uuid = uuid.UUID(str(employee_id).strip())
         emp_key = str(emp_uuid)
+        emp_lock = self._get_employee_lock(emp_key)
 
-        user = control_session.scalar(select(User).where(User.id == emp_uuid))
-        if user is None or not user.is_active:
-            self.evict_tenant(emp_key)
-            raise TenantAccessSuspendedError("Account is inactive or suspended.")
+        with emp_lock:
+            user = control_session.scalar(select(User).where(User.id == emp_uuid))
+            if user is None or (not user.is_active and not allow_suspended):
+                self._evict_locked(emp_key)
+                raise TenantAccessSuspendedError("Account is inactive or suspended.")
 
-        tenant = control_session.scalar(
-            select(EmployeeTenantDatabase).where(EmployeeTenantDatabase.employee_id == emp_uuid)
-        )
-        if tenant is None:
-            raise TenantNotProvisionedError("Tenant database has not been provisioned for this account.")
-        if tenant.access_status != "active":
-            self.evict_tenant(emp_key)
-            raise TenantAccessSuspendedError("Tenant database access is suspended.")
-        if tenant.provisioning_status != "ready" or not tenant.encrypted_connection_uri:
-            raise TenantNotProvisionedError(
-                f"Tenant database is not ready (status={tenant.provisioning_status})."
+            tenant = control_session.scalar(
+                select(EmployeeTenantDatabase).where(EmployeeTenantDatabase.employee_id == emp_uuid)
             )
+            if tenant is None:
+                raise TenantNotProvisionedError("Tenant database has not been provisioned for this account.")
+            if tenant.access_status != "active" and not allow_suspended:
+                self._evict_locked(emp_key)
+                raise TenantAccessSuspendedError("Tenant database access is suspended.")
+            if tenant.provisioning_status != "ready" or not tenant.encrypted_connection_uri:
+                raise TenantNotProvisionedError(
+                    f"Tenant database is not ready (status={tenant.provisioning_status})."
+                )
 
-        raw_uri = decrypt_tenant_uri(
-            tenant.encrypted_connection_uri,
-            encryption_key=self._settings.tenant_secret_encryption_key,
-            employee_id=emp_uuid,
-        )
-        fingerprint = hashlib.sha256(raw_uri.encode("utf-8")).hexdigest()
+            raw_uri = decrypt_tenant_uri(
+                tenant.encrypted_connection_uri,
+                encryption_key=self._settings.tenant_secret_encryption_key,
+                employee_id=emp_uuid,
+            )
+            fingerprint = hashlib.sha256(raw_uri.encode("utf-8")).hexdigest()
 
-        with self._lock:
-            existing = self._cache.get(emp_key)
-            if existing is not None and existing.uri_fingerprint == fingerprint:
-                self._cache.move_to_end(emp_key)
-                return existing
+            with self._lock:
+                existing = self._cache.get(emp_key)
+                if existing is not None and existing.uri_fingerprint == fingerprint:
+                    self._cache.move_to_end(emp_key)
+                    return existing
 
-        ensure_schema = tenant.schema_version != LATEST_TENANT_SCHEMA_VERSION
-        fresh_clients = self._open_clients(
-            employee_id=emp_key,
-            raw_uri=raw_uri,
-            ensure_schema=ensure_schema,
-        )
+            ensure_schema = tenant.schema_version != LATEST_TENANT_SCHEMA_VERSION
+            fresh_clients = self._open_clients(
+                employee_id=emp_key,
+                raw_uri=raw_uri,
+                ensure_schema=ensure_schema,
+            )
+            if ensure_schema:
+                tenant.schema_version = LATEST_TENANT_SCHEMA_VERSION
+                control_session.flush()
 
-        evicted: list[TenantClients] = []
-        with self._lock:
-            prior = self._cache.pop(emp_key, None)
-            if prior is not None:
-                evicted.append(prior)
-            self._cache[emp_key] = fresh_clients
-            while len(self._cache) > self._max_cached:
-                _, old_client = self._cache.popitem(last=False)
-                evicted.append(old_client)
+            evicted: list[TenantClients] = []
+            with self._lock:
+                prior = self._cache.pop(emp_key, None)
+                if prior is not None:
+                    evicted.append(prior)
+                self._cache[emp_key] = fresh_clients
+                while len(self._cache) > self._max_cached:
+                    _, old_client = self._cache.popitem(last=False)
+                    evicted.append(old_client)
 
-        for old in evicted:
-            old.close()
+            for old in evicted:
+                old.close()
 
-        return fresh_clients
+            return fresh_clients
 
-    def evict_tenant(self, employee_id: str | uuid.UUID) -> None:
-        """Close and evict cached engine/Mem0 clients for one employee immediately."""
-        emp_key = str(uuid.UUID(str(employee_id).strip()))
+    def _evict_locked(self, emp_key: str) -> None:
         with self._lock:
             prior = self._cache.pop(emp_key, None)
         if prior is not None:
             prior.close()
+
+    def evict_tenant(self, employee_id: str | uuid.UUID) -> None:
+        """Close and evict cached engine/Mem0 clients serialized behind the employee lock."""
+        emp_key = str(uuid.UUID(str(employee_id).strip()))
+        emp_lock = self._get_employee_lock(emp_key)
+        with emp_lock:
+            self._evict_locked(emp_key)
 
     def close_all(self) -> None:
         """Dispose all cached tenant engines and Mem0 PGVector pools cleanly."""

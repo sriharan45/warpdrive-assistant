@@ -7,15 +7,20 @@ from sqlalchemy.pool import NullPool
 
 from backend.database import normalize_database_url
 from backend.tenant_models import (
+    TenantConversation,
+    TenantFeedback,
+    TenantMessage,
+    TenantMessageCitation,
     TenantPrivateConversationNote,
     TenantSchemaMigration,
     TenantTemporaryMemory,
 )
 
-LATEST_TENANT_SCHEMA_VERSION = "0002_tenant_private_context"
+LATEST_TENANT_SCHEMA_VERSION = "0003_tenant_full_chat_history"
 TENANT_MIGRATION_VERSIONS: tuple[str, ...] = (
     "0001_tenant_initial",
     "0002_tenant_private_context",
+    "0003_tenant_full_chat_history",
 )
 
 
@@ -56,6 +61,16 @@ def apply_tenant_migrations(database_url: str, *, engine: Engine | None = None) 
                     TenantSchemaMigration.__table__.insert().values(version="0002_tenant_private_context")
                 )
                 applied.add("0002_tenant_private_context")
+
+            if "0003_tenant_full_chat_history" not in applied:
+                TenantConversation.__table__.create(conn, checkfirst=True)
+                TenantMessage.__table__.create(conn, checkfirst=True)
+                TenantMessageCitation.__table__.create(conn, checkfirst=True)
+                TenantFeedback.__table__.create(conn, checkfirst=True)
+                conn.execute(
+                    TenantSchemaMigration.__table__.insert().values(version="0003_tenant_full_chat_history")
+                )
+                applied.add("0003_tenant_full_chat_history")
 
         return LATEST_TENANT_SCHEMA_VERSION
     finally:

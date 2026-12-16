@@ -24,6 +24,7 @@ from backend.llm_provider import LLMGenerationRequest, LLMGenerationResult, _bui
 from backend.models import Document, DocumentChunk, MessageCitation, User
 from backend.rag_answer import PROMPT_INJECTION_REFUSAL, RAG_SYSTEM_PROMPT
 from backend.security import hash_password
+from tests.tenant_test_helpers import TEST_TENANT_ENCRYPTION_KEY, seed_test_tenant_databases
 from backend.storage import build_safe_storage_key
 
 
@@ -89,6 +90,7 @@ class TestPhase32RAGCitationsAndGrounding(unittest.TestCase):
             self.admin_id = self.admin.id
             s.commit()
 
+        seed_test_tenant_databases(self.factory, Path(self._tmpdir.name))
         settings = BackendSettings(
             database_url=self.db_url,
             jwt_secret="phase32-test-jwt-secret-key-min-32-bytes",
@@ -96,6 +98,7 @@ class TestPhase32RAGCitationsAndGrounding(unittest.TestCase):
             llm_provider="gemini",
             gemini_api_key="phase32-fake-secret-never-leak",
             rag_min_similarity=0.0,
+            tenant_secret_encryption_key=TEST_TENANT_ENCRYPTION_KEY,
         )
         self.app = create_app(settings=settings)
         self._client_cm = TestClient(self.app)

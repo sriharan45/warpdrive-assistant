@@ -30,6 +30,9 @@ from backend.database import create_db_engine, create_session_factory
 from backend.llm_provider import LLMGenerationRequest, LLMGenerationResult, LLMProviderConfigError, create_llm_provider
 from backend.models import AuditLog, Document, DocumentChunk, Invitation, MessageCitation, User, utcnow
 from backend.security import hash_password
+from backend.neon_client import NeonProjectProvisionResult
+from backend.tenant_provisioning_service import TenantProvisioningService
+from tests.tenant_test_helpers import TEST_TENANT_ENCRYPTION_KEY, seed_test_tenant_databases
 
 
 PHASE20_BENCH_PATH = Path(
@@ -138,6 +141,7 @@ class TestPhase25FullIntegrationAndSecurity(unittest.TestCase):
                 )
             )
             s.commit()
+        seed_test_tenant_databases(factory, self.tmp_path)
         eng.dispose()
 
         self.settings = BackendSettings(
@@ -154,6 +158,7 @@ class TestPhase25FullIntegrationAndSecurity(unittest.TestCase):
             login_max_attempts=30,
             chat_rate_limit_max_requests=200,
             chat_rate_limit_window_seconds=60,
+            tenant_secret_encryption_key=TEST_TENANT_ENCRYPTION_KEY,
         )
         self.app = create_app(settings=self.settings, engine_factory=lambda _cfg: _FakeEngine())
         self._client_cm = TestClient(self.app)
@@ -161,6 +166,27 @@ class TestPhase25FullIntegrationAndSecurity(unittest.TestCase):
         self.mock_llm = _EchoGroundedMockProvider()
         self.app.state.llm_provider = self.mock_llm
         self.app.state.llm_error = None
+
+        tmp_root = self.tmp_path / "tenant_dbs"
+        tmp_root.mkdir(parents=True, exist_ok=True)
+
+        class _LocalTestProvisioner:
+            def ensure_employee_project(self, *, employee_id, existing_project_id=None):
+                eid_hex = uuid.UUID(str(employee_id)).hex
+                uri = f"sqlite:///{(tmp_root / f'tenant_{eid_hex}.sqlite').as_posix()}"
+                return NeonProjectProvisionResult(
+                    project_id=existing_project_id or f"test-proj-{eid_hex[:12]}",
+                    branch_id="br-test-main",
+                    endpoint_id="ep-test-rw",
+                    database_name="neondb",
+                    role_name="neondb_owner",
+                    connection_uri=uri,
+                )
+
+        self.app.state.tenant_provisioning_service = TenantProvisioningService(
+            neon_client=_LocalTestProvisioner(),
+            encryption_key=TEST_TENANT_ENCRYPTION_KEY,
+        )
 
     def tearDown(self) -> None:
         self._client_cm.__exit__(None, None, None)

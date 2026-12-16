@@ -904,10 +904,20 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
                 "tenant_schema_migrations",
                 "tenant_temporary_memories",
                 "tenant_private_conversation_notes",
+                "tenant_conversations",
+                "tenant_messages",
+                "tenant_message_citations",
+                "tenant_feedback",
             },
         )
+        tenant_table_names = set(TenantBase.metadata.tables.keys())
         for tbl in TenantBase.metadata.tables.values():
-            self.assertEqual(len(tbl.foreign_keys), 0, f"Tenant table {tbl.name} must not have cross-DB FKs")
+            for fk in tbl.foreign_keys:
+                self.assertIn(
+                    fk.column.table.name,
+                    tenant_table_names,
+                    f"Tenant table {tbl.name} must not reference control-plane table {fk.column.table.name}",
+                )
 
 
 if __name__ == "__main__":

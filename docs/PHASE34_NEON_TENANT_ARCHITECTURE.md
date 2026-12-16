@@ -1,62 +1,62 @@
-# Phase 34 — Physical Neon Database-Per-Employee Architecture & Migration Plan
+# Phase 34 — Full Physical Neon Database-Per-Employee Architecture & Migration Plan
 
 ## 1. Architecture Overview
 
-WarpDrive Assistant isolates employee personal memory using a **one dedicated Neon project and PostgreSQL database per active employee/account** model (Neon Embedded Postgres pattern — **project per tenant**, not branch per tenant and not shared tables).
+WarpDrive Assistant implements **full employee-data physical isolation**: one dedicated **Neon project and PostgreSQL database per active employee/account** (project per tenant, not branches and not shared tables). Every employee's chat transcripts, citations snapshots, feedback, private conversation notes, temporary memories, and permanent Mem0 `pgvector` memories reside exclusively inside that employee's dedicated Neon project.
 
-### Four Separate Context Sources Preserved
+### Four Separate Prompt Context Sources
 
-1. **Current conversation context:** Control-plane conversation history turns (`history_turns`) + current user prompt.
-2. **Temporary employee memory (tenant DB):** Short-term tasks, plans, events, and work progress stored in `tenant_temporary_memories` (default 7-day retention, extended to event-day end `23:59:59 UTC` for future events, relevance-filtered on retrieval), plus `tenant_private_conversation_notes` inside the employee's dedicated tenant database.
-3. **Permanent employee memory (tenant DB):** Mem0 OSS (`pgvector` + Gemini embeddings/extraction) stored in that employee's own isolated Neon PostgreSQL database.
-4. **Company-policy RAG context (control-plane DB):** Approved company documents & `document_chunks` remain strictly in the central control-plane/knowledge PostgreSQL database. Personal memory never establishes company policies, entitlements, notice deadlines, or manager approvals.
+1. **Current conversation context (tenant DB):** Loaded from the employee's `tenant_conversations` / `tenant_messages` history inside their dedicated Neon DB.
+2. **Temporary employee memory (tenant DB):** Short-term tasks, plans, events, and work progress stored in `tenant_temporary_memories` (7-day default retention, extended to `23:59:59 UTC` on `event_at` for future events, relevance-filtered on retrieval), plus `tenant_private_conversation_notes`.
+3. **Permanent employee memory (tenant DB):** Mem0 OSS (`pgvector` + Gemini embeddings/extraction) stored in that employee's isolated Neon PostgreSQL database.
+4. **Company-policy RAG context (control-plane DB):** Approved company documents & `document_chunks` remain strictly in the central control-plane/knowledge PostgreSQL database. Personal memory never establishes company policies, entitlements, deadlines, or manager approvals.
 
 ---
 
-## 2. Control-Plane vs. Tenant Database Placement
+## 2. Data Placement (Source of Truth)
 
-| Data Domain | Physical Location | Access / Isolation |
+| Data Domain | Physical Location | Boundary & Constraints |
 |---|---|---|
-| Users, roles, invitations, activation codes, refresh tokens, audit logs | Central control-plane Neon project | Central RBAC + JWT session |
-| Approved company documents, chunks, blobs, shared RAG vectors | Central control-plane Neon project | Read by RAG pipeline only |
-| Tenant registry (`employee_tenant_databases`) & durable outbox (`tenant_provisioning_jobs`) | Central control-plane Neon project | Server-side only; URIs encrypted at rest with AES-256-GCM + `employee_id` AAD |
-| Permanent Mem0 vectors (`employee_memories`), `tenant_temporary_memories`, `tenant_private_conversation_notes`, `tenant_schema_migrations` | Dedicated per-employee Neon project (`neondb`) | Dedicated project/compute/connection string per active employee, routed strictly by `current_user.id` |
-
-Cross-database foreign keys to control-plane `users` or `conversations` are eliminated inside tenant databases; `employee_id` and `source_conversation_id` are stored purely as immutable UUID metadata.
-
----
-
-## 3. Migration Plan (Retiring Shared Storage)
-
-1. **Retire shared Phase 34 temporary table:**
-   - Because Phase 34 (`employee_temporary_memories` + custom-GUC RLS) was developed on `feature/phase34-intelligent-employee-memory` prior to merge to `master` (`20261203_0005`), replace the central control-plane migration `20261216_0006` with `20261216_0006_phase34_tenant_registry.py` creating `employee_tenant_databases` and `tenant_provisioning_jobs`.
-   - Remove `EmployeeTemporaryMemory` and PostgreSQL session-GUC RLS code (`SET LOCAL app.current_employee_id`) from the central control-plane backend. Previously identified RLS limitation (a shared DB session GUC cannot isolate against arbitrary SQL using shared DB credentials) is eliminated by moving to physical database isolation per employee.
-2. **Retire shared Phase 33 Mem0 collection:**
-   - Remove control-plane Mem0 client initialization from `backend/lifespan.py`. All runtime Mem0 reads/writes route strictly through `TenantClientManager` to the authenticated employee's dedicated Neon PostgreSQL database.
-   - Any legacy development rows in a control-plane `employee_memories` table are never queried in production; existing active test accounts are provisioned cleanly via the idempotent CLI `python -m backend.bootstrap_tenant_dbs`.
-3. **Provisioning & Lifecycle:**
-   - **Never on invitation issuance:** Creating/resending an invitation does not allocate a Neon project.
-   - **On account activation only:** `/api/auth/invitations/accept` and `/api/auth/employee/activate` enqueue a durable `tenant_provisioning_jobs` outbox record (`idempotency_key="provision:<employee_id>"`) in the same DB transaction, then invoke idempotent Neon project creation + tenant schema migration (`0001_tenant_initial` -> `0002_tenant_private_context`).
-   - **Reconciliation & retry safety:** `NeonManagementClient.ensure_employee_project` checks stored `neon_project_id` and deterministic project name `warpdrive-emp-<uuid16>` before calling `POST /projects`, preventing duplicate projects on retries or restarts.
-   - **Suspension without deletion:** `/api/admin/employees/{user_id}/suspend` marks `access_status='suspended'` and evicts cached tenant pools while preserving the Neon project and data; `/reactivate` restores access cleanly.
+| Users, password hashes, roles, invitations, activation codes, refresh tokens | Central control-plane Neon project | Central RBAC + JWT session |
+| Approved company documents, `document_chunks`, `document_blobs` | Central control-plane Neon project | Shared read-only policy RAG source |
+| `employee_tenant_databases`, `tenant_provisioning_jobs` outbox | Central control-plane Neon project | AES-256-GCM encrypted connection URIs (`employee_id` AAD); `NEON_API_KEY` server-side only |
+| Immutable `audit_logs` & aggregate `usage_events` telemetry | Central control-plane Neon project | Redacted operational counters/ratings only (`feedback_rating`, token counts, latency); zero chat text, prompts, replies, or FKs to tenant conversations/messages |
+| `tenant_conversations`, `tenant_messages`, `tenant_message_citations`, `tenant_feedback` | Dedicated employee Neon project (`neondb`) | Complete employee chat history, soft-delete state, immutable document/chunk citation snapshots; zero cross-DB FKs |
+| `tenant_temporary_memories`, `tenant_private_conversation_notes`, Mem0 `pgvector` (`employee_memories`), `tenant_schema_migrations` | Dedicated employee Neon project (`neondb`) | Isolated per-employee storage, independent schema versioning |
 
 ---
 
-## 4. Security Controls
+## 3. Migration Plan (Control-Plane & Tenant-Local)
 
-- **Encryption at rest:** Connection URIs are encrypted with AES-256-GCM (`TENANT_SECRET_ENCRYPTION_KEY`) bound to AAD `tenant:<employee_id>` (`backend/tenant_crypto.py`) so ciphertext cannot be read without the key or transplanted across employee rows.
-- **No secret leakage:** `NEON_API_KEY` and decrypted URIs never leave the backend, never appear in API responses, and are redacted from error/log strings (`redact_connection_uris`).
-- **Authenticated identity only:** Tenant resolution keys exclusively off server-validated `current_user.id`; client-supplied IDs are never accepted.
-- **Bounded client pools:** `TenantClientManager` maintains a thread-safe bounded LRU cache (`TENANT_POOL_MAX_CACHED_CLIENTS`, default `16`) with small per-tenant pools (`pool_size=1`, `max_overflow=1`, Mem0 `maxconn=2`), disposing evicted engines and PGVector pools cleanly.
-- **Feature flag safety:** `MEMORY_ENABLED` remains `false` by default until production provisioning keys, encryption keys, and capacity plan are enabled.
+1. **Central control-plane schema (`alembic/`):**
+   - `20261216_0006_phase34_tenant_registry`: Creates `employee_tenant_databases` and `tenant_provisioning_jobs` (retiring shared `employee_temporary_memories`).
+   - `20261216_0007_phase34_usage_fk_decouple`: Drops cross-DB foreign keys from `usage_events.conversation_id` and `usage_events.message_id` (storing opaque UUID identifiers only) and adds nullable aggregate `usage_events.feedback_rating` so `admin_analytics_routes` reads purely from `UsageEvent` without querying central `messages`/`feedback` or tenant chat text. Legacy central `conversations`/`messages`/`message_citations`/`feedback` tables are untouched in historical migrations and unused at runtime.
+2. **Tenant-local schema (`backend/tenant_migrations.py`):**
+   - Versioned independently inside each employee DB via `tenant_schema_migrations`:
+     - `0001_tenant_initial`: `vector` extension + `tenant_temporary_memories`.
+     - `0002_tenant_private_context`: `tenant_private_conversation_notes`.
+     - `0003_tenant_full_chat_history`: `tenant_conversations`, `tenant_messages`, `tenant_message_citations`, `tenant_feedback` (with intra-tenant FKs only; `employee_id`, `document_id`, `chunk_id` stored as immutable metadata without cross-DB FKs).
+   - Existing `0002_tenant_private_context` tenants upgrade cleanly to `0003_tenant_full_chat_history` on resolution without rewriting historical migrations.
+3. **Bootstrap & Backfill:**
+   - Idempotent CLI `python -m backend.bootstrap_tenant_dbs [--include-admins]` provisions and migrates any existing active accounts without duplicating Neon projects.
+
+---
+
+## 4. Provisioning Readiness, Concurrency, Security & Single-Flight Guarantees
+
+- **Neon Project Readiness Polling:** `NeonManagementClient` polls `operations` (until `finished`), root branch (`current_state == 'ready'`), and read-write compute endpoint (`current_state in {'active', 'idle'}`) within a bounded timeout (`NEON_READINESS_TIMEOUT_SECONDS`, default `30s`) before running tenant migrations; incomplete state raises a retryable `NeonAPIError` without losing `neon_project_id`.
+- **Atomic Lease/Lock Outbox Claiming:** `TenantProvisioningService` claims due `tenant_provisioning_jobs` atomically (`SELECT ... FOR UPDATE SKIP LOCKED` on PostgreSQL plus conditional `UPDATE` checking `status IN ('pending', 'failed')` or expired `locked_at` lease), preventing duplicate Neon project creation across concurrent workers.
+- **Automatic Background Retry Dispatcher:** FastAPI lifespan runs a bounded daemon `TenantProvisioningDispatcher` polling due `pending`/`failed` jobs cleanly on a configurable interval (`TENANT_PROVISIONING_DISPATCH_INTERVAL_SECONDS`, default `15s`) and stopping cleanly on shutdown.
+- **Per-Employee Single-Flight Client Cache:** `TenantClientManager` uses per-employee `threading.RLock` single-flight initialization/eviction paired with a bounded LRU cache (`TENANT_POOL_MAX_CACHED_CLIENTS`, default `16`) and small per-tenant pools (`pool_size=1`, `max_overflow=1`, Mem0 `maxconn=2`).
+- **Encryption, Identity & Suspension:** Connection URIs use AES-256-GCM (`TENANT_SECRET_ENCRYPTION_KEY`) bound to AAD `tenant:<employee_id>`. Identity comes exclusively from server-verified `current_user.id` (`404` for any conversation/message ID absent from the caller's tenant DB). Account suspension sets `access_status='suspended'` and evicts cached clients immediately while preserving the Neon project/data.
 
 ---
 
 ## 5. Neon Plan & Capacity Reality (as of December 16, 2026)
 
-Because each active personal-memory user consumes **1 Neon project**:
-
-- **Neon Free Plan:** 100 projects per organization, subject to per-project compute/usage limits and a **20 GB combined Postgres storage** ceiling across the organization.
-- **Neon Launch Plan:** Remains at **100 projects** per organization.
+Because each active account owns **1 Neon project**:
+- **Neon Free Plan:** 100 projects per organization, per-project usage limits, **20 GB combined Postgres storage** ceiling.
+- **Neon Launch Plan:** **100 projects** per organization.
 - **Neon Scale Plan:** **1,000-project** soft limit per organization.
-- **Large Fleet Scaling (1,000+ to 100,000+ employees):** Normal Free/Launch/Scale plans do **not** automatically support 500,000 tenant projects. Scaling beyond 100 / 1,000 employees requires upgrading to Neon's **Agent Plan** (designed for agent/embedded database-per-tenant workloads with unlimited projects and a sponsored free tier) or a custom Neon Enterprise agreement.
+- **Large Fleet Scaling:** Normal Free/Launch/Scale plans do **not** support 500,000 projects automatically. Scaling beyond 100 / 1,000 employees requires upgrading to Neon's **Agent Plan** (designed for agent/embedded database-per-tenant workloads with unlimited projects and a sponsored free tier) or a custom Neon Enterprise agreement.
+- **`MEMORY_ENABLED` Default:** Remains `false` by default in code and settings until explicit rollout.
