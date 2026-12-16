@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import sys
@@ -472,16 +472,16 @@ class TestPhase34NeonTenantIsolation(unittest.TestCase):
             self.assertEqual(job.status, "failed")
             self.assertIsNotNone(job.next_retry_at)
 
-        # Shared company-policy RAG MUST keep working while tenant DB failed
+        # Chat /ask MUST fail closed with HTTP 503 while tenant DB failed (never return unpersisted chat)
+        calls_before_fail = len(llm.calls)
         llm.handler = lambda req: "Leave requires 2 working days notice and manager approval. [SOURCES: 1]"
-        rag_res = client.post(
+        rag_fail_res = client.post(
             "/api/chat/ask",
             headers=bob_h,
             json={"question": "What notice is needed for leave?"},
         )
-        self.assertEqual(rag_res.status_code, 200)
-        self.assertTrue(rag_res.json()["grounded"])
-        self.assertEqual(len(rag_res.json()["citations"]), 1)
+        self.assertEqual(rag_fail_res.status_code, 503)
+        self.assertEqual(len(llm.calls), calls_before_fail)
 
         # Reconcile failed job -> creates 1 project, then calling reconcile/provision again creates 0 more
         neon_client = NeonManagementClient(
@@ -494,6 +494,16 @@ class TestPhase34NeonTenantIsolation(unittest.TestCase):
             s.commit()
             self.assertEqual(stats1["ready"], 1)
             calls_after_ready = self.neon_harness.post_project_calls
+
+            # Once tenant DB is ready, /api/chat/ask succeeds AND persists inside Bob's tenant DB
+            rag_ok = client.post(
+                "/api/chat/ask",
+                headers=bob_h,
+                json={"question": "What notice is needed for leave?"},
+            )
+            self.assertEqual(rag_ok.status_code, 200, rag_ok.text)
+            self.assertTrue(rag_ok.json()["grounded"])
+            self.assertEqual(len(rag_ok.json()["citations"]), 1)
 
             # Simulate lost control-plane row metadata or duplicate invocation -> reconciles existing Neon project by name
             prov.provision_employee(s, employee_id=bob_id)
@@ -1001,6 +1011,108 @@ class TestPhase34NeonTenantIsolation(unittest.TestCase):
                 self.assertIn("tenant_conversations", set(inspect(mgr.resolve_for_employee(s, employee_id=emp_id).engine).get_table_names()))
         finally:
             mgr.close_all()
+
+    def test_14_fail_closed_503_when_tenant_manager_missing_or_pending(self) -> None:
+        client, llm = self._build_client(memory_enabled=False)
+        self._seed_policy_doc()
+
+        # Pending / unprovisioned user receives HTTP 503 on /api/chat/ask (no ephemeral 200 chat)
+        with self.factory() as s:
+            pending_emp = User(
+                email="pending.failclosed@warpdrive.test",
+                password_hash=hash_password("PendingPass123"),
+                full_name="Pending FailClosed",
+                role="employee",
+                is_active=True,
+            )
+            s.add(pending_emp)
+            s.flush()
+            pending_id = pending_emp.id
+            tenant_row = EmployeeTenantDatabase(
+                employee_id=pending_id,
+                provisioning_status="pending",
+                access_status="active",
+            )
+            s.add(tenant_row)
+            s.commit()
+
+        emp_h = self._login(client, "pending.failclosed@warpdrive.test", "PendingPass123")
+        llm.handler = lambda req: "Should not run. [SOURCES: 1]"
+        r_pending = client.post("/api/chat/ask", headers=emp_h, json={"question": "Leave policy?"})
+        self.assertEqual(r_pending.status_code, 503)
+        self.assertEqual(len(llm.calls), 0)
+
+        # Missing tenant_client_manager also fails closed with HTTP 503
+        original_mgr = client.app.state.tenant_client_manager
+        client.app.state.tenant_client_manager = None
+        try:
+            r_no_mgr = client.post("/api/chat/ask", headers=emp_h, json={"question": "Leave policy?"})
+            self.assertEqual(r_no_mgr.status_code, 503)
+            self.assertEqual(len(llm.calls), 0)
+        finally:
+            client.app.state.tenant_client_manager = original_mgr
+
+        with self.factory() as s:
+            self.assertEqual(s.query(UsageEvent).count(), 0)
+
+    def test_15_retry_queue_does_not_starve_pending_jobs_behind_future_backoff(self) -> None:
+        base_time = datetime(2026, 12, 16, 10, 0, 0, tzinfo=timezone.utc)
+        neon_client = NeonManagementClient(
+            api_key="neon_api_secret_test_only",
+            transport=httpx.MockTransport(self.neon_harness.handler),
+        )
+        prov = TenantProvisioningService(neon_client=neon_client, encryption_key=self.enc_key)
+
+        failed_ids: list[uuid.UUID] = []
+        with self.factory() as s:
+            # Seed 3 older failed jobs whose next_retry_at is 30 minutes in the future (> limit=2 batch size)
+            for idx in range(3):
+                emp = User(
+                    email=f"starve.fail.{idx}@warpdrive.test",
+                    password_hash=hash_password("StarveStrong123"),
+                    full_name=f"Starve Fail {idx}",
+                    role="employee",
+                    is_active=True,
+                )
+                s.add(emp)
+                s.flush()
+                tenant, job = prov.enqueue_for_employee(
+                    s,
+                    employee_id=emp.id,
+                    now=base_time - timedelta(minutes=30 - idx),
+                )
+                tenant.provisioning_status = "failed"
+                job.status = "failed"
+                job.attempts = 1
+                job.next_retry_at = base_time + timedelta(minutes=30)
+                failed_ids.append(emp.id)
+
+            # Seed 1 newer pending job created AFTER the 3 failed jobs
+            pending_emp = User(
+                email="starve.pending@warpdrive.test",
+                password_hash=hash_password("StarveStrong123"),
+                full_name="Starve Pending",
+                role="employee",
+                is_active=True,
+            )
+            s.add(pending_emp)
+            s.flush()
+            prov.enqueue_for_employee(s, employee_id=pending_emp.id, now=base_time - timedelta(seconds=5))
+            pending_id = pending_emp.id
+            s.commit()
+
+        # Reconcile with limit=2 (smaller than 3 failed jobs!) -> must filter future failures in SQL and claim pending_emp!
+        with self.factory() as s:
+            stats = prov.reconcile_due_jobs(s, limit=2, force=False, now=base_time)
+            self.assertEqual(stats["checked"], 1)
+            self.assertEqual(stats["ready"], 1)
+            self.assertEqual(stats["skipped"], 0)
+
+            pending_reg = s.query(EmployeeTenantDatabase).filter_by(employee_id=pending_id).one()
+            self.assertEqual(pending_reg.provisioning_status, "ready")
+            for fid in failed_ids:
+                f_reg = s.query(EmployeeTenantDatabase).filter_by(employee_id=fid).one()
+                self.assertEqual(f_reg.provisioning_status, "failed")
 
 
 if __name__ == "__main__":

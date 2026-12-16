@@ -170,42 +170,6 @@ def _require_chat_tenant(
         ) from exc
 
 
-def _resolve_chat_tenant_for_ask(
-    request: Request,
-    control_session: Session,
-    employee_id: uuid.UUID,
-    *,
-    require_existing_conversation: bool,
-) -> TenantClients | None:
-    """Resolve tenant DB for /ask, preserving shared policy RAG fallback if new-chat tenant is still pending."""
-    manager: TenantClientManager | None = getattr(request.app.state, "tenant_client_manager", None)
-    if manager is None:
-        return None
-    try:
-        return manager.resolve_for_employee(control_session, employee_id=employee_id)
-    except TenantAccessSuspendedError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Employee tenant database access is suspended.",
-        ) from exc
-    except TenantNotProvisionedError as exc:
-        if require_existing_conversation:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Employee tenant database is not provisioned yet.",
-            ) from exc
-        logger.warning("Proceeding with shared RAG only while tenant DB is unavailable: %s", type(exc).__name__)
-        return None
-    except Exception as exc:
-        if require_existing_conversation:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Employee tenant database is currently unavailable.",
-            ) from exc
-        logger.warning("Failed to resolve tenant DB on /ask (%s); using shared RAG only.", type(exc).__name__)
-        return None
-
-
 def _record_usage_event_isolated(
     request: Request,
     *,
@@ -300,12 +264,9 @@ def ask_question(
 
     embedder = _get_embedder_or_503(request)
     llm_provider = _get_llm_provider_or_none(request)
-    tenant_clients = _resolve_chat_tenant_for_ask(
-        request,
-        session,
-        current_user.id,
-        require_existing_conversation=(body.conversation_id is not None),
-    )
+    # Fail closed with HTTP 403/503 if tenant DB is suspended, unprovisioned, or unreachable;
+    # never return an unpersisted/ephemeral chat response as successful.
+    tenant_clients = _require_chat_tenant(request, session, current_user.id)
     # Flush any schema_version upgrade recorded while opening tenant_clients before RAG runs.
     session.commit()
 
@@ -399,58 +360,6 @@ def ask_question(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Configured answer generation provider is currently unavailable.",
             ) from exc
-
-    if tenant_clients is None:
-        # Shared policy RAG remains functional without storing any chat text in control plane.
-        rag_res = _run_rag_with_error_mapping(None, [], None)
-        now = utcnow()
-        ephemeral_conv_id = uuid.uuid4()
-        ephemeral_user_msg_id = uuid.uuid4()
-        ephemeral_asst_msg_id = uuid.uuid4()
-        ephemeral_title = _derive_conversation_title(body.question)
-        session.add(
-            UsageEvent(
-                employee_id=current_user.id,
-                conversation_id=None,
-                message_id=None,
-                provider=rag_res.provider_name,
-                model_name=rag_res.model_name,
-                input_tokens=rag_res.input_tokens,
-                output_tokens=rag_res.output_tokens,
-                latency_ms=rag_res.latency_ms,
-                status=rag_res.usage_status,
-            )
-        )
-        session.commit()
-        ephemeral_cits = [
-            CitationOut(
-                id=uuid.uuid4(),
-                document_id=uuid.UUID(cit.document_id),
-                document_title=cit.title,
-                chunk_id=cit.chunk_id,
-                original_filename=cit.original_filename,
-                page_number=cit.page_number,
-                supporting_excerpt=cit.snippet,
-                source_relevance_score=round(float(cit.similarity_score), 4),
-            )
-            for cit in rag_res.citations
-        ]
-        return ChatAskResponse(
-            conversation_id=ephemeral_conv_id,
-            conversation_title=ephemeral_title,
-            user_message_id=ephemeral_user_msg_id,
-            assistant_message_id=ephemeral_asst_msg_id,
-            answer=rag_res.answer_text,
-            grounded=rag_res.has_evidence,
-            citations=ephemeral_cits,
-            provider=rag_res.provider_name,
-            model_name=rag_res.model_name,
-            latency_ms=rag_res.latency_ms,
-            input_tokens=rag_res.input_tokens,
-            output_tokens=rag_res.output_tokens,
-            context_truncated=rag_res.context_truncated,
-            created_at=now,
-        )
 
     with tenant_clients.session_factory() as tenant_session:
         existing_conv_id: uuid.UUID | None = None

@@ -332,11 +332,24 @@ class TenantProvisioningService:
         bind = control_session.get_bind()
         is_pg = bind is not None and getattr(bind.dialect, "name", "") == "postgresql"
 
+        due_failed_filter = (
+            (TenantProvisioningJob.status == "failed")
+            if force
+            else (
+                (TenantProvisioningJob.status == "failed")
+                & (
+                    TenantProvisioningJob.next_retry_at.is_(None)
+                    | (TenantProvisioningJob.next_retry_at <= now_utc)
+                )
+            )
+        )
+
         stmt = (
             select(TenantProvisioningJob)
             .where(
                 or_(
-                    TenantProvisioningJob.status.in_(("pending", "failed")),
+                    TenantProvisioningJob.status == "pending",
+                    due_failed_filter,
                     (
                         (TenantProvisioningJob.status == "in_progress")
                         & (
