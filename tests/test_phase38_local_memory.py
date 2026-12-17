@@ -50,14 +50,21 @@ class _ExternalAnswerModel:
         )
 
 
-class _MustNotSearchMemory:
+class _LocalRecallMemory:
     def search_memories(self, **kwargs):
-        raise AssertionError("Stored permanent memory must not be fetched for an external LLM by default.")
+        return [
+            MemoryItem(
+                id="local-role-fact",
+                memory="I work as a Technical Specialist.",
+                score=1.0,
+                recorded_date="2026-12-17",
+            )
+        ]
 
 
-class _MustNotSearchTemporaryMemory:
+class _LocalRecallTemporaryMemory:
     def search_relevant_memories(self, *args, **kwargs):
-        raise AssertionError("Stored temporary memory must not be fetched for an external LLM by default.")
+        return []
 
 
 class TestPhase38LocalEmployeeMemory(unittest.TestCase):
@@ -257,33 +264,30 @@ class TestPhase38LocalEmployeeMemory(unittest.TestCase):
             )
         )
 
-    def test_external_model_receives_no_stored_memory_context_by_default(self) -> None:
+    def test_external_model_direct_recall_is_answered_locally_without_embedding_or_llm(self) -> None:
         llm = _ExternalAnswerModel()
-        built = SimpleNamespace(
-            has_evidence=True,
-            context_text="Approved policy excerpt.",
-            citations=[],
-            included_chunks=[],
-            context_truncated=False,
-        )
-        with patch("backend.rag_answer.VectorRetriever.retrieve", return_value=[]), patch(
-            "backend.rag_answer.build_rag_context", return_value=built
+        with patch(
+            "backend.rag_answer.VectorRetriever.retrieve",
+            side_effect=AssertionError("Direct employee-memory recall must not call the embedding provider."),
         ):
-            run_rag_answer_pipeline(
+            result = run_rag_answer_pipeline(
                 session=None,
                 question="What is my role?",
                 embedding_provider=object(),
                 llm_provider=llm,
                 history=[],
-                memory_service=_MustNotSearchMemory(),
-                temporary_memory_service=_MustNotSearchTemporaryMemory(),
+                memory_service=_LocalRecallMemory(),
+                temporary_memory_service=_LocalRecallTemporaryMemory(),
                 tenant_session=object(),
                 employee_id=str(self.employee_a),
                 current_date_iso="2026-12-17",
             )
-        self.assertEqual(len(llm.requests), 1)
-        self.assertEqual(llm.requests[0].memory_context, "")
-        self.assertEqual(llm.requests[0].temporary_memory_context, "")
+        self.assertIn("Technical Specialist", result.answer_text)
+        self.assertEqual(result.provider_name, "local_employee_memory")
+        self.assertEqual(result.model_name, "local_keyword_recall")
+        self.assertEqual(result.finish_reason, "local_memory_recall")
+        self.assertEqual(llm.requests, [])
+
 
 
 if __name__ == "__main__":
