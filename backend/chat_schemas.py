@@ -179,6 +179,16 @@ class MessageCitationsResponse(BaseModel):
     citations: list[CitationOut]
 
 
+class AdminTenantAuditFailure(BaseModel):
+    """Sanitized descriptor when a tenant DB could not be queried during admin audit."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    employee_id: uuid.UUID
+    employee_email: str
+    error_type: str
+
+
 class AdminConversationSummary(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -198,6 +208,12 @@ class AdminConversationListResponse(BaseModel):
 
     items: list[AdminConversationSummary]
     total: int
+    partial: bool = False
+    tenant_total: int = 0
+    tenants_scanned: int = 0
+    has_more_tenants: bool = False
+    failed_employee_count: int = 0
+    failed_employees: list[AdminTenantAuditFailure] = Field(default_factory=list)
 
 
 class AdminConversationDetailResponse(BaseModel):
@@ -235,6 +251,12 @@ class AdminFeedbackListResponse(BaseModel):
 
     items: list[AdminFeedbackItem]
     total: int
+    partial: bool = False
+    tenant_total: int = 0
+    tenants_scanned: int = 0
+    has_more_tenants: bool = False
+    failed_employee_count: int = 0
+    failed_employees: list[AdminTenantAuditFailure] = Field(default_factory=list)
 
 
 class AdminUsageEventOut(BaseModel):

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime
+import logging
+from typing import TypeVar
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -19,6 +21,7 @@ from backend.chat_schemas import (
     AdminConversationSummary,
     AdminFeedbackItem,
     AdminFeedbackListResponse,
+    AdminTenantAuditFailure,
     AdminUsageEventOut,
     AdminUsageResponse,
     AdminUsageSummary,
@@ -30,7 +33,19 @@ from backend.tenant_models import TenantConversation, TenantFeedback, TenantMess
 from backend.tenant_router import TenantClientManager, TenantClients
 
 
+logger = logging.getLogger("tinylm.admin_chat")
+_T = TypeVar("_T")
 admin_chat_router = APIRouter(prefix="/api/admin", tags=["admin-chat-review"])
+
+
+def _require_tenant_manager(request: Request) -> TenantClientManager:
+    manager: TenantClientManager | None = getattr(request.app.state, "tenant_client_manager", None)
+    if manager is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Tenant router is unavailable.",
+        )
+    return manager
 
 
 @contextmanager
@@ -48,42 +63,111 @@ def _lease_single_tenant(
         yield clients
 
 
-def _list_target_employees(
+def _resolve_target_employees(
     control_session: Session,
     *,
     employee_id: uuid.UUID | None = None,
     tenant_limit: int = 50,
     tenant_offset: int = 0,
     hint_employee_id: uuid.UUID | None = None,
-) -> list[User]:
+) -> tuple[list[User], int]:
+    """Resolve target ready tenant accounts and total ready tenant count in scope."""
+    ready_filter = (
+        EmployeeTenantDatabase.provisioning_status == "ready",
+        EmployeeTenantDatabase.encrypted_connection_uri.is_not(None),
+    )
+    count_stmt = (
+        select(func.count())
+        .select_from(User)
+        .join(EmployeeTenantDatabase, EmployeeTenantDatabase.employee_id == User.id)
+        .where(*ready_filter)
+    )
     stmt = (
         select(User)
         .join(EmployeeTenantDatabase, EmployeeTenantDatabase.employee_id == User.id)
-        .where(
-            EmployeeTenantDatabase.provisioning_status == "ready",
-            EmployeeTenantDatabase.encrypted_connection_uri.is_not(None),
-        )
+        .where(*ready_filter)
         .order_by(User.created_at.asc(), User.id.asc())
     )
     if employee_id is not None:
+        count_stmt = count_stmt.where(User.id == employee_id)
         stmt = stmt.where(User.id == employee_id)
     else:
         stmt = stmt.limit(tenant_limit).offset(tenant_offset)
+
+    total_ready = int(control_session.scalar(count_stmt) or 0)
+    if employee_id is not None and total_ready == 0:
+        unready_tenant = control_session.scalar(
+            select(EmployeeTenantDatabase).where(EmployeeTenantDatabase.employee_id == employee_id)
+        )
+        if unready_tenant is not None:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Target employee tenant database is not provisioned yet.",
+            )
+        return [], 0
 
     employees = list(control_session.scalars(stmt).all())
     if hint_employee_id is not None and employee_id is None:
         hinted = control_session.scalar(
             select(User)
             .join(EmployeeTenantDatabase, EmployeeTenantDatabase.employee_id == User.id)
-            .where(
-                User.id == hint_employee_id,
-                EmployeeTenantDatabase.provisioning_status == "ready",
-                EmployeeTenantDatabase.encrypted_connection_uri.is_not(None),
-            )
+            .where(User.id == hint_employee_id, *ready_filter)
         )
         if hinted is not None:
             employees = [hinted] + [u for u in employees if u.id != hinted.id]
-    return employees
+    return employees, total_ready
+
+
+def _scan_tenant_audit(
+    *,
+    manager: TenantClientManager,
+    session: Session,
+    employees: list[User],
+    allow_partial: bool,
+    audit_label: str,
+    per_tenant_fn: Callable[[User, Session], tuple[list[_T], int]],
+) -> tuple[list[_T], int, int, list[AdminTenantAuditFailure]]:
+    """Query each target tenant DB lazily; fail closed with 503 on errors unless allow_partial=True."""
+    collected: list[_T] = []
+    total_matching = 0
+    tenants_scanned = 0
+    failed_employees: list[AdminTenantAuditFailure] = []
+
+    for emp in employees:
+        try:
+            with _lease_single_tenant(manager, session, employee_id=emp.id) as clients:
+                with clients.session_factory() as t_sess:
+                    rows, tenant_count = per_tenant_fn(emp, t_sess)
+                    collected.extend(rows)
+                    total_matching += tenant_count
+                    tenants_scanned += 1
+            session.commit()
+        except Exception as exc:
+            session.rollback()
+            logger.warning(
+                "Admin %s audit failed for employee %s (%s).",
+                audit_label,
+                emp.id,
+                type(exc).__name__,
+            )
+            failed_employees.append(
+                AdminTenantAuditFailure(
+                    employee_id=emp.id,
+                    employee_email=emp.email,
+                    error_type=type(exc).__name__,
+                )
+            )
+
+    if failed_employees and not allow_partial:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                f"{audit_label.capitalize()} audit incomplete: {len(failed_employees)} of "
+                f"{len(employees)} employee tenant database(s) are unavailable. "
+                "Retry or pass allow_partial=true for partial results."
+            ),
+        )
+    return collected, total_matching, tenants_scanned, failed_employees
 
 
 @admin_chat_router.get("/conversations", response_model=AdminConversationListResponse)
@@ -98,15 +182,13 @@ def admin_list_conversations(
     offset: int = Query(default=0, ge=0),
     tenant_limit: int = Query(default=50, ge=1, le=100),
     tenant_offset: int = Query(default=0, ge=0),
+    allow_partial: bool = Query(default=False),
     _admin_user: User = Depends(require_admin),
     session: Session = Depends(get_db_session),
 ) -> AdminConversationListResponse:
     """List employee conversations lazily one tenant DB at a time for authorized admin audit."""
-    manager: TenantClientManager | None = getattr(request.app.state, "tenant_client_manager", None)
-    if manager is None:
-        return AdminConversationListResponse(items=[], total=0)
-
-    employees = _list_target_employees(
+    manager = _require_tenant_manager(request)
+    employees, total_ready = _resolve_target_employees(
         session,
         employee_id=employee_id,
         tenant_limit=tenant_limit,
@@ -114,64 +196,79 @@ def admin_list_conversations(
     )
     session.commit()
 
-    collected: list[AdminConversationSummary] = []
-    for emp in employees:
-        try:
-            with _lease_single_tenant(manager, session, employee_id=emp.id) as clients:
-                with clients.session_factory() as t_sess:
-                    filters = [TenantConversation.employee_id == emp.id]
-                    if not include_deleted:
-                        filters.append(TenantConversation.deleted_at.is_(None))
-                    if date_from is not None:
-                        filters.append(TenantConversation.created_at >= ensure_utc(date_from))
-                    if date_to is not None:
-                        filters.append(TenantConversation.created_at <= ensure_utc(date_to))
-                    if search and search.strip():
-                        pattern = f"%{search.strip()}%"
-                        msg_match = exists(
-                            select(TenantMessage.id).where(
-                                TenantMessage.conversation_id == TenantConversation.id,
-                                TenantMessage.content.ilike(pattern),
-                            )
-                        )
-                        filters.append(TenantConversation.title.ilike(pattern) | msg_match)
+    def _query_tenant_conversations(emp: User, t_sess: Session) -> tuple[list[AdminConversationSummary], int]:
+        filters = [TenantConversation.employee_id == emp.id]
+        if not include_deleted:
+            filters.append(TenantConversation.deleted_at.is_(None))
+        if date_from is not None:
+            filters.append(TenantConversation.created_at >= ensure_utc(date_from))
+        if date_to is not None:
+            filters.append(TenantConversation.created_at <= ensure_utc(date_to))
+        if search and search.strip():
+            pattern = f"%{search.strip()}%"
+            msg_match = exists(
+                select(TenantMessage.id).where(
+                    TenantMessage.conversation_id == TenantConversation.id,
+                    TenantMessage.content.ilike(pattern),
+                )
+            )
+            filters.append(TenantConversation.title.ilike(pattern) | msg_match)
 
-                    rows = t_sess.scalars(
-                        select(TenantConversation)
-                        .where(*filters)
-                        .order_by(TenantConversation.updated_at.desc(), TenantConversation.id.asc())
-                        .limit(limit + offset)
-                    ).all()
-                    for conv in rows:
-                        msg_count = int(
-                            t_sess.scalar(
-                                select(func.count())
-                                .select_from(TenantMessage)
-                                .where(TenantMessage.conversation_id == conv.id)
-                            )
-                            or 0
-                        )
-                        collected.append(
-                            AdminConversationSummary(
-                                id=conv.id,
-                                employee_id=emp.id,
-                                employee_email=emp.email,
-                                employee_name=emp.full_name,
-                                title=conv.title,
-                                message_count=msg_count,
-                                created_at=conv.created_at,
-                                updated_at=conv.updated_at,
-                                deleted_at=conv.deleted_at,
-                            )
-                        )
-            session.commit()
-        except Exception:
-            session.rollback()
-            continue
+        tenant_total = int(
+            t_sess.scalar(select(func.count()).select_from(TenantConversation).where(*filters)) or 0
+        )
+        rows = t_sess.scalars(
+            select(TenantConversation)
+            .where(*filters)
+            .order_by(TenantConversation.updated_at.desc(), TenantConversation.id.desc())
+            .limit(limit + offset)
+        ).all()
+        items: list[AdminConversationSummary] = []
+        for conv in rows:
+            msg_count = int(
+                t_sess.scalar(
+                    select(func.count())
+                    .select_from(TenantMessage)
+                    .where(TenantMessage.conversation_id == conv.id)
+                )
+                or 0
+            )
+            items.append(
+                AdminConversationSummary(
+                    id=conv.id,
+                    employee_id=emp.id,
+                    employee_email=emp.email,
+                    employee_name=emp.full_name,
+                    title=conv.title,
+                    message_count=msg_count,
+                    created_at=conv.created_at,
+                    updated_at=conv.updated_at,
+                    deleted_at=conv.deleted_at,
+                )
+            )
+        return items, tenant_total
 
-    collected.sort(key=lambda item: (item.updated_at, str(item.id)), reverse=True)
-    total = len(collected)
-    return AdminConversationListResponse(items=collected[offset : offset + limit], total=total)
+    collected, total_matching, tenants_scanned, failed_employees = _scan_tenant_audit(
+        manager=manager,
+        session=session,
+        employees=employees,
+        allow_partial=allow_partial,
+        audit_label="conversation",
+        per_tenant_fn=_query_tenant_conversations,
+    )
+
+    collected.sort(key=lambda item: (ensure_utc(item.updated_at), str(item.id)), reverse=True)
+    has_more_tenants = employee_id is None and (tenant_offset + len(employees)) < total_ready
+    return AdminConversationListResponse(
+        items=collected[offset : offset + limit],
+        total=total_matching,
+        partial=bool(failed_employees),
+        tenant_total=total_ready,
+        tenants_scanned=tenants_scanned,
+        has_more_tenants=has_more_tenants,
+        failed_employee_count=len(failed_employees),
+        failed_employees=failed_employees,
+    )
 
 
 @admin_chat_router.get("/conversations/{conversation_id}", response_model=AdminConversationDetailResponse)
@@ -185,12 +282,7 @@ def admin_get_conversation(
     session: Session = Depends(get_db_session),
 ) -> AdminConversationDetailResponse:
     """Inspect a full conversation via lazy single-tenant routing and record a redacted audit event."""
-    manager: TenantClientManager | None = getattr(request.app.state, "tenant_client_manager", None)
-    if manager is None:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Tenant router is unavailable.",
-        )
+    manager = _require_tenant_manager(request)
 
     hint_emp_id = (
         session.scalar(
@@ -201,7 +293,7 @@ def admin_get_conversation(
         if employee_id is None
         else None
     )
-    employees = _list_target_employees(
+    employees, _ = _resolve_target_employees(
         session,
         employee_id=employee_id,
         tenant_limit=tenant_limit,
@@ -210,6 +302,7 @@ def admin_get_conversation(
     )
     session.commit()
 
+    failed_count = 0
     for emp in employees:
         try:
             with _lease_single_tenant(manager, session, employee_id=emp.id) as clients:
@@ -251,9 +344,24 @@ def admin_get_conversation(
                         session.commit()
                         return detail
             session.commit()
-        except Exception:
+        except Exception as exc:
             session.rollback()
+            failed_count += 1
+            logger.warning(
+                "Admin conversation detail lookup failed for employee %s (%s).",
+                emp.id,
+                type(exc).__name__,
+            )
             continue
+
+    if failed_count > 0:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                f"Conversation audit lookup incomplete: {failed_count} of {len(employees)} "
+                "employee tenant database(s) are unavailable."
+            ),
+        )
 
     raise HTTPException(
         status_code=status.HTTP_404_NOT_FOUND,
@@ -272,6 +380,7 @@ def admin_list_feedback(
     offset: int = Query(default=0, ge=0),
     tenant_limit: int = Query(default=50, ge=1, le=100),
     tenant_offset: int = Query(default=0, ge=0),
+    allow_partial: bool = Query(default=False),
     _admin_user: User = Depends(require_admin),
     session: Session = Depends(get_db_session),
 ) -> AdminFeedbackListResponse:
@@ -282,11 +391,8 @@ def admin_list_feedback(
             detail="Invalid rating filter; must be 'helpful' or 'unhelpful'.",
         )
 
-    manager: TenantClientManager | None = getattr(request.app.state, "tenant_client_manager", None)
-    if manager is None:
-        return AdminFeedbackListResponse(items=[], total=0)
-
-    employees = _list_target_employees(
+    manager = _require_tenant_manager(request)
+    employees, total_ready = _resolve_target_employees(
         session,
         employee_id=employee_id,
         tenant_limit=tenant_limit,
@@ -294,51 +400,72 @@ def admin_list_feedback(
     )
     session.commit()
 
-    collected: list[AdminFeedbackItem] = []
-    for emp in employees:
-        try:
-            with _lease_single_tenant(manager, session, employee_id=emp.id) as clients:
-                with clients.session_factory() as t_sess:
-                    filters = [TenantFeedback.employee_id == emp.id]
-                    if rating is not None:
-                        filters.append(TenantFeedback.rating == rating)
-                    if date_from is not None:
-                        filters.append(TenantFeedback.created_at >= ensure_utc(date_from))
-                    if date_to is not None:
-                        filters.append(TenantFeedback.created_at <= ensure_utc(date_to))
+    def _query_tenant_feedback(emp: User, t_sess: Session) -> tuple[list[AdminFeedbackItem], int]:
+        filters = [TenantFeedback.employee_id == emp.id]
+        if rating is not None:
+            filters.append(TenantFeedback.rating == rating)
+        if date_from is not None:
+            filters.append(TenantFeedback.created_at >= ensure_utc(date_from))
+        if date_to is not None:
+            filters.append(TenantFeedback.created_at <= ensure_utc(date_to))
 
-                    rows = t_sess.execute(
-                        select(TenantFeedback, TenantMessage)
-                        .join(TenantMessage, TenantFeedback.message_id == TenantMessage.id)
-                        .where(*filters)
-                        .order_by(TenantFeedback.created_at.desc(), TenantFeedback.id.asc())
-                        .limit(limit + offset)
-                    ).all()
-                    for fb, msg in rows:
-                        excerpt = msg.content if len(msg.content) <= 240 else msg.content[:237].rstrip() + "..."
-                        collected.append(
-                            AdminFeedbackItem(
-                                id=fb.id,
-                                message_id=msg.id,
-                                conversation_id=msg.conversation_id,
-                                employee_id=emp.id,
-                                employee_email=emp.email,
-                                rating=fb.rating,  # type: ignore[arg-type]
-                                reason=fb.reason,
-                                assistant_excerpt=excerpt,
-                                provider=msg.provider,
-                                model_name=msg.model_name,
-                                created_at=fb.created_at,
-                            )
-                        )
-            session.commit()
-        except Exception:
-            session.rollback()
-            continue
+        tenant_total = int(
+            t_sess.scalar(
+                select(func.count())
+                .select_from(TenantFeedback)
+                .join(TenantMessage, TenantFeedback.message_id == TenantMessage.id)
+                .where(*filters)
+            )
+            or 0
+        )
+        rows = t_sess.execute(
+            select(TenantFeedback, TenantMessage)
+            .join(TenantMessage, TenantFeedback.message_id == TenantMessage.id)
+            .where(*filters)
+            .order_by(TenantFeedback.created_at.desc(), TenantFeedback.id.desc())
+            .limit(limit + offset)
+        ).all()
+        items: list[AdminFeedbackItem] = []
+        for fb, msg in rows:
+            excerpt = msg.content if len(msg.content) <= 240 else msg.content[:237].rstrip() + "..."
+            items.append(
+                AdminFeedbackItem(
+                    id=fb.id,
+                    message_id=msg.id,
+                    conversation_id=msg.conversation_id,
+                    employee_id=emp.id,
+                    employee_email=emp.email,
+                    rating=fb.rating,  # type: ignore[arg-type]
+                    reason=fb.reason,
+                    assistant_excerpt=excerpt,
+                    provider=msg.provider,
+                    model_name=msg.model_name,
+                    created_at=fb.created_at,
+                )
+            )
+        return items, tenant_total
 
-    collected.sort(key=lambda item: (item.created_at, str(item.id)), reverse=True)
-    total = len(collected)
-    return AdminFeedbackListResponse(items=collected[offset : offset + limit], total=total)
+    collected, total_matching, tenants_scanned, failed_employees = _scan_tenant_audit(
+        manager=manager,
+        session=session,
+        employees=employees,
+        allow_partial=allow_partial,
+        audit_label="feedback",
+        per_tenant_fn=_query_tenant_feedback,
+    )
+
+    collected.sort(key=lambda item: (ensure_utc(item.created_at), str(item.id)), reverse=True)
+    has_more_tenants = employee_id is None and (tenant_offset + len(employees)) < total_ready
+    return AdminFeedbackListResponse(
+        items=collected[offset : offset + limit],
+        total=total_matching,
+        partial=bool(failed_employees),
+        tenant_total=total_ready,
+        tenants_scanned=tenants_scanned,
+        has_more_tenants=has_more_tenants,
+        failed_employee_count=len(failed_employees),
+        failed_employees=failed_employees,
+    )
 
 
 @admin_chat_router.get("/usage", response_model=AdminUsageResponse)

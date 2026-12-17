@@ -12,6 +12,8 @@ import re
 import sys
 from typing import Any
 
+from backend.neon_client import validate_neon_api_base_url
+
 
 _RENDER_PRIVATE_CIDRS: tuple[str, ...] = (
     "127.0.0.1/32",
@@ -287,7 +289,7 @@ class BackendSettings:
     tenant_db_pool_size: int = 1
     tenant_db_max_overflow: int = 1
     tenant_auto_provision_on_activation: bool = True
-    tenant_provisioning_dispatcher_enabled: bool = True
+    tenant_provisioning_dispatcher_enabled: bool = False
     tenant_provisioning_dispatch_interval_seconds: float = 15.0
     tenant_provisioning_lease_seconds: int = 120
 
@@ -417,9 +419,7 @@ class BackendSettings:
             )
         if self.neon_api_key is not None and (not isinstance(self.neon_api_key, str) or not self.neon_api_key.strip()):
             raise ValueError("'neon_api_key' must be None or a non-empty key string.")
-        if not isinstance(self.neon_api_base_url, str) or not self.neon_api_base_url.strip().startswith("https://"):
-            if not (isinstance(self.neon_api_base_url, str) and self.neon_api_base_url.strip().startswith("http://")):
-                raise ValueError(f"'neon_api_base_url' must be an http(s) URL, got {self.neon_api_base_url!r}.")
+        validate_neon_api_base_url(self.neon_api_base_url)
         _require_non_bool_int("neon_pg_version", self.neon_pg_version, minimum=14, maximum=18)
         if (
             isinstance(self.neon_timeout_seconds, bool)
@@ -913,7 +913,7 @@ def load_backend_settings(config_path: str | Path | None = None) -> BackendSetti
                     raw["tenant_provisioning_dispatcher_enabled"],
                 )
                 if raw.get("tenant_provisioning_dispatcher_enabled") is not None
-                else True
+                else False
             )
         ),
         tenant_provisioning_dispatch_interval_seconds=(
