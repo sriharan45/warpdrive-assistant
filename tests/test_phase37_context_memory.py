@@ -155,8 +155,10 @@ class TestPhase37ContextMemory(unittest.TestCase):
     def test_mem0_search_is_limited_to_personal_recall_intent(self) -> None:
         self.assertTrue(should_search_mem0_for_question("What is my name?"))
         self.assertTrue(should_search_mem0_for_question("What did I tell you earlier?"))
+        self.assertTrue(should_search_mem0_for_question("What tasks and preferences did I tell you earlier?"))
         self.assertTrue(should_search_mem0_for_question("Can I take leave after 10 days?"))
         self.assertTrue(should_search_mem0_for_question("Can I take Friday off?"))
+        self.assertTrue(should_search_mem0_for_question("Can I report sick leave?"))
         self.assertFalse(should_search_mem0_for_question("What is the company leave policy?"))
         self.assertFalse(should_search_mem0_for_question("How do I report sick leave?"))
 

@@ -49,12 +49,14 @@ _PERSONAL_MEMORY_RECALL_RE = re.compile(
     r"what\s+do\s+you\s+(?:know|remember)\s+about\s+me|"
     r"what\s+did\s+i\s+(?:tell|say|mention)\s+you|"
     r"what\s+have\s+i\s+(?:told|said|mentioned)|"
+    r"(?:what|which)\b.{0,80}\b(?:did|have)\s+i\s+(?:tell|say|mention)\s+you|"
     r"do\s+you\s+remember\s+when|earlier\s+conversation|previous\s+conversation|past\s+conversation)\b",
     re.IGNORECASE,
 )
 _PERSONAL_PLANNING_QUESTION_RE = re.compile(
-    r"\b(?:can|could|may|should|would)\s+i\s+(?:take|plan|schedule|have)\b"
-    r".{0,100}\b(?:leave|off|vacation|time\s+off|pto)\b|"
+    r"\b(?:can|could|may|should|would)\s+i\s+(?:take|plan|schedule|have|report|request)\b"
+    r".{0,100}\b(?:leave|off|vacation|time\s+off|pto|sick\s+leave)\b|"
+    r"\b(?:can|could|may|should|would)\s+i\s+apply\s+for\b.{0,100}\b(?:leave|pto|time\s+off)\b|"
     r"\b(?:my\s+)?(?:planned\s+)?leave\b.{0,100}\b(?:tasks?|plans?|schedule|finish|complete|pending)\b",
     re.IGNORECASE,
 )

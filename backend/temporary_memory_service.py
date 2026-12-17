@@ -303,6 +303,10 @@ class TemporaryMemoryService:
         is_general_recall = bool(_GENERAL_TEMP_RECALL_RE.search(query or ""))
         is_leave_readiness = bool(_LEAVE_READINESS_RE.search(query or ""))
         q_lower = (query or "").lower()
+        max_overlap = max(
+            (len(q_tokens & _item_search_tokens(item)) for item in candidates),
+            default=0,
+        )
 
         # Leave-readiness questions need task/work context even when the original task message
         # contains no words in common with "leave" (e.g. "finish two tasks in 8 days").
@@ -315,6 +319,10 @@ class TemporaryMemoryService:
                 continue
             if overlap > 0:
                 scored.append((2 if is_leave_readiness else 0, overlap, 0, float(recency_rank), item))
+                continue
+            # Preserve strict relevance when the query already matches a memory: generic recall
+            # must not pull in unrelated plans merely because some other item matched.
+            if max_overlap > 0 and overlap == 0:
                 continue
             if not is_general_recall:
                 continue
