@@ -1913,25 +1913,29 @@ class TestPhase34NeonTenantIsolation(unittest.TestCase):
         )
 
         # Direct recall is answered from the correct tenant DB without calling the external LLM.
-        alice_recall = client.post(
-            "/api/chat/ask",
-            headers=alice_headers,
-            json={"question": "What is my name?"},
-        )
-        self.assertEqual(alice_recall.status_code, 200, alice_recall.text)
-        self.assertIn("Alice Phase38 Updated", alice_recall.json()["answer"])
-        self.assertEqual(alice_recall.json()["provider"], "local_employee_memory")
-        self.assertEqual(llm.calls, [])
+        with patch(
+            "backend.rag_answer.VectorRetriever.retrieve",
+            side_effect=AssertionError("Local personal-memory recall must not invoke embedding/vector retrieval."),
+        ):
+            alice_recall = client.post(
+                "/api/chat/ask",
+                headers=alice_headers,
+                json={"question": "What is my name?"},
+            )
+            self.assertEqual(alice_recall.status_code, 200, alice_recall.text)
+            self.assertIn("Alice Phase38 Updated", alice_recall.json()["answer"])
+            self.assertEqual(alice_recall.json()["provider"], "local_employee_memory")
+            self.assertEqual(llm.calls, [])
 
-        bob_recall = client.post(
-            "/api/chat/ask",
-            headers=bob_headers,
-            json={"question": "What is my name?"},
-        )
-        self.assertEqual(bob_recall.status_code, 200, bob_recall.text)
-        self.assertIn("Bob Phase38", bob_recall.json()["answer"])
-        self.assertNotIn("Alice Phase38", bob_recall.json()["answer"])
-        self.assertEqual(llm.calls, [])
+            bob_recall = client.post(
+                "/api/chat/ask",
+                headers=bob_headers,
+                json={"question": "What is my name?"},
+            )
+            self.assertEqual(bob_recall.status_code, 200, bob_recall.text)
+            self.assertIn("Bob Phase38", bob_recall.json()["answer"])
+            self.assertNotIn("Alice Phase38", bob_recall.json()["answer"])
+            self.assertEqual(llm.calls, [])
 
         # Delete and re-list verifies authenticated per-employee CRUD.
         bob_delete = client.delete(
