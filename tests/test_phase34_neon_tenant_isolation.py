@@ -227,9 +227,10 @@ class _TrackableMemoryService(Mem0EmployeeMemoryService):
 
 
 class _TenantMockLLM:
-    provider_name = "gemini"
-    model_name = "gemini-3.5-flash-lite"
-    is_external = True
+    # This mock generates in-process and makes no provider/network request.
+    provider_name = "test-local"
+    model_name = "test-local-mock"
+    is_external = False
     max_context_tokens = 1_000_000
 
     def __init__(self) -> None:
@@ -250,7 +251,7 @@ class _TenantMockLLM:
             output_tokens=20,
             latency_ms=8,
             finish_reason="stop",
-            is_external=True,
+            is_external=False,
             context_truncated=False,
         )
 
