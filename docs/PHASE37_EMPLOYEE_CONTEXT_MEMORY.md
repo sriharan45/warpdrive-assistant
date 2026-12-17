@@ -22,7 +22,7 @@ Provide employee-specific recall across conversations without using a hosted mem
 2. The memory classifier is forced to deterministic local rules. The legacy `MEMORY_CLASSIFIER_USE_LLM` setting is retained for compatibility but ignored.
 3. `MEMORY_CONTEXT_ALLOW_EXTERNAL_LLM=false` by default prevents saved permanent and temporary memory records from being inserted into prompts sent to external LLMs such as Gemini. Setting it to true explicitly permits that transfer and should only be done after privacy approval.
 4. When the answer model is local, retrieved personal memory can be included in its prompt. With the current Gemini answer provider and the default setting, persistent memory is stored and searchable locally but is not used as hidden context in Gemini answers.
-5. This guard does not make ordinary Gemini chat private: the current question and the normal same-conversation chat history are still sent to Gemini for answer generation. Users must not enter sensitive or confidential data into that external chat path unless their organization has approved the provider and data-use terms.
+5. This guard does not make ordinary Gemini chat private: the current question and normal same-conversation chat history are still sent to Gemini for answer generation. If `EMBEDDING_PROVIDER=gemini`, the retrieval query and document text used during embedding/indexing may also be sent to Google's embedding API. Users must not enter sensitive or confidential data into those external paths unless their organization has approved the provider and data-use terms.
 
 ## Cost controls and limitations
 - Phase 38 memory storage, extraction, and retrieval do not call a hosted model or embedding provider, so they add no Gemini memory API usage.
