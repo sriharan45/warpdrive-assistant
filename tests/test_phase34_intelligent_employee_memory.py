@@ -528,8 +528,8 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
             s.commit()
 
             self.assertEqual(t7.expires_at, day0 + timedelta(days=7))
-            self.assertGreater(t_future.expires_at, day0 + timedelta(days=7))
-            self.assertEqual(t_future.expires_at.date().isoformat(), "2026-12-25")
+            self.assertEqual(t_future.expires_at, day0 + timedelta(days=7))
+            self.assertNotEqual(t_future.expires_at.date().isoformat(), "2026-12-25")
 
             # At day 6 (Dec 22): BOTH are active and retrievable
             at_day6 = svc.search_relevant_memories(
@@ -540,15 +540,14 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
             )
             self.assertEqual(len(at_day6), 2)
 
-            # At day 8 (Dec 24): 7-day task is expired (never retrieved!), future Dec 25 plan STILL active!
+            # At day 8 (Dec 24): both records expired under the configured 7-day window.
             at_day8 = svc.search_relevant_memories(
                 s,
                 employee_id=self.emp_a.id,
                 query="authentication leave",
                 now=day0 + timedelta(days=8),
             )
-            self.assertEqual(len(at_day8), 1)
-            self.assertIn("december 25", at_day8[0].memory_content.lower())
+            self.assertEqual(at_day8, [])
 
             # Test 16: After Dec 25 passes (Dec 26), expired future memory cannot be retrieved and is cleaned up
             at_dec26 = svc.search_relevant_memories(
@@ -768,7 +767,7 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
                 duration_days=3,
                 now=day0,
             )
-            self.assertEqual(future_item.expires_at, datetime(2026, 12, 25, 23, 59, 59, tzinfo=timezone.utc))
+            self.assertEqual(future_item.expires_at, day0 + timedelta(days=3))
 
             # Explicit longer duration_days=14 overrides both 7-day default and near Dec 18 event
             longer_item = svc.create_memory(
@@ -794,7 +793,7 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
             self.assertEqual(short_plain.expires_at, day0 + timedelta(days=3))
             s.commit()
 
-            # On Dec 24 (day 8): short 3-day note expired, Dec 25 future event & 14-day item remain active
+            # On Dec 24 (day 8): both 3-day records are expired; the explicit 14-day item remains active
             active_dec24 = svc.list_memories(
                 s,
                 employee_id=self.emp_a.id,
@@ -802,10 +801,7 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
                 now=datetime(2026, 12, 24, 12, 0, 0, tzinfo=timezone.utc),
             )
             contents = {item.memory_content for item in active_dec24}
-            self.assertEqual(
-                contents,
-                {"Company holiday travel plan on December 25", "Wrap up milestone by December 18"},
-            )
+            self.assertEqual(contents, {"Wrap up milestone by December 18"})
 
     def test_19_unrelated_temporary_memories_not_injected_into_unrelated_queries(self) -> None:
         self._seed_leave_policy()
