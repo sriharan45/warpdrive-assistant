@@ -503,6 +503,51 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
         active_after = client.get("/api/memories?category=temporary&include_inactive=false", headers=headers).json()
         self.assertEqual(active_after["total"], 0)
 
+    def test_task_status_update_does_not_choose_between_ambiguous_matches(self) -> None:
+        svc = TemporaryMemoryService(default_retention_days=7, default_top_k=5)
+        now = datetime(2026, 12, 17, 10, 0, 0, tzinfo=timezone.utc)
+
+        with self.alice_tenant_factory() as s:
+            billing = svc.create_memory(
+                s,
+                employee_id=self.emp_a.id,
+                memory_content="Finish API integration for billing dashboard",
+                memory_type="task",
+                now=now,
+            )
+            portal = svc.create_memory(
+                s,
+                employee_id=self.emp_a.id,
+                memory_content="Finish API integration for employee portal",
+                memory_type="task",
+                now=now + timedelta(minutes=1),
+            )
+            s.commit()
+
+            # Both tasks share the same best overlap; recency must not select one arbitrarily.
+            ambiguous = svc.apply_task_status_update(
+                s,
+                employee_id=self.emp_a.id,
+                query_text="API integration finished",
+                target_status="completed",
+                now=now + timedelta(minutes=2),
+            )
+            self.assertEqual(ambiguous, [])
+            self.assertEqual(svc.get_memory(s, employee_id=self.emp_a.id, memory_id=billing.id).status, "active")
+            self.assertEqual(svc.get_memory(s, employee_id=self.emp_a.id, memory_id=portal.id).status, "active")
+
+            # A distinguishing phrase should still update the intended task.
+            specific = svc.apply_task_status_update(
+                s,
+                employee_id=self.emp_a.id,
+                query_text="employee portal API integration finished",
+                target_status="completed",
+                now=now + timedelta(minutes=3),
+            )
+            self.assertEqual([item.id for item in specific], [portal.id])
+            self.assertEqual(svc.get_memory(s, employee_id=self.emp_a.id, memory_id=portal.id).status, "completed")
+            self.assertEqual(svc.get_memory(s, employee_id=self.emp_a.id, memory_id=billing.id).status, "active")
+
     def test_05_06_16_retention_7days_future_event_and_expired_exclusion(self) -> None:
         svc = TemporaryMemoryService(default_retention_days=7, default_top_k=5, cleanup_on_read=True)
         day0 = datetime(2026, 12, 16, 10, 0, 0, tzinfo=timezone.utc)
