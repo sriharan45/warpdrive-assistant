@@ -600,8 +600,14 @@ def ask_question(
                                 )
                                 raise
                     tenant_write_session.commit()
+                    session.commit()
             except Exception as exc:
                 logger.warning("Failed to store employee conversational memory: %s", type(exc).__name__)
+                try:
+                    # Keep content-free counters for attempted classifier/Mem0 calls even if tenant writes fail.
+                    session.commit()
+                except Exception:
+                    session.rollback()
 
         return ChatAskResponse(
             conversation_id=conv_id,

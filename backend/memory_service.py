@@ -85,6 +85,24 @@ _SENSITIVE_SECRET_RE = re.compile(
 )
 
 
+_PROFILE_FACT_CATEGORY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("name", re.compile(r"\bname\s+(?:is|:)", re.IGNORECASE)),
+    ("role", re.compile(r"\b(?:role|job|position|title)\s+(?:is|as)\b|\bworks?\s+as\b", re.IGNORECASE)),
+    ("team", re.compile(r"\bteam\s+(?:is|:)", re.IGNORECASE)),
+    ("department", re.compile(r"\bdepartment\s+(?:is|:)", re.IGNORECASE)),
+    ("manager", re.compile(r"\bmanager\s+(?:is|:)", re.IGNORECASE)),
+    ("location", re.compile(r"\b(?:based|located|living)\s+in\b", re.IGNORECASE)),
+)
+
+
+def _profile_fact_category(text: str) -> str | None:
+    """Return a stable employee-profile key for safe deterministic replacement of a prior fact."""
+    for category, pattern in _PROFILE_FACT_CATEGORY_PATTERNS:
+        if pattern.search(text or ""):
+            return category
+    return None
+
+
 def contains_sensitive_secret(text: str) -> bool:
     """Return True if text appears to contain passwords, API keys, JWTs, or private keys."""
     return bool(_SENSITIVE_SECRET_RE.search(text or ""))
@@ -520,6 +538,19 @@ class Mem0EmployeeMemoryService:
             return []
 
         date_iso = resolve_current_date_iso(current_date_iso)
+        # Avoid conflicting duplicate profile facts without asking Mem0's LLM to infer updates.
+        # get_all + update remain tenant-scoped and use only the configured embedding provider.
+        if not infer:
+            category = _profile_fact_category(cleaned)
+            if category:
+                try:
+                    for existing in self.list_permanent_memories(employee_id=eid, limit=100):
+                        if _profile_fact_category(existing.memory) == category and existing.id:
+                            self._memory.update(existing.id, text=cleaned)
+                            return [cleaned]
+                except Exception as exc:
+                    logger.warning("Could not reconcile an existing profile memory: %s", type(exc).__name__)
+
         message_payload = cleaned if not infer else f"[Message date: {date_iso}] {cleaned}"
         metadata: dict[str, Any] = {
             "source": "employee_chat",
