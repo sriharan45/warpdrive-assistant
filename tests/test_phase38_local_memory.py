@@ -288,6 +288,40 @@ class TestPhase38LocalEmployeeMemory(unittest.TestCase):
         self.assertEqual(result.finish_reason, "local_memory_recall")
         self.assertEqual(llm.requests, [])
 
+    def test_external_model_does_not_receive_stored_memory_context_by_default(self) -> None:
+        llm = _ExternalAnswerModel()
+        built_context = SimpleNamespace(
+            has_evidence=True,
+            context_text="<retrieved_documents>approved remote-work policy</retrieved_documents>",
+            citations=[],
+            included_chunks=[],
+            context_truncated=False,
+        )
+        temporary = SimpleNamespace(memory_content="I plan to take leave next Friday.")
+        with (
+            patch("backend.rag_answer.VectorRetriever.retrieve", return_value=[]),
+            patch("backend.rag_answer.build_rag_context", return_value=built_context),
+        ):
+            run_rag_answer_pipeline(
+                session=None,
+                question="What does the remote-work policy say?",
+                embedding_provider=object(),
+                llm_provider=llm,
+                history=[],
+                memory_service=_LocalRecallMemory(),
+                temporary_memory_service=SimpleNamespace(
+                    search_relevant_memories=lambda *args, **kwargs: [temporary]
+                ),
+                tenant_session=object(),
+                employee_id=str(self.employee_a),
+                current_date_iso="2026-12-17",
+                memory_context_allow_external_llm=False,
+            )
+
+        self.assertEqual(len(llm.requests), 1)
+        self.assertEqual(llm.requests[0].memory_context, "")
+        self.assertEqual(llm.requests[0].temporary_memory_context, "")
+
 
 
 if __name__ == "__main__":
