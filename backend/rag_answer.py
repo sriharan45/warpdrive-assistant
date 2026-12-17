@@ -955,7 +955,7 @@ def run_rag_answer_pipeline(
     )
 
     external_model_context_allowed = (
-        not bool(getattr(llm_provider, "is_external", False)) or memory_context_allow_external_llm
+        not bool(getattr(llm_provider, "is_external", True)) or memory_context_allow_external_llm
     )
     retrieved_memories: list[MemoryItem] = []
     if (
