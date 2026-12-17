@@ -1,0 +1,250 @@
+"""Phase 38 tests for local-only tenant employee memory and external prompt isolation."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import tempfile
+import unittest
+import uuid
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from sqlalchemy import create_engine, inspect, select
+from sqlalchemy.orm import sessionmaker
+
+from backend.local_memory_service import LocalTenantEmployeeMemoryService
+from backend.llm_provider import LLMGenerationResult
+from backend.memory_service import MemoryItem
+from backend.rag_answer import run_rag_answer_pipeline
+from backend.tenant_migrations import (
+    LATEST_TENANT_SCHEMA_VERSION,
+    apply_tenant_migrations,
+)
+from backend.tenant_models import TenantPermanentMemory, TenantSchemaMigration
+
+
+class _ExternalAnswerModel:
+    provider_name = "gemini"
+    model_name = "gemini-3.5-flash-lite"
+    is_external = True
+    max_context_tokens = 100_000
+
+    def __init__(self) -> None:
+        self.requests = []
+
+    def generate_answer(self, request):
+        self.requests.append(request)
+        return LLMGenerationResult(
+            answer_text="Please follow the policy excerpt provided.",
+            provider_name=self.provider_name,
+            model_name=self.model_name,
+            input_tokens=20,
+            output_tokens=10,
+            latency_ms=1,
+            finish_reason="stop",
+            is_external=True,
+            context_truncated=False,
+        )
+
+
+class _MustNotSearchMemory:
+    def search_memories(self, **kwargs):
+        raise AssertionError("Stored permanent memory must not be fetched for an external LLM by default.")
+
+
+class _MustNotSearchTemporaryMemory:
+    def search_relevant_memories(self, *args, **kwargs):
+        raise AssertionError("Stored temporary memory must not be fetched for an external LLM by default.")
+
+
+class TestPhase38LocalEmployeeMemory(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.urls = [
+            f"sqlite:///{(Path(self.tmp.name) / 'employee_a.sqlite').as_posix()}",
+            f"sqlite:///{(Path(self.tmp.name) / 'employee_b.sqlite').as_posix()}",
+        ]
+        self.engines = [create_engine(url, future=True) for url in self.urls]
+        self.factories = []
+        for url, engine in zip(self.urls, self.engines):
+            apply_tenant_migrations(url, engine=engine)
+            self.factories.append(
+                sessionmaker(bind=engine, expire_on_commit=False, autoflush=False)
+            )
+        self.employee_a = uuid.uuid4()
+        self.employee_b = uuid.uuid4()
+        self.service_a = LocalTenantEmployeeMemoryService(session_factory=self.factories[0])
+        self.service_b = LocalTenantEmployeeMemoryService(session_factory=self.factories[1])
+
+    def tearDown(self) -> None:
+        for engine in self.engines:
+            engine.dispose()
+        self.tmp.cleanup()
+
+    def test_tenant_migration_adds_local_permanent_memory_table(self) -> None:
+        with self.engines[0].connect() as conn:
+            names = set(inspect(conn).get_table_names())
+            versions = set(conn.execute(select(TenantSchemaMigration.version)).scalars().all())
+        self.assertIn("tenant_permanent_memories", names)
+        self.assertIn("0004_tenant_local_permanent_memory", versions)
+        self.assertEqual(LATEST_TENANT_SCHEMA_VERSION, "0004_tenant_local_permanent_memory")
+
+    def test_upgrades_existing_0003_tenant_without_touching_other_rows(self) -> None:
+        url = f"sqlite:///{(Path(self.tmp.name) / 'old_0003.sqlite').as_posix()}"
+        engine = create_engine(url, future=True)
+        try:
+            with engine.begin() as conn:
+                TenantSchemaMigration.__table__.create(conn, checkfirst=True)
+                conn.execute(
+                    TenantSchemaMigration.__table__.insert(),
+                    [
+                        {"version": "0001_tenant_initial"},
+                        {"version": "0002_tenant_private_context"},
+                        {"version": "0003_tenant_full_chat_history"},
+                    ],
+                )
+            self.assertNotIn("tenant_permanent_memories", inspect(engine).get_table_names())
+            version = apply_tenant_migrations(url, engine=engine)
+            self.assertEqual(version, "0004_tenant_local_permanent_memory")
+            self.assertIn("tenant_permanent_memories", inspect(engine).get_table_names())
+            with engine.connect() as conn:
+                versions = set(conn.execute(select(TenantSchemaMigration.version)).scalars().all())
+            self.assertEqual(
+                versions,
+                {
+                    "0001_tenant_initial",
+                    "0002_tenant_private_context",
+                    "0003_tenant_full_chat_history",
+                    "0004_tenant_local_permanent_memory",
+                },
+            )
+        finally:
+            engine.dispose()
+
+    def test_profile_facts_are_upserted_by_category(self) -> None:
+        self.service_a.add_user_memories(
+            employee_id=str(self.employee_a),
+            user_message="My role is Technical Specialist.",
+            current_date_iso="2026-12-17",
+            skip_prefilter=True,
+        )
+        self.service_a.add_user_memories(
+            employee_id=str(self.employee_a),
+            user_message="My role is Prompt Engineer.",
+            current_date_iso="2026-12-18",
+            skip_prefilter=True,
+        )
+        listed = self.service_a.list_permanent_memories(employee_id=str(self.employee_a))
+        roles = [item for item in listed if "role" in item.memory.lower()]
+        self.assertEqual(len(roles), 1)
+        self.assertEqual(roles[0].memory, "My role is Prompt Engineer.")
+
+    def test_keyword_search_and_broad_personal_recall(self) -> None:
+        self.service_a.add_user_memories(
+            employee_id=str(self.employee_a),
+            user_message="I prefer afternoon standups and short written updates.",
+            current_date_iso="2026-12-17",
+            skip_prefilter=True,
+        )
+        self.service_a.add_user_memories(
+            employee_id=str(self.employee_a),
+            user_message="My team is the Nexus AI team.",
+            current_date_iso="2026-12-17",
+            skip_prefilter=True,
+        )
+        targeted = self.service_a.search_memories(
+            employee_id=str(self.employee_a),
+            query="Do I prefer afternoon standups?",
+        )
+        self.assertEqual(len(targeted), 1)
+        self.assertIn("afternoon standups", targeted[0].memory)
+
+        broad = self.service_a.search_memories(
+            employee_id=str(self.employee_a),
+            query="What did I tell you earlier?",
+        )
+        self.assertEqual(len(broad), 2)
+
+    def test_each_employee_database_is_physically_isolated(self) -> None:
+        self.service_a.add_user_memories(
+            employee_id=str(self.employee_a),
+            user_message="I am working on the Nexus AI assistant project.",
+            current_date_iso="2026-12-17",
+            skip_prefilter=True,
+        )
+        self.assertEqual(len(self.service_a.list_permanent_memories(employee_id=str(self.employee_a))), 1)
+        self.assertEqual(self.service_b.list_permanent_memories(employee_id=str(self.employee_b)), [])
+        with self.factories[1]() as session:
+            self.assertEqual(session.query(TenantPermanentMemory).count(), 0)
+
+    def test_secret_values_are_never_saved(self) -> None:
+        with self.assertRaises(ValueError):
+            self.service_a.add_permanent_memory_explicit(
+                employee_id=str(self.employee_a),
+                content="My API key is AIza12345678901234567890",
+            )
+        self.assertEqual(self.service_a.list_permanent_memories(employee_id=str(self.employee_a)), [])
+
+    def test_explicit_memory_crud_is_employee_scoped(self) -> None:
+        created = self.service_a.add_permanent_memory_explicit(
+            employee_id=str(self.employee_a),
+            content="I enjoy concise technical explanations.",
+            current_date_iso="2026-12-17",
+        )
+        self.assertIsNotNone(created)
+        self.assertIsNone(
+            self.service_b.get_permanent_memory(
+                employee_id=str(self.employee_b),
+                memory_id=created.id,
+            )
+        )
+        updated = self.service_a.update_permanent_memory(
+            employee_id=str(self.employee_a),
+            memory_id=created.id,
+            text="I prefer concise technical explanations.",
+        )
+        self.assertEqual(updated.memory, "I prefer concise technical explanations.")
+        self.assertTrue(
+            self.service_a.delete_permanent_memory(
+                employee_id=str(self.employee_a),
+                memory_id=created.id,
+            )
+        )
+        self.assertFalse(
+            self.service_a.delete_permanent_memory(
+                employee_id=str(self.employee_a),
+                memory_id=created.id,
+            )
+        )
+
+    def test_external_model_receives_no_stored_memory_context_by_default(self) -> None:
+        llm = _ExternalAnswerModel()
+        built = SimpleNamespace(
+            has_evidence=True,
+            context_text="Approved policy excerpt.",
+            citations=[],
+            included_chunks=[],
+            context_truncated=False,
+        )
+        with patch("backend.rag_answer.VectorRetriever.retrieve", return_value=[]), patch(
+            "backend.rag_answer.build_rag_context", return_value=built
+        ):
+            run_rag_answer_pipeline(
+                session=None,
+                question="What is my role?",
+                embedding_provider=object(),
+                llm_provider=llm,
+                history=[],
+                memory_service=_MustNotSearchMemory(),
+                temporary_memory_service=_MustNotSearchTemporaryMemory(),
+                tenant_session=object(),
+                employee_id=str(self.employee_a),
+                current_date_iso="2026-12-17",
+            )
+        self.assertEqual(len(llm.requests), 1)
+        self.assertEqual(llm.requests[0].memory_context, "")
+        self.assertEqual(llm.requests[0].temporary_memory_context, "")
+
+
+if __name__ == "__main__":
+    unittest.main()
