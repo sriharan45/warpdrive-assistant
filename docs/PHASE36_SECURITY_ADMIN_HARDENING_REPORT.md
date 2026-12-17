@@ -60,7 +60,7 @@ Both review findings were **100% reproducible** in the Phase 34 branch (`9c016cb
 
 7. **[`.gitignore`](../.gitignore) & [`.env.example`](../.env.example)**
    - Root `.env.example` was previously ignored by `.env.*` in `.gitignore` and missing from Git history, causing `test_phase21_auth_and_db.py::test_05_audit_metadata_sanitizer_and_env_example` to fail.
-   - Added `!.env.example` exception to `.gitignore` (keeping `.env` and `.env.*` ignored) and restored a placeholder-only `.env.example` containing zero credentials or secrets.
+   - Added `!.env.example` exception to `.gitignore` (keeping `.env` and `.env.*` ignored) and restored a placeholder-only `.env.example` containing zero credentials or secrets (with `MEMORY_ENABLED=false` and `TENANT_PROVISIONING_DISPATCHER_ENABLED=false` safe defaults).
 
 ---
 
