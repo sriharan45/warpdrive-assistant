@@ -16,7 +16,8 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from backend.config import BackendSettings
 from backend.database import normalize_database_url
-from backend.memory_service import EmployeeMemoryService, Mem0EmployeeMemoryService
+from backend.local_memory_service import LocalTenantEmployeeMemoryService
+from backend.memory_service import EmployeeMemoryService
 from backend.models import EmployeeTenantDatabase, User
 from backend.tenant_crypto import decrypt_tenant_uri
 from backend.tenant_migrations import LATEST_TENANT_SCHEMA_VERSION, apply_tenant_migrations
@@ -34,7 +35,7 @@ class TenantNotProvisionedError(RuntimeError):
 
 @dataclass
 class TenantClients:
-    """Bound per-tenant SQLAlchemy session factory and Mem0 permanent memory client with active lease tracking."""
+    """Bound per-tenant SQLAlchemy session factory and local permanent memory client with active lease tracking."""
 
     employee_id: str
     engine: Engine
@@ -60,7 +61,7 @@ class TenantClients:
             try:
                 self.memory_service.close()
             except Exception as exc:
-                logger.warning("Failed closing tenant Mem0 pool: %s", type(exc).__name__)
+                logger.warning("Failed closing tenant memory service: %s", type(exc).__name__)
         try:
             self.engine.dispose()
         except Exception as exc:
@@ -131,20 +132,21 @@ class TenantClientManager:
             max_overflow=max(0, int(self._settings.tenant_db_max_overflow)),
         )
 
-    def _build_memory_service(self, raw_uri: str, employee_id: str) -> EmployeeMemoryService | None:
+    def _build_memory_service(
+        self,
+        raw_uri: str,
+        employee_id: str,
+        session_factory: sessionmaker[Session],
+    ) -> EmployeeMemoryService | None:
+        # Preserve the injection seam for isolated tests; the production default is local-only.
         if self._tenant_memory_factory is not None:
             return self._tenant_memory_factory(raw_uri, employee_id, self._settings)
         if not self._settings.memory_enabled:
             return None
-
-        lowered = normalize_database_url(raw_uri).lower()
-        if not lowered.startswith("postgresql"):
-            return None
-        if not (self._settings.gemini_api_key or "").strip():
-            return None
-        return Mem0EmployeeMemoryService.from_database_url(
-            database_url=raw_uri,
-            settings=self._settings,
+        return LocalTenantEmployeeMemoryService(
+            session_factory=session_factory,
+            default_top_k=self._settings.memory_top_k,
+            default_min_score=self._settings.memory_min_score,
         )
 
     def _open_clients(self, *, employee_id: str, raw_uri: str, ensure_schema: bool) -> TenantClients:
@@ -159,7 +161,7 @@ class TenantClientManager:
                 autocommit=False,
                 expire_on_commit=False,
             )
-            mem_service = self._build_memory_service(raw_uri, employee_id)
+            mem_service = self._build_memory_service(raw_uri, employee_id, session_factory)
             fingerprint = hashlib.sha256(raw_uri.encode("utf-8")).hexdigest()
             return TenantClients(
                 employee_id=employee_id,
