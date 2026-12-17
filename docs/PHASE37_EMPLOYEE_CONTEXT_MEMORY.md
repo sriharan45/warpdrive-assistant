@@ -13,7 +13,7 @@ Make employee-specific memory useful for follow-up reasoning across conversation
 7. The RAG prompt receives the current question, recorded task dates/status, permanent memory where relevant, and approved policy excerpts separately. Personal memories never establish company policy, task completion, or manager approval. The model must use policy excerpts for leave notice periods, eligibility, and approval requirements.
 
 ## Relative dates
-The deterministic classifier resolves explicit ISO dates, month/day dates, simple relative durations such as "in 8 days" / "after 10 days", and weekday deadlines. Relative deadlines are anchored to the date of the original employee message. The assistant can compare the stored expected completion date with a later leave date, but must label the result as an employee-reported estimate and not as confirmed completion.
+The deterministic classifier resolves explicit ISO dates, month/day dates, simple relative durations such as "in 8 days" / "after 10 days", and weekday deadlines. Each relative date is anchored to the date of the message where it was stated: the original message date for stored task deadlines, and the current reference date for a relative date in the current question. The assistant can compare the stored expected completion date with a later leave date, but must label the result as an employee-reported estimate and not as confirmed completion.
 
 ## Gemini usage controls
 - `MEMORY_CLASSIFIER_USE_LLM=false` by default prevents an additional Gemini classification request for each eligible employee message. The deterministic classifier is used instead.
