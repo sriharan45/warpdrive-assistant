@@ -68,6 +68,21 @@ class TestPhase37ContextMemory(unittest.TestCase):
         self.assertEqual(result.classification, "TEMPORARY")
         self.assertEqual(result.temporary_items[0].event_at, datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc))
         self.assertFalse(result.llm_attempted)
+        service = TemporaryMemoryService(default_retention_days=30, default_top_k=5)
+        with self.factory() as session:
+            stored = service.create_memory(
+                session,
+                employee_id=self.employee_a_id,
+                memory_content=result.temporary_items[0].content,
+                memory_type=result.temporary_items[0].memory_type,
+                event_at=result.temporary_items[0].event_at,
+                duration_days=result.temporary_items[0].duration_days,
+                now=datetime(2026, 12, 17, 9, 0, tzinfo=timezone.utc),
+            )
+            self.assertEqual(
+                stored.expires_at,
+                datetime(2027, 1, 16, 9, 0, tzinfo=timezone.utc),
+            )
 
     def test_leave_readiness_retrieves_tasks_without_shared_keywords(self) -> None:
         service = TemporaryMemoryService(default_retention_days=30, default_top_k=5)

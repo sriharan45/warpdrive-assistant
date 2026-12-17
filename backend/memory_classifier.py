@@ -305,9 +305,10 @@ class MemoryClassifier:
         return "".join(str(p.get("text") or "") for p in parts if isinstance(p, dict)).strip()
 
     def _rule_fallback(self, cleaned: str, date_iso: str) -> ClassificationResult:
-        duration_match = _EXPLICIT_DURATION_RE.search(cleaned)
-        explicit_days = max(1, min(int(duration_match.group(1)), 365)) if duration_match else None
         rule_event_dt = _extract_rule_event_date(cleaned, date_iso)
+        # A natural task deadline (for example, "finish in 8 days") is not a memory TTL.
+        # All automatically extracted temporary memories use the configured 30-day retention window.
+        explicit_days = None
 
         if _EXPLICIT_PERMANENT_RE.search(cleaned) or _PERMANENT_PROFILE_SIGNAL_RE.search(cleaned):
             return ClassificationResult(
@@ -395,9 +396,7 @@ class MemoryClassifier:
             return ClassificationResult(classification="PERMANENT", permanent_facts=facts, used_llm=True,
                 llm_attempted=True)
 
-        duration_match = _EXPLICIT_DURATION_RE.search(cleaned_message)
-        explicit_days_hint = max(1, min(int(duration_match.group(1)), 365)) if duration_match else None
-
+        # Natural-language event deadlines belong in event_at, not in the retention TTL.
         items: list[TemporaryCandidate] = []
         for entry in data.get("temporary_items") or []:
             if not isinstance(entry, dict):
@@ -412,12 +411,9 @@ class MemoryClassifier:
             action: Literal["create", "complete", "cancel"] = (
                 action_raw if action_raw in {"create", "complete", "cancel"} else "create"
             )
-            dur = entry.get("duration_days")
-            parsed_dur = (
-                max(1, min(int(dur), 365))
-                if isinstance(dur, int) and not isinstance(dur, bool) and dur > 0
-                else explicit_days_hint
-            )
+            # Keep auto-extracted conversational memories for the configured retention window.
+            # User-requested shorter TTLs are available through the explicit memory API.
+            parsed_dur = None
             event_dt = _parse_event_date(entry.get("event_date"))
             items.append(
                 TemporaryCandidate(
