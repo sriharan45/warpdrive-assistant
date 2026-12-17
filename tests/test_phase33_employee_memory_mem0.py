@@ -46,7 +46,8 @@ from backend.tenant_router import TenantClientManager
 class _DynamicMockLLM:
     provider_name = "gemini"
     model_name = "gemini-3.5-flash-lite"
-    is_external = True
+    # This fake captures requests in-process; treat it as a local test model.
+    is_external = False
     max_context_tokens = 1_000_000
 
     def __init__(self) -> None:
