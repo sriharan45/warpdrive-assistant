@@ -257,7 +257,7 @@ def test_phase38_real_neon_two_employee_tenant_memory_integration() -> None:
         control_engine.dispose()
 
     # This final assertion runs after cleanup by querying the two tenants independently.
-    for url in (alice_url, bob_url):
+    for label, url in (("alice", alice_url), ("bob", bob_url)):
         if not url:
             continue
         verify_engine = create_engine(normalize_database_url(url), future=True, pool_pre_ping=True)
@@ -275,5 +275,10 @@ def test_phase38_real_neon_two_employee_tenant_memory_integration() -> None:
                     or 0
                 )
                 assert residual == 0, "Synthetic Phase 38 canary rows were not fully cleaned up."
+            expected_temporary_rows = temporary_counts[label]
+            actual_temporary_rows = _count_temporary_rows(verify_factory)
+            assert actual_temporary_rows == expected_temporary_rows, (
+                f"{label} sandbox temporary-memory rows changed during the integration test."
+            )
         finally:
             verify_engine.dispose()
