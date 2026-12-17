@@ -1,4 +1,4 @@
-name: Employee memory regression tests
+name: Local employee memory regression tests
 
 on:
   pull_request:
@@ -8,10 +8,14 @@ on:
       - "tests/test_phase33_employee_memory_mem0.py"
       - "tests/test_phase34_intelligent_employee_memory.py"
       - "tests/test_phase37_context_memory.py"
+      - "tests/test_phase38_local_memory.py"
+      - "backend/local_memory_service.py"
       - "requirements.txt"
       - ".github/workflows/phase37-memory-tests.yml"
   push:
-    branches: [feature/phase37-employee-context-memory]
+    branches:
+      - feature/phase37-employee-context-memory
+      - feature/phase38-local-only-employee-memory
   workflow_dispatch:
 
 permissions:
@@ -43,4 +47,5 @@ jobs:
           python -m pytest -q \
             tests/test_phase33_employee_memory_mem0.py \
             tests/test_phase34_intelligent_employee_memory.py \
-            tests/test_phase37_context_memory.py
+            tests/test_phase37_context_memory.py \
+            tests/test_phase38_local_memory.py
