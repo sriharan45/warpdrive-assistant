@@ -12,6 +12,7 @@ from unittest.mock import patch
 from sqlalchemy import create_engine, inspect, select
 from sqlalchemy.orm import sessionmaker
 
+from backend.config import BackendSettings
 from backend.local_memory_service import LocalTenantEmployeeMemoryService
 from backend.llm_provider import LLMGenerationResult
 from backend.memory_service import MemoryItem
@@ -21,6 +22,7 @@ from backend.tenant_migrations import (
     apply_tenant_migrations,
 )
 from backend.tenant_models import TenantPermanentMemory, TenantSchemaMigration
+from backend.tenant_router import TenantClientManager
 
 
 class _ExternalAnswerModel:
@@ -80,6 +82,23 @@ class TestPhase38LocalEmployeeMemory(unittest.TestCase):
         for engine in self.engines:
             engine.dispose()
         self.tmp.cleanup()
+
+    def test_router_builds_local_service_without_any_gemini_key(self) -> None:
+        settings = BackendSettings(memory_enabled=True, gemini_api_key=None)
+        manager = TenantClientManager(settings=settings)
+        service = manager._build_memory_service(
+            self.urls[0],
+            str(self.employee_a),
+            self.factories[0],
+        )
+        self.assertIsInstance(service, LocalTenantEmployeeMemoryService)
+        self.assertIsNone(
+            TenantClientManager(settings=BackendSettings(memory_enabled=False))._build_memory_service(
+                self.urls[0],
+                str(self.employee_a),
+                self.factories[0],
+            )
+        )
 
     def test_tenant_migration_adds_local_permanent_memory_table(self) -> None:
         with self.engines[0].connect() as conn:
