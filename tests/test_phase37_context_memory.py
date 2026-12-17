@@ -144,8 +144,10 @@ class TestPhase37ContextMemory(unittest.TestCase):
     def test_mem0_search_is_limited_to_personal_recall_intent(self) -> None:
         self.assertTrue(should_search_mem0_for_question("What is my name?"))
         self.assertTrue(should_search_mem0_for_question("What did I tell you earlier?"))
+        self.assertTrue(should_search_mem0_for_question("Can I take leave after 10 days?"))
+        self.assertTrue(should_search_mem0_for_question("Can I take Friday off?"))
         self.assertFalse(should_search_mem0_for_question("What is the company leave policy?"))
-        self.assertFalse(should_search_mem0_for_question("Can I take leave after 10 days?"))
+        self.assertFalse(should_search_mem0_for_question("How do I report sick leave?"))
 
     def test_memory_api_daily_budget_is_per_employee_and_global(self) -> None:
         now = datetime(2026, 12, 17, 10, 0, tzinfo=timezone.utc)

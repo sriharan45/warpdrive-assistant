@@ -52,11 +52,20 @@ _PERSONAL_MEMORY_RECALL_RE = re.compile(
     r"do\s+you\s+remember\s+when|earlier\s+conversation|previous\s+conversation|past\s+conversation)\b",
     re.IGNORECASE,
 )
+_PERSONAL_PLANNING_QUESTION_RE = re.compile(
+    r"\b(?:can|could|may|should|would)\s+i\s+(?:take|plan|schedule|have)\b"
+    r".{0,100}\b(?:leave|off|vacation|time\s+off|pto)\b|"
+    r"\b(?:my\s+)?(?:planned\s+)?leave\b.{0,100}\b(?:tasks?|plans?|schedule|finish|complete|pending)\b",
+    re.IGNORECASE,
+)
 
 
 def should_search_mem0_for_question(question: str) -> bool:
-    """Limit Mem0 semantic search (and its Gemini embedding request) to personal-memory recall intent."""
-    return bool(_PERSONAL_MEMORY_RECALL_RE.search(question or ""))
+    """Search semantic personal context for profile recall and personalized planning questions."""
+    return bool(
+        _PERSONAL_MEMORY_RECALL_RE.search(question or "")
+        or _PERSONAL_PLANNING_QUESTION_RE.search(question or "")
+    )
 
 EMPLOYEE_MEMORY_EXTRACTION_INSTRUCTIONS = (
     "Extract ONLY personal facts, plans, preferences, schedules, pending tasks, role/team details, "
