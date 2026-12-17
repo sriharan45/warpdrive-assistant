@@ -98,7 +98,7 @@ _SENSITIVE_SECRET_RE = re.compile(
 
 _PROFILE_FACT_CATEGORY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("name", re.compile(r"\bname\s+(?:is|:)", re.IGNORECASE)),
-    ("role", re.compile(r"\b(?:role|job|position|title)\s+(?:is|as)\b|\bworks?\s+as\b", re.IGNORECASE)),
+    ("role", re.compile(r"\b(?:role|job|position|title)\s+(?:is|as)\b|\bwork(?:s|ing)?\s+as\b", re.IGNORECASE)),
     ("team", re.compile(r"\bteam\s+(?:is|:)", re.IGNORECASE)),
     ("department", re.compile(r"\bdepartment\s+(?:is|:)", re.IGNORECASE)),
     ("manager", re.compile(r"\bmanager\s+(?:is|:)", re.IGNORECASE)),
