@@ -23,6 +23,7 @@ from backend.memory_service import (
     EmployeeMemoryService,
     MemoryItem,
     format_memories_for_prompt,
+    is_personal_memory_recall_question,
     resolve_current_date_iso,
     should_consider_for_memory,
     should_search_mem0_for_question,
@@ -932,6 +933,90 @@ def run_rag_answer_pipeline(
             input_tokens=0,
             output_tokens=0,
             finish_reason="conversational",
+            context_truncated=False,
+            usage_status="success",
+        )
+
+    external_model_context_allowed = (
+        not bool(getattr(llm_provider, "is_external", True)) or memory_context_allow_external_llm
+    )
+
+    # Direct personal-memory recall is answered locally when external-model sharing is disabled.
+    # This branch intentionally runs before vector retrieval so the question and memory never
+    # need to be sent to Gemini embeddings or Gemini generation for simple recall requests.
+    if (
+        not external_model_context_allowed
+        and is_personal_memory_recall_question(question)
+        and employee_id
+        and (memory_service is not None or temporary_memory_service is not None)
+    ):
+        local_permanent: list[MemoryItem] = []
+        local_temporary: list[TemporaryMemoryItem] = []
+        search_allowed = (
+            session is None
+            or memory_api_budget_available(
+                session,
+                employee_id=employee_id,
+                per_employee_limit=memory_api_daily_calls_per_employee_limit,
+                global_daily_limit=memory_api_daily_calls_global_limit,
+            )
+        )
+        if memory_service is not None and search_allowed:
+            try:
+                local_permanent = memory_service.search_memories(
+                    employee_id=str(employee_id),
+                    query=question,
+                    limit=memory_top_k,
+                    min_score=memory_min_score,
+                )
+                if session is not None:
+                    record_memory_api_usage(session, employee_id=employee_id, operation="search", status="success")
+            except Exception:
+                if session is not None:
+                    record_memory_api_usage(session, employee_id=employee_id, operation="search", status="error")
+                local_permanent = []
+        if temporary_memory_service is not None and tenant_session is not None:
+            try:
+                local_temporary = temporary_memory_service.search_relevant_memories(
+                    tenant_session,
+                    employee_id=str(employee_id),
+                    query=question,
+                    limit=temporary_memory_top_k,
+                    now=now_utc,
+                )
+            except Exception:
+                local_temporary = []
+
+        answer_parts: list[str] = []
+        if local_permanent:
+            answer_parts.append(
+                "Saved profile facts:\\n" + "\\n".join(f"- {item.memory}" for item in local_permanent)
+            )
+        if local_temporary:
+            answer_parts.append(
+                "Active tasks and plans:\\n"
+                + "\\n".join(f"- {item.memory_content}" for item in local_temporary)
+            )
+        local_answer = (
+            "Here is what I have saved from your previous conversations:\\n\\n"
+            + "\\n\\n".join(answer_parts)
+            if answer_parts
+            else "I do not have a matching saved memory for that yet. You can tell me what you would like me to remember."
+        )
+        return RAGAnswerResult(
+            answer_text=local_answer,
+            has_evidence=False,
+            citations=[],
+            built_context=_empty_built_context(
+                max_context_chars,
+                "Personal-memory recall answered from the employee's tenant database without external model or embedding calls.",
+            ),
+            provider_name="local_employee_memory",
+            model_name="local_keyword_recall",
+            latency_ms=0,
+            input_tokens=0,
+            output_tokens=0,
+            finish_reason="local_memory_recall",
             context_truncated=False,
             usage_status="success",
         )
