@@ -62,10 +62,15 @@ _PERSONAL_PLANNING_QUESTION_RE = re.compile(
 )
 
 
+def is_personal_memory_recall_question(question: str) -> bool:
+    """Identify direct questions that can be answered from saved employee memories without an LLM."""
+    return bool(_PERSONAL_MEMORY_RECALL_RE.search(question or ""))
+
+
 def should_search_mem0_for_question(question: str) -> bool:
     """Search semantic personal context for profile recall and personalized planning questions."""
     return bool(
-        _PERSONAL_MEMORY_RECALL_RE.search(question or "")
+        is_personal_memory_recall_question(question)
         or _PERSONAL_PLANNING_QUESTION_RE.search(question or "")
     )
 
