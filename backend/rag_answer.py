@@ -892,10 +892,11 @@ def run_rag_answer_pipeline(
     memory_min_score: float = 0.35,
     memory_api_daily_calls_per_employee_limit: int = 20,
     memory_api_daily_calls_global_limit: int = 100,
+    memory_context_allow_external_llm: bool = False,
     current_date_iso: str | None = None,
     now_utc: datetime | None = None,
 ) -> RAGAnswerResult:
-    """Handle conversational/security gates, retrieve grounded evidence & personal memory, and generate an answer."""
+    """Generate a grounded answer; stored personal memory is withheld from external models by default."""
     if _is_prompt_injection_attempt(question):
         return RAGAnswerResult(
             answer_text=PROMPT_INJECTION_REFUSAL,
@@ -953,9 +954,13 @@ def run_rag_answer_pipeline(
         max_chunks=top_k,
     )
 
+    external_model_context_allowed = (
+        not bool(getattr(llm_provider, "is_external", False)) or memory_context_allow_external_llm
+    )
     retrieved_memories: list[MemoryItem] = []
     if (
-        memory_service is not None
+        external_model_context_allowed
+        and memory_service is not None
         and employee_id
         and should_search_mem0_for_question(question)
         and memory_api_budget_available(
@@ -979,7 +984,12 @@ def run_rag_answer_pipeline(
             retrieved_memories = []
 
     retrieved_temp_memories: list[TemporaryMemoryItem] = []
-    if temporary_memory_service is not None and tenant_session is not None and employee_id:
+    if (
+        external_model_context_allowed
+        and temporary_memory_service is not None
+        and tenant_session is not None
+        and employee_id
+    ):
         try:
             retrieved_temp_memories = temporary_memory_service.search_relevant_memories(
                 tenant_session,
