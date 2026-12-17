@@ -68,8 +68,8 @@ Both review findings were **100% reproducible** in the Phase 34 branch (`9c016cb
 
 | Suite Run | Collected | Passed | Failed | Skipped | Blocked | Elapsed | Notes |
 |---|---:|---:|---:|---:|---:|---:|---|
-| Full Phase 36 + Phase 34 + Admin / Auth / API Regression (`test_phase36_security_admin_audit.py`, `test_phase34_neon_tenant_isolation.py`, `test_phase34_intelligent_employee_memory.py`, `test_phase21_auth_and_db.py`, `test_phase23_rag_chat.py`, `test_phase24_backend_apis.py`, `test_phase28_remediation.py`, `test_phase31_documents_and_onboarding.py`, `test_phase32_rag_citations_grounding.py`) | 68 | **68** | 0 | 0 | 0 | 31.18s | All 11 subtests also passed; zero real Neon/Gemini/Mem0 calls |
-| Phase 34/35 Sandbox Offline Harnesses (`Phase34_Sandbox/scripts/test_phase35_preflight_tls.py`, `Phase34_Sandbox/scripts/phase34_app_validation_harness.py`) | 6 | **6** | 0 | 0 | 0 | 4.05s | Confirms zero regressions in sandbox harnesses |
+| Full Phase 36 + Phase 34 + Admin / Auth / API Regression (`test_phase36_security_admin_audit.py`, `test_phase34_neon_tenant_isolation.py`, `test_phase34_intelligent_employee_memory.py`, `test_phase21_auth_and_db.py`, `test_phase23_rag_chat.py`, `test_phase24_backend_apis.py`, `test_phase28_remediation.py`, `test_phase31_documents_and_onboarding.py`, `test_phase32_rag_citations_grounding.py`) | 68 | **68** | 0 | 0 | 0 | 69.74s | 11 subtests passed; zero real Neon/Gemini/Mem0 calls |
+| Phase 34/35 Sandbox Offline Harnesses (`Phase34_Sandbox/scripts/test_phase35_preflight_tls.py`, `Phase34_Sandbox/scripts/phase34_app_validation_harness.py`) | 6 | **6** | 0 | 0 | 0 | 10.74s | Confirms zero regressions in sandbox harnesses |
 
 ---
 
