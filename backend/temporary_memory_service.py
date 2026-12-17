@@ -456,15 +456,21 @@ class TemporaryMemoryService:
             .order_by(TenantTemporaryMemory.updated_at.desc())
         ).all()
         q_tokens = _content_tokens(query_text)
-        best_row: EmployeeTemporaryMemory | None = None
+        best_row: TenantTemporaryMemory | None = None
         best_overlap = 0
+        tied_best_rows: list[TenantTemporaryMemory] = []
         for row in active_rows:
             overlap = len(q_tokens & _content_tokens(row.memory_content))
             if overlap > best_overlap:
                 best_overlap = overlap
                 best_row = row
+                tied_best_rows = [row]
+            elif overlap > 0 and overlap == best_overlap:
+                tied_best_rows.append(row)
 
-        if best_row is None or best_overlap < 1:
+        # Never guess between multiple tasks with the same keyword-match score.
+        # A later update timestamp is not evidence that the user meant that task.
+        if best_row is None or best_overlap < 1 or len(tied_best_rows) != 1:
             return []
 
         best_row.status = target_status
