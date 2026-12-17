@@ -58,26 +58,25 @@ Both review findings were **100% reproducible** in the Phase 34 branch (`9c016cb
 
 6. **[`docs/PHASE36_SECURITY_ADMIN_HARDENING_REPORT.md`](PHASE36_SECURITY_ADMIN_HARDENING_REPORT.md)** *(this report)*
 
----
-
-## 3. Validation Results (Executed After Final Code Edit)
-
-| Suite Run | Collected | Passed | Failed | Skipped | Elapsed | Notes |
-|---|---:|---:|---:|---:|---:|---|
-| Phase 36 + Phase 34 Core (`test_phase36_security_admin_audit.py`, `test_phase34_neon_tenant_isolation.py`, `test_phase34_intelligent_employee_memory.py`) | 33 | **33** | 0 | 0 | 16.37s | 11 subtests also passed; zero real Neon/Gemini/Mem0 calls |
-| Admin / Auth / API Regression (`test_phase21_auth_and_db.py`, `test_phase23_rag_chat.py`, `test_phase24_backend_apis.py`, `test_phase28_remediation.py`, `test_phase31_documents_and_onboarding.py`, `test_phase32_rag_citations_grounding.py`) | 35 | **34** | **1** | 0 | 15.98s | Only failure: `test_phase21::test_05` (`FileNotFoundError` for `.env.example`, absent in this checkout) |
-| Phase 34/35 Sandbox Offline Harnesses (`Phase34_Sandbox/scripts/test_phase35_preflight_tls.py`, `Phase34_Sandbox/scripts/phase34_app_validation_harness.py`) | 6 | **6** | 0 | 0 | 4.05s | Confirms zero regressions in sandbox harnesses |
+7. **[`.gitignore`](../.gitignore) & [`.env.example`](../.env.example)**
+   - Root `.env.example` was previously ignored by `.env.*` in `.gitignore` and missing from Git history, causing `test_phase21_auth_and_db.py::test_05_audit_metadata_sanitizer_and_env_example` to fail.
+   - Added `!.env.example` exception to `.gitignore` (keeping `.env` and `.env.*` ignored) and restored a placeholder-only `.env.example` containing zero credentials or secrets.
 
 ---
 
-## 4. Branch, Commit, Push & Draft PR Status
+## 3. Validation Results (Executed After Final Code & `.env.example` Fix)
 
-- **Fix branch created:** `fix/phase34-security-admin-audit` (from `feature/phase34-intelligent-employee-memory` @ `9c016cb`).
+| Suite Run | Collected | Passed | Failed | Skipped | Blocked | Elapsed | Notes |
+|---|---:|---:|---:|---:|---:|---:|---|
+| Full Phase 36 + Phase 34 + Admin / Auth / API Regression (`test_phase36_security_admin_audit.py`, `test_phase34_neon_tenant_isolation.py`, `test_phase34_intelligent_employee_memory.py`, `test_phase21_auth_and_db.py`, `test_phase23_rag_chat.py`, `test_phase24_backend_apis.py`, `test_phase28_remediation.py`, `test_phase31_documents_and_onboarding.py`, `test_phase32_rag_citations_grounding.py`) | 68 | **68** | 0 | 0 | 0 | 31.18s | All 11 subtests also passed; zero real Neon/Gemini/Mem0 calls |
+| Phase 34/35 Sandbox Offline Harnesses (`Phase34_Sandbox/scripts/test_phase35_preflight_tls.py`, `Phase34_Sandbox/scripts/phase34_app_validation_harness.py`) | 6 | **6** | 0 | 0 | 0 | 4.05s | Confirms zero regressions in sandbox harnesses |
+
+---
+
+## 4. Branch & Pre-Existing Docs Status
+
+- **Fix branch:** `fix/phase34-security-admin-audit` (branched from `feature/phase34-intelligent-employee-memory` @ `9c016cb`).
 - **Pre-existing uncommitted docs preserved:** `PROJECT_KNOWLEDGE_BASE.md` and `docs/PHASE35_LIVE_NEON_APP_SMOKE_PLAN.md` remain preserved in the working tree as requested (not overwritten or committed to `feature/phase34-intelligent-employee-memory`).
-- **Push / Draft PR status:** **Not pushed and no draft PR created**, because the push/PR gate requires all checks passing and a clean repository, whereas:
-  1. `PROJECT_KNOWLEDGE_BASE.md` and `docs/PHASE35_LIVE_NEON_APP_SMOKE_PLAN.md` are preserved uncommitted in the working tree per Execution Rule 3;
-  2. `test_phase21_auth_and_db.py::test_05_audit_metadata_sanitizer_and_env_example` failed due to missing `.env.example` in the repository root;
-  3. `gh` CLI is not installed on this host and the agent sandbox has no outbound network access.
 
 ---
 
