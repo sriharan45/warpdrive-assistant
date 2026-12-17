@@ -20,6 +20,7 @@ from backend.memory_schemas import (
     MemoryRecordOut,
     MemoryUpdateRequest,
 )
+from backend.memory_budget import memory_api_budget_available, record_memory_api_usage
 from backend.memory_service import MemoryItem, resolve_current_date_iso
 from backend.models import User
 from backend.temporary_memory_service import TemporaryMemoryItem, TemporaryMemoryService
@@ -205,6 +206,16 @@ def create_my_memory(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Permanent memory store is not configured.",
             )
+        if not memory_api_budget_available(
+            session,
+            employee_id=current_user.id,
+            per_employee_limit=settings.memory_api_daily_calls_per_employee_limit,
+            global_daily_limit=settings.memory_api_daily_calls_global_limit,
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Daily employee-memory API budget has been reached. Try again tomorrow.",
+            )
         try:
             item = perm_svc.add_permanent_memory_explicit(
                 employee_id=str(current_user.id),
@@ -212,10 +223,27 @@ def create_my_memory(
                 current_date_iso=resolve_current_date_iso(),
                 infer=False,
             )
+            record_memory_api_usage(
+                session,
+                employee_id=current_user.id,
+                operation="write",
+                status="success" if item is not None else "error",
+            )
+            session.commit()
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
         except Exception as exc:
             logger.warning("Failed explicit permanent memory create: %s", type(exc).__name__)
+            try:
+                record_memory_api_usage(
+                    session,
+                    employee_id=current_user.id,
+                    operation="write",
+                    status="error",
+                )
+                session.commit()
+            except Exception:
+                session.rollback()
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Permanent memory store is currently unavailable.",
@@ -282,16 +310,44 @@ def update_my_memory(
                         status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                         detail="Permanent memory updates require 'content'.",
                     )
+                if not memory_api_budget_available(
+                    session,
+                    employee_id=current_user.id,
+                    per_employee_limit=settings.memory_api_daily_calls_per_employee_limit,
+                    global_daily_limit=settings.memory_api_daily_calls_global_limit,
+                ):
+                    raise HTTPException(
+                        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                        detail="Daily employee-memory API budget has been reached. Try again tomorrow.",
+                    )
                 try:
                     updated_perm = perm_svc.update_permanent_memory(
                         employee_id=str(current_user.id),
                         memory_id=memory_id,
                         text=body.content,
                     )
+                    if updated_perm is not None:
+                        record_memory_api_usage(
+                            session,
+                            employee_id=current_user.id,
+                            operation="update",
+                            status="success",
+                        )
+                        session.commit()
                 except ValueError as exc:
                     raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
                 except Exception as exc:
                     logger.warning("Failed updating permanent memory: %s", type(exc).__name__)
+                    try:
+                        record_memory_api_usage(
+                            session,
+                            employee_id=current_user.id,
+                            operation="update",
+                            status="error",
+                        )
+                        session.commit()
+                    except Exception:
+                        session.rollback()
                     raise HTTPException(
                         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                         detail="Permanent memory store is currently unavailable.",
