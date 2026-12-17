@@ -100,6 +100,14 @@ _GENERAL_TEMP_RECALL_RE = re.compile(
     re.IGNORECASE,
 )
 
+_LEAVE_READINESS_RE = re.compile(
+    r"\b(?:i\s+(?:am\s+)?(?:planning|plan|intend|want|hope|need|would\s+like)\b|"
+    r"can\s+i\s+take\b|my\s+(?:planned\s+)?leave\b)"
+    r".{0,100}\b(?:leave|vacation|time\s+off|pto)\b|"
+    r"\b(?:leave|vacation|time\s+off|pto)\b.{0,100}\b(?:my\s+tasks?|pending\s+work|workload|deadline)\b",
+    re.IGNORECASE,
+)
+
 
 def _stem_token(tok: str) -> str:
     if len(tok) >= 5 and tok.endswith("s") and not tok.endswith(("ss", "us", "is")):
@@ -141,25 +149,15 @@ def _to_item(row: TenantTemporaryMemory) -> TemporaryMemoryItem:
 def compute_temporary_expires_at(
     *,
     now: datetime,
-    default_days: int = 7,
+    default_days: int = 30,
     duration_days: int | None = None,
     event_at: datetime | None = None,
 ) -> datetime:
-    """Compute retention deadline honoring explicit durations AND keeping future events until day end."""
+    """Apply a strict 30-day maximum retention window; event dates never extend data retention."""
     now_utc = _as_utc(now) or utcnow()
-    if duration_days is not None:
-        bounded = max(1, min(int(duration_days), 365))
-        base_expiry = now_utc + timedelta(days=bounded)
-    else:
-        base_expiry = now_utc + timedelta(days=max(1, int(default_days)))
-
-    if event_at is not None:
-        ev_utc = _as_utc(event_at)
-        assert ev_utc is not None
-        # Future-dated tasks/events remain available until end of event day even if duration_days/default is shorter.
-        event_end = ev_utc.replace(hour=23, minute=59, second=59, microsecond=0)
-        return max(base_expiry, event_end)
-    return base_expiry
+    requested_days = duration_days if duration_days is not None else default_days
+    bounded_days = max(1, min(int(requested_days), 30))
+    return now_utc + timedelta(days=bounded_days)
 
 
 def format_temporary_memories_for_prompt(items: Sequence[TemporaryMemoryItem]) -> str:
@@ -187,7 +185,7 @@ class TemporaryMemoryService:
     def __init__(
         self,
         *,
-        default_retention_days: int = 7,
+        default_retention_days: int = 30,
         default_top_k: int = 5,
         cleanup_on_read: bool = True,
     ) -> None:
@@ -303,25 +301,21 @@ class TemporaryMemoryService:
 
         q_tokens = _content_tokens(query)
         is_general_recall = bool(_GENERAL_TEMP_RECALL_RE.search(query or ""))
+        is_leave_readiness = bool(_LEAVE_READINESS_RE.search(query or ""))
         q_lower = (query or "").lower()
 
-        scored_with_overlap: list[tuple[int, int, float, TemporaryMemoryItem]] = []
+        # Leave-readiness questions need task/work context even when the original task message
+        # contains no words in common with "leave" (e.g. "finish two tasks in 8 days").
+        scored: list[tuple[int, int, int, float, TemporaryMemoryItem]] = []
         for idx, item in enumerate(candidates):
             overlap = len(q_tokens & _item_search_tokens(item)) if q_tokens else 0
             recency_rank = -idx
-            scored_with_overlap.append((overlap, 0, float(recency_rank), item))
-
-        max_overlap = max((row[0] for row in scored_with_overlap), default=0)
-        scored: list[tuple[int, int, float, TemporaryMemoryItem]] = []
-        for overlap, _, recency_rank, item in scored_with_overlap:
-            # If any memories explicitly match query keywords, exclude zero-overlap memories.
-            if max_overlap > 0:
-                if overlap == 0:
-                    continue
-                scored.append((overlap, 0, recency_rank, item))
+            if is_leave_readiness and item.memory_type in {"task", "work_progress"}:
+                scored.append((1, overlap, 0, float(recency_rank), item))
                 continue
-
-            # Otherwise require explicit recall/timesheet/task-list intent to include recent items.
+            if overlap > 0:
+                scored.append((2 if is_leave_readiness else 0, overlap, 0, float(recency_rank), item))
+                continue
             if not is_general_recall:
                 continue
 
@@ -336,10 +330,10 @@ class TemporaryMemoryService:
                 "event",
             }:
                 type_boost = 1
-            scored.append((overlap, type_boost, recency_rank, item))
+            scored.append((0, 0, type_boost, float(recency_rank), item))
 
-        scored.sort(key=lambda t: (t[0], t[1], t[2]), reverse=True)
-        return [item for _, _, _, item in scored[:top_k]]
+        scored.sort(key=lambda row: (row[0], row[1], row[2], row[3]), reverse=True)
+        return [item for _, _, _, _, item in scored[:top_k]]
 
     def get_memory(
         self,
@@ -481,15 +475,20 @@ class TemporaryMemoryService:
         employee_id: str | uuid.UUID | None = None,
         now: datetime | None = None,
     ) -> int:
-        """Delete expired temporary memory rows inside the employee's isolated tenant DB."""
+        """Physically delete expired temporary memories and 30-day-old private recall notes."""
         now_utc = _as_utc(now) or utcnow()
         stmt = delete(TenantTemporaryMemory).where(TenantTemporaryMemory.expires_at <= now_utc)
+        notes_stmt = delete(TenantPrivateConversationNote).where(
+            TenantPrivateConversationNote.created_at <= now_utc - timedelta(days=30)
+        )
         if employee_id is not None:
             emp_uuid = _require_uuid(employee_id, "employee_id")
             stmt = stmt.where(TenantTemporaryMemory.employee_id == emp_uuid)
-        result = session.execute(stmt)
+            notes_stmt = notes_stmt.where(TenantPrivateConversationNote.employee_id == emp_uuid)
+        deleted_memories = session.execute(stmt)
+        deleted_notes = session.execute(notes_stmt)
         session.flush()
-        return int(result.rowcount or 0)
+        return int(deleted_memories.rowcount or 0) + int(deleted_notes.rowcount or 0)
 
     def record_private_conversation_note(
         self,

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import json
 import logging
 import re
@@ -134,6 +134,7 @@ class ClassificationResult:
     permanent_facts: list[str] = field(default_factory=list)
     temporary_items: list[TemporaryCandidate] = field(default_factory=list)
     used_llm: bool = False
+    llm_attempted: bool = False
 
 
 def prefilter_message(user_message: str) -> bool:
@@ -190,6 +191,7 @@ _MONTH_NAMES = {
 
 
 def _extract_rule_event_date(cleaned: str, date_iso: str) -> datetime | None:
+    """Resolve explicit and simple relative deadlines using the message's recorded date."""
     try:
         ref = date.fromisoformat(date_iso[:10])
     except ValueError:
@@ -218,6 +220,29 @@ def _extract_rule_event_date(cleaned: str, date_iso: str) -> datetime | None:
                 candidate = date(year + 1, month, day)
             except ValueError:
                 return None
+        return datetime(candidate.year, candidate.month, candidate.day, 12, 0, 0, tzinfo=timezone.utc)
+
+    relative_match = re.search(r"\b(?:in|after|within)\s*(\d{1,3})\s*(days?|weeks?)\b", cleaned, re.IGNORECASE)
+    if relative_match:
+        amount = int(relative_match.group(1))
+        unit = relative_match.group(2).lower()
+        days = amount * (7 if unit.startswith("week") else 1)
+        if 0 <= days <= 365:
+            candidate = ref + timedelta(days=days)
+            return datetime(candidate.year, candidate.month, candidate.day, 12, 0, 0, tzinfo=timezone.utc)
+
+    weekday_match = re.search(
+        r"\b(by|before|on|next)\s+(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b",
+        cleaned,
+        re.IGNORECASE,
+    )
+    if weekday_match:
+        weekdays = {"monday": 0, "tuesday": 1, "wednesday": 2, "thursday": 3, "friday": 4, "saturday": 5, "sunday": 6}
+        prefix = weekday_match.group(1).lower()
+        days_ahead = (weekdays[weekday_match.group(2).lower()] - ref.weekday()) % 7
+        if prefix == "next" and days_ahead == 0:
+            days_ahead = 7
+        candidate = ref + timedelta(days=days_ahead)
         return datetime(candidate.year, candidate.month, candidate.day, 12, 0, 0, tzinfo=timezone.utc)
     return None
 
@@ -352,7 +377,8 @@ class MemoryClassifier:
             cls_raw = "NONE"
 
         if cls_raw == "NONE":
-            return ClassificationResult(classification="NONE", used_llm=True)
+            return ClassificationResult(classification="NONE", used_llm=True,
+                llm_attempted=True)
 
         if cls_raw == "PERMANENT":
             raw_facts = data.get("permanent_facts") or []
@@ -364,8 +390,10 @@ class MemoryClassifier:
             if not facts and _is_safe_memory_text(cleaned_message):
                 facts = [cleaned_message]
             if not facts:
-                return ClassificationResult(classification="NONE", used_llm=True)
-            return ClassificationResult(classification="PERMANENT", permanent_facts=facts, used_llm=True)
+                return ClassificationResult(classification="NONE", used_llm=True,
+                llm_attempted=True)
+            return ClassificationResult(classification="PERMANENT", permanent_facts=facts, used_llm=True,
+                llm_attempted=True)
 
         duration_match = _EXPLICIT_DURATION_RE.search(cleaned_message)
         explicit_days_hint = max(1, min(int(duration_match.group(1)), 365)) if duration_match else None
@@ -402,8 +430,10 @@ class MemoryClassifier:
             )
 
         if not items:
-            return ClassificationResult(classification="NONE", used_llm=True)
-        return ClassificationResult(classification="TEMPORARY", temporary_items=items, used_llm=True)
+            return ClassificationResult(classification="NONE", used_llm=True,
+                llm_attempted=True)
+        return ClassificationResult(classification="TEMPORARY", temporary_items=items, used_llm=True,
+                llm_attempted=True)
 
     def classify(
         self,
@@ -411,6 +441,7 @@ class MemoryClassifier:
         *,
         current_date_iso: str | None = None,
         active_temporary_memories: Sequence[TemporaryMemoryItem] = (),
+        use_llm: bool | None = None,
     ) -> ClassificationResult:
         """Classify a user message into PERMANENT, TEMPORARY, or NONE cleanly and safely."""
         if not prefilter_message(user_message):
@@ -419,7 +450,9 @@ class MemoryClassifier:
         cleaned = " ".join((user_message or "").split()).strip()
         date_iso = resolve_current_date_iso(current_date_iso)
 
-        if self._json_caller is None and not self._api_key:
+        llm_is_configured = self._json_caller is not None or bool(self._api_key)
+        should_call_llm = llm_is_configured if use_llm is None else (bool(use_llm) and llm_is_configured)
+        if not should_call_llm:
             return self._rule_fallback(cleaned, date_iso)
 
         existing_summary = "\n".join(
@@ -437,4 +470,11 @@ class MemoryClassifier:
             return self._parse_json_response(raw_json, cleaned_message=cleaned)
         except Exception as exc:
             logger.warning("Memory classifier fell back to deterministic rules: %s", type(exc).__name__)
-            return self._rule_fallback(cleaned, date_iso)
+            fallback = self._rule_fallback(cleaned, date_iso)
+            return ClassificationResult(
+                classification=fallback.classification,
+                permanent_facts=fallback.permanent_facts,
+                temporary_items=fallback.temporary_items,
+                used_llm=False,
+                llm_attempted=True,
+            )

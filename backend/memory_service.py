@@ -44,6 +44,20 @@ _FIRST_PERSON_OR_PLAN_SIGNAL_RE = re.compile(
     re.IGNORECASE,
 )
 
+_PERSONAL_MEMORY_RECALL_RE = re.compile(
+    r"\b(?:who\s+am\s+i|what\s+(?:is|are)\s+my\s+(?:name|role|job|team|department|manager|preferences?)|"
+    r"what\s+do\s+you\s+(?:know|remember)\s+about\s+me|"
+    r"what\s+did\s+i\s+(?:tell|say|mention)\s+you|"
+    r"what\s+have\s+i\s+(?:told|said|mentioned)|"
+    r"do\s+you\s+remember\s+when|earlier\s+conversation|previous\s+conversation|past\s+conversation)\b",
+    re.IGNORECASE,
+)
+
+
+def should_search_mem0_for_question(question: str) -> bool:
+    """Limit Mem0 semantic search (and its Gemini embedding request) to personal-memory recall intent."""
+    return bool(_PERSONAL_MEMORY_RECALL_RE.search(question or ""))
+
 EMPLOYEE_MEMORY_EXTRACTION_INSTRUCTIONS = (
     "Extract ONLY personal facts, plans, preferences, schedules, pending tasks, role/team details, "
     "and personal context explicitly stated by the employee.\n"
