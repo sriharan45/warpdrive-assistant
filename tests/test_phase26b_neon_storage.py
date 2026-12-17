@@ -42,6 +42,7 @@ from backend.models import (
     User,
 )
 from backend.security import hash_password
+from tests.tenant_test_helpers import TEST_TENANT_ENCRYPTION_KEY, seed_test_tenant_databases
 from backend.storage import (
     InvalidUploadError,
     MAX_UPLOAD_FILE_BYTES,
@@ -274,6 +275,7 @@ class TestPhase26BLifecycleIntegrationAndBoundary(unittest.TestCase):
                 "LLM_PROVIDER": "tinylm",
                 "CHUNK_SIZE": "320",
                 "CHUNK_OVERLAP": "60",
+                "TENANT_SECRET_ENCRYPTION_KEY": TEST_TENANT_ENCRYPTION_KEY,
             },
         )
         self.env_patch.start()
@@ -297,6 +299,7 @@ class TestPhase26BLifecycleIntegrationAndBoundary(unittest.TestCase):
             )
             s.add_all([admin, emp])
             s.commit()
+        seed_test_tenant_databases(factory, self.tmp_path)
         engine.dispose()
 
         self.settings = load_backend_settings()

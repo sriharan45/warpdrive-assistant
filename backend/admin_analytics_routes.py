@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from backend.auth_dependencies import require_admin
 from backend.config import BackendSettings
 from backend.database import get_db_session
-from backend.models import AuditLog, Document, Feedback, Invitation, Message, UsageEvent, User, utcnow
+from backend.models import AuditLog, Document, Invitation, UsageEvent, User, utcnow
 from backend.security import ensure_utc
 
 
@@ -175,13 +175,19 @@ def get_admin_overview(
         session.scalar(select(func.count()).select_from(Document).where(Document.status == "failed")) or 0
     )
     total_questions = int(
-        session.scalar(select(func.count()).select_from(Message).where(Message.role == "user")) or 0
+        session.scalar(select(func.count()).select_from(UsageEvent)) or 0
     )
     helpful_fb = int(
-        session.scalar(select(func.count()).select_from(Feedback).where(Feedback.rating == "helpful")) or 0
+        session.scalar(
+            select(func.count()).select_from(UsageEvent).where(UsageEvent.feedback_rating == "helpful")
+        )
+        or 0
     )
     unhelpful_fb = int(
-        session.scalar(select(func.count()).select_from(Feedback).where(Feedback.rating == "unhelpful")) or 0
+        session.scalar(
+            select(func.count()).select_from(UsageEvent).where(UsageEvent.feedback_rating == "unhelpful")
+        )
+        or 0
     )
 
     recent_rows = session.execute(
@@ -269,10 +275,16 @@ def get_admin_analytics(
         )
 
     helpful_fb = int(
-        session.scalar(select(func.count()).select_from(Feedback).where(Feedback.rating == "helpful")) or 0
+        session.scalar(
+            select(func.count()).select_from(UsageEvent).where(UsageEvent.feedback_rating == "helpful")
+        )
+        or 0
     )
     unhelpful_fb = int(
-        session.scalar(select(func.count()).select_from(Feedback).where(Feedback.rating == "unhelpful")) or 0
+        session.scalar(
+            select(func.count()).select_from(UsageEvent).where(UsageEvent.feedback_rating == "unhelpful")
+        )
+        or 0
     )
 
     docs = session.scalars(select(Document)).all()

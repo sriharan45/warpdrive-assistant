@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from itertools import combinations
 import re
 
@@ -16,6 +17,7 @@ from backend.llm_provider import (
     LLMProviderConfigError,
     ModelProvider,
 )
+from backend.memory_classifier import prefilter_message
 from backend.memory_service import (
     EmployeeMemoryService,
     MemoryItem,
@@ -25,6 +27,11 @@ from backend.memory_service import (
 )
 from backend.rag_context import BuiltRAGContext, CitationItem, RetrievedChunk, build_rag_context
 from backend.retrieval import VectorRetriever
+from backend.temporary_memory_service import (
+    TemporaryMemoryItem,
+    TemporaryMemoryService,
+    format_temporary_memories_for_prompt,
+)
 
 
 NO_EVIDENCE_RESPONSE = (
@@ -499,7 +506,7 @@ _POLICY_QUESTION_HINT_RE = re.compile(
 def _is_personal_statement_for_memory(question: str) -> bool:
     """Return True when input is a declarative personal statement/plan rather than a policy query."""
     cleaned = " ".join((question or "").split()).strip()
-    if not should_consider_for_memory(cleaned):
+    if not (should_consider_for_memory(cleaned) or prefilter_message(cleaned)):
         return False
     if "?" in cleaned:
         return False
@@ -874,10 +881,14 @@ def run_rag_answer_pipeline(
     temperature: float = 0.1,
     seed: int | None = 42,
     memory_service: EmployeeMemoryService | None = None,
+    temporary_memory_service: TemporaryMemoryService | None = None,
+    tenant_session: Session | None = None,
     employee_id: str | None = None,
     memory_top_k: int = 5,
+    temporary_memory_top_k: int = 5,
     memory_min_score: float = 0.35,
     current_date_iso: str | None = None,
+    now_utc: datetime | None = None,
 ) -> RAGAnswerResult:
     """Handle conversational/security gates, retrieve grounded evidence & personal memory, and generate an answer."""
     if _is_prompt_injection_attempt(question):
@@ -950,10 +961,25 @@ def run_rag_answer_pipeline(
             # Fail safely if memory service/DB/embedder is temporarily unavailable; never block RAG.
             retrieved_memories = []
 
-    date_iso = resolve_current_date_iso(current_date_iso)
-    is_personal_note = bool(memory_service is not None and _is_personal_statement_for_memory(question))
+    retrieved_temp_memories: list[TemporaryMemoryItem] = []
+    if temporary_memory_service is not None and tenant_session is not None and employee_id:
+        try:
+            retrieved_temp_memories = temporary_memory_service.search_relevant_memories(
+                tenant_session,
+                employee_id=str(employee_id),
+                query=retrieval_query,
+                limit=temporary_memory_top_k,
+                now=now_utc,
+            )
+        except Exception:
+            # Fail safely if temporary memory table/DB query fails; never block RAG.
+            retrieved_temp_memories = []
 
-    if not built.has_evidence and not retrieved_memories and not is_personal_note:
+    date_iso = resolve_current_date_iso(current_date_iso)
+    memory_feature_active = memory_service is not None or temporary_memory_service is not None
+    is_personal_note = bool(memory_feature_active and _is_personal_statement_for_memory(question))
+
+    if not built.has_evidence and not retrieved_memories and not retrieved_temp_memories and not is_personal_note:
         return RAGAnswerResult(
             answer_text=NO_EVIDENCE_RESPONSE,
             has_evidence=False,
@@ -973,11 +999,15 @@ def run_rag_answer_pipeline(
         raise LLMProviderConfigError("Configured LLM provider is not available or missing credentials.")
 
     memory_context_str = format_memories_for_prompt(retrieved_memories)
+    temp_memory_context_str = format_temporary_memories_for_prompt(retrieved_temp_memories)
     memory_texts = [item.memory for item in retrieved_memories if item.memory]
+    temp_memory_texts = [item.memory_content for item in retrieved_temp_memories if item.memory_content]
+    all_memory_texts = memory_texts + temp_memory_texts
+
     if is_personal_note:
         note_line = " ".join((question or "").split()).strip()
         if note_line:
-            memory_texts.append(note_line)
+            all_memory_texts.append(note_line)
             current_note_block = f"[Current employee note submitted today ({date_iso})] {note_line}"
             memory_context_str = (
                 f"{memory_context_str}\n{current_note_block}".strip()
@@ -991,6 +1021,7 @@ def run_rag_answer_pipeline(
         context_text=built.context_text if built.has_evidence else "",
         history=history,
         memory_context=memory_context_str,
+        temporary_memory_context=temp_memory_context_str,
         current_date_iso=date_iso,
         max_output_tokens=max_output_tokens,
         temperature=temperature,
@@ -1008,7 +1039,7 @@ def run_rag_answer_pipeline(
     # Suppress empty [SOURCES: NONE] as a refusal ONLY when no personal memory context was active;
     # if [SOURCES: NONE] appears alongside refusal phrasing, still mark no_evidence.
     if not is_refusal and had_sources_tag and not explicit_indices:
-        if not memory_texts or _REFUSAL_HINT_RE.search(final_answer):
+        if not all_memory_texts or _REFUSAL_HINT_RE.search(final_answer):
             is_refusal = True
 
     allow_arithmetic_sum = bool(
@@ -1022,7 +1053,7 @@ def run_rag_answer_pipeline(
             final_answer,
             built.included_chunks,
             allow_arithmetic_sum=allow_arithmetic_sum,
-            memory_texts=memory_texts,
+            memory_texts=all_memory_texts,
         )
         if unverified_refusal:
             is_refusal = True
@@ -1053,7 +1084,7 @@ def run_rag_answer_pipeline(
     else:
         selected_citations = []
 
-    doc_grounded = bool(built.has_evidence and (selected_citations or not memory_texts))
+    doc_grounded = bool(built.has_evidence and (selected_citations or not all_memory_texts))
 
     return RAGAnswerResult(
         answer_text=final_answer,

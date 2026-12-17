@@ -443,7 +443,7 @@ class Feedback(Base):
 
 
 class UsageEvent(Base):
-    """Provider token usage, latency, and status telemetry for chat requests."""
+    """Provider token usage, latency, and aggregate status telemetry (no chat text or cross-DB FKs)."""
 
     __tablename__ = "usage_events"
     __table_args__ = (
@@ -454,8 +454,13 @@ class UsageEvent(Base):
         CheckConstraint("latency_ms >= 0", name="usage_event_latency_non_negative"),
         CheckConstraint("input_tokens IS NULL OR input_tokens >= 0", name="usage_event_in_tok_non_neg"),
         CheckConstraint("output_tokens IS NULL OR output_tokens >= 0", name="usage_event_out_tok_non_neg"),
+        CheckConstraint(
+            "feedback_rating IS NULL OR feedback_rating IN ('helpful', 'unhelpful')",
+            name="usage_event_feedback_rating_valid",
+        ),
         Index("ix_usage_events_emp_created", "employee_id", "created_at"),
         Index("ix_usage_events_provider_status", "provider", "status"),
+        Index("ix_usage_events_emp_msg", "employee_id", "message_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -465,15 +470,14 @@ class UsageEvent(Base):
         index=True,
         nullable=False,
     )
+    # Opaque tenant conversation/message identifiers (no FK to central conversations/messages tables).
     conversation_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True),
-        ForeignKey("conversations.id", ondelete="SET NULL"),
         index=True,
         nullable=True,
     )
     message_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True),
-        ForeignKey("messages.id", ondelete="SET NULL"),
         nullable=True,
     )
     provider: Mapped[str] = mapped_column(String(64), nullable=False)
@@ -482,6 +486,7 @@ class UsageEvent(Base):
     output_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     latency_ms: Mapped[int] = mapped_column(Integer, nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False)
+    feedback_rating: Mapped[str | None] = mapped_column(String(16), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow, server_default=func.now(), index=True
     )
@@ -519,4 +524,104 @@ class DocumentBlob(Base):
     checksum_sha256: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow, server_default=func.now()
+    )
+
+
+class EmployeeTenantDatabase(Base):
+    """Control-plane registry mapping an active employee to their dedicated Neon project/DB (Phase 34)."""
+
+    __tablename__ = "employee_tenant_databases"
+    __table_args__ = (
+        CheckConstraint(
+            "provisioning_status IN ('pending', 'provisioning', 'ready', 'failed', 'suspended')",
+            name="emp_tenant_db_prov_status_valid",
+        ),
+        CheckConstraint(
+            "access_status IN ('active', 'suspended')",
+            name="emp_tenant_db_access_status_valid",
+        ),
+        Index("ix_emp_tenant_db_status_access", "provisioning_status", "access_status"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    employee_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        unique=True,
+        index=True,
+        nullable=False,
+    )
+    neon_project_id: Mapped[str | None] = mapped_column(String(128), unique=True, nullable=True)
+    neon_branch_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    neon_endpoint_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    neon_database_name: Mapped[str] = mapped_column(
+        String(128), nullable=False, default="neondb", server_default=text("'neondb'")
+    )
+    neon_role_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    encrypted_connection_uri: Mapped[str | None] = mapped_column(Text, nullable=True)
+    schema_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    provisioning_status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="pending", server_default=text("'pending'")
+    )
+    access_status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="active", server_default=text("'active'")
+    )
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    provisioned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    suspended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow, server_default=func.now()
+    )
+
+
+class TenantProvisioningJob(Base):
+    """Durable idempotent outbox for provisioning and reconciling per-employee Neon databases."""
+
+    __tablename__ = "tenant_provisioning_jobs"
+    __table_args__ = (
+        CheckConstraint(
+            "job_type IN ('provision', 'migrate', 'reconcile')",
+            name="tenant_prov_job_type_valid",
+        ),
+        CheckConstraint(
+            "status IN ('pending', 'in_progress', 'completed', 'failed')",
+            name="tenant_prov_job_status_valid",
+        ),
+        CheckConstraint("attempts >= 0", name="tenant_prov_job_attempts_non_neg"),
+        Index("ix_tenant_prov_jobs_status_retry", "status", "next_retry_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    employee_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    tenant_db_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("employee_tenant_databases.id", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    idempotency_key: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
+    job_type: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="provision", server_default=text("'provision'")
+    )
+    status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="pending", server_default=text("'pending'")
+    )
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    next_retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow, server_default=func.now()
     )

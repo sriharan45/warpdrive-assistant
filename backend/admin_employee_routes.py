@@ -22,6 +22,7 @@ from backend.auth_schemas import (
 from backend.config import BackendSettings
 from backend.database import get_db_session
 from backend.models import Invitation, RefreshToken, User, utcnow
+from backend.tenant_provisioning_service import TenantProvisioningService
 from backend.security import (
     ensure_utc,
     generate_activation_code,
@@ -318,6 +319,7 @@ def revoke_employee_activation(
 @admin_employee_router.post("/{user_id}/suspend", response_model=AdminEmployeeRecord)
 def suspend_employee(
     user_id: uuid.UUID,
+    request: Request,
     admin_user: User = Depends(require_admin),
     session: Session = Depends(get_db_session),
 ) -> AdminEmployeeRecord:
@@ -337,6 +339,8 @@ def suspend_employee(
         .where(RefreshToken.user_id == emp.id, RefreshToken.revoked_at.is_(None))
         .values(revoked_at=now)
     )
+    # Block tenant DB access without deleting the Neon project or stored employee data.
+    TenantProvisioningService.suspend_tenant_access(session, employee_id=emp.id, now=now)
     _record_audit(
         session,
         action="employee.suspended",
@@ -346,6 +350,11 @@ def suspend_employee(
         metadata={"employee_email": emp.email},
     )
     session.commit()
+
+    tenant_manager = getattr(request.app.state, "tenant_client_manager", None)
+    if tenant_manager is not None and hasattr(tenant_manager, "evict_tenant"):
+        tenant_manager.evict_tenant(emp.id)
+
     return _user_to_employee_record(emp)
 
 
@@ -365,6 +374,7 @@ def reactivate_employee(
     now = utcnow()
     emp.is_active = True
     emp.updated_at = now
+    TenantProvisioningService.reactivate_tenant_access(session, employee_id=emp.id, now=now)
     _record_audit(
         session,
         action="employee.reactivated",

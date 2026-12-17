@@ -15,9 +15,13 @@ from backend.database import check_db_health, create_db_engine, create_session_f
 from backend.email_service import DevelopmentInvitationDelivery
 from backend.embeddings import create_embedding_provider
 from backend.llm_provider import create_llm_provider
-from backend.memory_service import create_memory_service
+from backend.memory_classifier import MemoryClassifier
+from backend.neon_client import NeonManagementClient
 from backend.security import LoginRateLimiter, SlidingWindowRateLimiter
 from backend.storage import CloudflareR2Storage, LocalDocumentStorage, NeonDocumentStorage
+from backend.temporary_memory_service import TemporaryMemoryService
+from backend.tenant_provisioning_service import TenantProvisioningDispatcher, TenantProvisioningService
+from backend.tenant_router import TenantClientManager
 
 
 logger = logging.getLogger("tinylm.backend")
@@ -106,6 +110,11 @@ def create_lifespan(
         app.state.llm_error = None
         app.state.memory_service = None
         app.state.memory_error = None
+        app.state.temporary_memory_service = None
+        app.state.memory_classifier = None
+        app.state.tenant_client_manager = None
+        app.state.tenant_provisioning_service = None
+        app.state.tenant_provisioning_dispatcher = None
 
         if resolved_settings.database_url:
             try:
@@ -200,21 +209,71 @@ def create_lifespan(
             app.state.llm_provider = None
             app.state.llm_error = "LLM provider is not configured."
 
-        try:
-            app.state.memory_service = create_memory_service(resolved_settings)
-            if app.state.memory_service is not None:
-                logger.info(
-                    "Initialized employee memory service (collection=%s).",
-                    resolved_settings.memory_collection_name,
+        neon_client = None
+        if resolved_settings.neon_api_key:
+            try:
+                neon_client = NeonManagementClient(
+                    api_key=resolved_settings.neon_api_key,
+                    base_url=resolved_settings.neon_api_base_url,
+                    org_id=resolved_settings.neon_org_id,
+                    region_id=resolved_settings.neon_region_id,
+                    pg_version=resolved_settings.neon_pg_version,
+                    timeout_seconds=resolved_settings.neon_timeout_seconds,
+                    readiness_timeout_seconds=resolved_settings.neon_readiness_timeout_seconds,
+                    readiness_poll_interval_seconds=resolved_settings.neon_readiness_poll_interval_seconds,
                 )
-        except Exception as exc:
-            logger.warning("Employee memory service not active at startup: %s", type(exc).__name__)
-            app.state.memory_service = None
-            app.state.memory_error = "Employee memory service is unavailable."
+            except Exception as exc:
+                logger.warning("Neon provisioning client not active at startup: %s", type(exc).__name__)
+                neon_client = None
+
+        prov_service = TenantProvisioningService(
+            neon_client=neon_client,
+            encryption_key=resolved_settings.tenant_secret_encryption_key,
+            lease_seconds=resolved_settings.tenant_provisioning_lease_seconds,
+        )
+        app.state.tenant_provisioning_service = prov_service
+        app.state.tenant_client_manager = TenantClientManager(settings=resolved_settings)
+
+        if (
+            resolved_settings.tenant_provisioning_dispatcher_enabled
+            and neon_client is not None
+            and app.state.db_session_factory is not None
+        ):
+            dispatcher = TenantProvisioningDispatcher(
+                session_factory=app.state.db_session_factory,
+                provisioning_service=prov_service,
+                poll_interval_seconds=resolved_settings.tenant_provisioning_dispatch_interval_seconds,
+            )
+            dispatcher.start()
+            app.state.tenant_provisioning_dispatcher = dispatcher
+
+        if resolved_settings.memory_enabled:
+            app.state.temporary_memory_service = TemporaryMemoryService(
+                default_retention_days=resolved_settings.temporary_memory_default_days,
+                default_top_k=resolved_settings.temporary_memory_top_k,
+                cleanup_on_read=resolved_settings.temporary_memory_cleanup_on_read,
+            )
+            app.state.memory_classifier = MemoryClassifier(
+                gemini_api_key=resolved_settings.gemini_api_key,
+                gemini_model=(resolved_settings.memory_model or resolved_settings.gemini_model),
+                timeout_seconds=resolved_settings.gemini_timeout_seconds,
+            )
+            logger.info(
+                "Initialized per-employee tenant memory router (max_cached_clients=%s).",
+                resolved_settings.tenant_pool_max_cached_clients,
+            )
 
         try:
             yield
         finally:
+            active_dispatcher = getattr(app.state, "tenant_provisioning_dispatcher", None)
+            app.state.tenant_provisioning_dispatcher = None
+            if active_dispatcher is not None:
+                try:
+                    active_dispatcher.stop(timeout=2.0)
+                except Exception as exc:
+                    logger.warning("Error stopping tenant provisioning dispatcher: %s", type(exc).__name__)
+
             active_engine = getattr(app.state, "engine", None)
             app.state.engine = None
             if active_engine is not None:
@@ -224,13 +283,17 @@ def create_lifespan(
                 except Exception as exc:
                     logger.warning("Error unloading engine during shutdown: %s", type(exc).__name__)
 
-            active_memory_service = getattr(app.state, "memory_service", None)
+            active_tenant_manager = getattr(app.state, "tenant_client_manager", None)
+            app.state.tenant_client_manager = None
+            app.state.tenant_provisioning_service = None
             app.state.memory_service = None
-            if active_memory_service is not None and hasattr(active_memory_service, "close"):
+            app.state.temporary_memory_service = None
+            app.state.memory_classifier = None
+            if active_tenant_manager is not None and hasattr(active_tenant_manager, "close_all"):
                 try:
-                    active_memory_service.close()
+                    active_tenant_manager.close_all()
                 except Exception as exc:
-                    logger.warning("Error closing memory service during shutdown: %s", type(exc).__name__)
+                    logger.warning("Error closing tenant client manager during shutdown: %s", type(exc).__name__)
 
             active_db_engine = getattr(app.state, "db_engine", None)
             app.state.db_engine = None

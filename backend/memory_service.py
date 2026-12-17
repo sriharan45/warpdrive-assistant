@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
+import hashlib
 import html
 import logging
 import os
@@ -58,6 +59,23 @@ EMPLOYEE_MEMORY_EXTRACTION_INSTRUCTIONS = (
 )
 
 
+_SENSITIVE_SECRET_RE = re.compile(
+    r"(?:"
+    r"\b(?:my\s+)?(?:password|passcode|pin|secret\s*key|api\s*key|access\s*token|refresh\s*token|jwt|bearer\s+token)\s*(?:is|=|:)\s*\S+|"
+    r"\bAIza[0-9A-Za-z_\-]{20,}\b|"
+    r"\bsk-[0-9A-Za-z_\-]{16,}\b|"
+    r"\bgh[pousr]_[0-9A-Za-z]{20,}\b|"
+    r"-----BEGIN\s+(?:RSA\s+|EC\s+|OPENSSH\s+)?PRIVATE\s+KEY-----"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def contains_sensitive_secret(text: str) -> bool:
+    """Return True if text appears to contain passwords, API keys, JWTs, or private keys."""
+    return bool(_SENSITIVE_SECRET_RE.search(text or ""))
+
+
 @dataclass(frozen=True)
 class MemoryItem:
     """Normalized memory entry retrieved for a specific employee."""
@@ -66,6 +84,8 @@ class MemoryItem:
     memory: str
     score: float | None = None
     recorded_date: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
 
 
 class EmployeeMemoryService(Protocol):
@@ -143,6 +163,8 @@ def should_consider_for_memory(user_message: str) -> bool:
         return False
     if any(pattern.search(cleaned) for pattern in _PROMPT_INJECTION_PATTERNS):
         return False
+    if contains_sensitive_secret(cleaned):
+        return False
     # Skip pure non-personal questions unless first-person/plan/personal context signals appear.
     if cleaned.endswith("?") and not _FIRST_PERSON_OR_PLAN_SIGNAL_RE.search(cleaned):
         return False
@@ -190,12 +212,17 @@ class Mem0EmployeeMemoryService:
         self._default_min_score = max(0.0, min(1.0, float(default_min_score)))
 
     @classmethod
-    def from_settings(cls, settings: BackendSettings) -> "Mem0EmployeeMemoryService":
-        """Build a Mem0 OSS client configured exclusively with Gemini + PostgreSQL pgvector."""
+    def from_database_url(
+        cls,
+        *,
+        database_url: str,
+        settings: BackendSettings,
+    ) -> "Mem0EmployeeMemoryService":
+        """Build a Mem0 OSS client scoped strictly to one tenant PostgreSQL database URI."""
         api_key = (settings.gemini_api_key or "").strip()
         if not api_key:
             raise ValueError("GEMINI_API_KEY is required to initialize Mem0 employee memory.")
-        pg_dsn = _to_psycopg_dsn(settings.database_url)
+        pg_dsn = _to_psycopg_dsn(database_url)
 
         mem0_dir = _ensure_writable_mem0_dir(settings.memory_dir)
         os.environ["MEM0_DIR"] = str(mem0_dir)
@@ -216,11 +243,13 @@ class Mem0EmployeeMemoryService:
         if not embed_model.startswith("models/"):
             embed_model = f"models/{embed_model}"
 
+        tenant_suffix = hashlib.sha256(pg_dsn.encode("utf-8")).hexdigest()[:16]
+        history_db = mem0_dir / f"mem0_history_{tenant_suffix}.db"
+
         config_dict: dict[str, Any] = {
             "version": "v1.1",
-            "custom_fact_extraction_prompt": None,
             "custom_instructions": EMPLOYEE_MEMORY_EXTRACTION_INSTRUCTIONS,
-            "history_db_path": str(mem0_dir / "mem0_history.db"),
+            "history_db_path": str(history_db),
             "llm": {
                 "provider": "gemini",
                 "config": {
@@ -251,8 +280,6 @@ class Mem0EmployeeMemoryService:
                 },
             },
         }
-        # custom_fact_extraction_prompt=None is omitted unless customized; keep config minimal.
-        config_dict.pop("custom_fact_extraction_prompt", None)
 
         memory_client = Memory.from_config(config_dict)
         return cls(
@@ -261,30 +288,18 @@ class Mem0EmployeeMemoryService:
             default_min_score=settings.memory_min_score,
         )
 
-    def search_memories(
+    @classmethod
+    def from_settings(cls, settings: BackendSettings) -> "Mem0EmployeeMemoryService":
+        """Build a Mem0 OSS client from explicit BackendSettings (used with tenant DB URLs)."""
+        return cls.from_database_url(database_url=settings.database_url or "", settings=settings)
+
+    def _normalize_entries(
         self,
+        raw: Any,
         *,
-        employee_id: str,
-        query: str,
-        limit: int | None = None,
+        eid: str,
         min_score: float | None = None,
     ) -> list[MemoryItem]:
-        """Search memories strictly scoped to the authenticated employee."""
-        eid = _require_employee_id(employee_id)
-        trimmed = (query or "").strip()
-        if not trimmed:
-            return []
-
-        top_k = max(1, int(limit if limit is not None else self._default_top_k))
-        threshold = float(min_score if min_score is not None else self._default_min_score)
-
-        raw = self._memory.search(
-            query=trimmed,
-            top_k=top_k,
-            filters={"user_id": eid},
-            threshold=threshold,
-        )
-        entries: list[Any]
         if isinstance(raw, Mapping):
             entries = list(raw.get("results") or [])
         elif isinstance(raw, list):
@@ -320,7 +335,7 @@ class Mem0EmployeeMemoryService:
 
             raw_score = entry.get("score")
             parsed_score = float(raw_score) if isinstance(raw_score, (int, float)) else None
-            if parsed_score is not None and parsed_score < threshold:
+            if min_score is not None and parsed_score is not None and parsed_score < min_score:
                 continue
 
             items.append(
@@ -329,9 +344,148 @@ class Mem0EmployeeMemoryService:
                     memory=memory_text,
                     score=parsed_score,
                     recorded_date=str(recorded_date) if recorded_date else None,
+                    created_at=str(entry["created_at"]) if entry.get("created_at") else None,
+                    updated_at=str(entry["updated_at"]) if entry.get("updated_at") else None,
                 )
             )
-        return items[:top_k]
+        return items
+
+    def search_memories(
+        self,
+        *,
+        employee_id: str,
+        query: str,
+        limit: int | None = None,
+        min_score: float | None = None,
+    ) -> list[MemoryItem]:
+        """Search memories strictly scoped to the authenticated employee."""
+        eid = _require_employee_id(employee_id)
+        trimmed = (query or "").strip()
+        if not trimmed:
+            return []
+
+        top_k = max(1, int(limit if limit is not None else self._default_top_k))
+        threshold = float(min_score if min_score is not None else self._default_min_score)
+
+        raw = self._memory.search(
+            query=trimmed,
+            top_k=top_k,
+            filters={"user_id": eid},
+            threshold=threshold,
+        )
+        return self._normalize_entries(raw, eid=eid, min_score=threshold)[:top_k]
+
+    def list_permanent_memories(
+        self,
+        *,
+        employee_id: str,
+        limit: int = 50,
+    ) -> list[MemoryItem]:
+        """List permanent memories strictly owned by the authenticated employee."""
+        eid = _require_employee_id(employee_id)
+        top_k = max(1, min(int(limit), 100))
+        raw = self._memory.get_all(filters={"user_id": eid}, top_k=top_k)
+        return self._normalize_entries(raw, eid=eid)[:top_k]
+
+    def get_permanent_memory(
+        self,
+        *,
+        employee_id: str,
+        memory_id: str,
+    ) -> MemoryItem | None:
+        """Fetch a single permanent memory only if owned by the authenticated employee."""
+        eid = _require_employee_id(employee_id)
+        mid = str(memory_id or "").strip()
+        if not mid:
+            return None
+        raw = self._memory.get(mid)
+        if not isinstance(raw, Mapping):
+            return None
+        items = self._normalize_entries([raw], eid=eid)
+        # Require explicit user_id match on direct get() because Mem0 get() is global by ID.
+        entry_user = raw.get("user_id")
+        meta = raw.get("metadata") if isinstance(raw.get("metadata"), Mapping) else {}
+        meta_user = meta.get("user_id")
+        owner = str(entry_user or meta_user or "").strip()
+        if owner != eid:
+            return None
+        return items[0] if items else None
+
+    def update_permanent_memory(
+        self,
+        *,
+        employee_id: str,
+        memory_id: str,
+        text: str,
+    ) -> MemoryItem | None:
+        """Update an existing permanent memory only after verifying employee ownership."""
+        eid = _require_employee_id(employee_id)
+        cleaned = " ".join((text or "").split()).strip()
+        if not cleaned:
+            raise ValueError("Memory content cannot be empty.")
+        if contains_sensitive_secret(cleaned):
+            raise ValueError("Sensitive credentials or secrets cannot be stored in memory.")
+
+        existing = self.get_permanent_memory(employee_id=eid, memory_id=memory_id)
+        if existing is None:
+            return None
+
+        self._memory.update(existing.id, text=cleaned)
+        refreshed = self.get_permanent_memory(employee_id=eid, memory_id=existing.id)
+        return refreshed or MemoryItem(
+            id=existing.id,
+            memory=cleaned,
+            recorded_date=existing.recorded_date,
+            created_at=existing.created_at,
+            updated_at=existing.updated_at,
+        )
+
+    def delete_permanent_memory(
+        self,
+        *,
+        employee_id: str,
+        memory_id: str,
+    ) -> bool:
+        """Delete a permanent memory only after verifying employee ownership."""
+        eid = _require_employee_id(employee_id)
+        existing = self.get_permanent_memory(employee_id=eid, memory_id=memory_id)
+        if existing is None:
+            return False
+        self._memory.delete(existing.id)
+        return True
+
+    def add_permanent_memory_explicit(
+        self,
+        *,
+        employee_id: str,
+        content: str,
+        current_date_iso: str | None = None,
+        infer: bool = False,
+    ) -> MemoryItem | None:
+        """Store an explicit employee-supplied permanent memory (infer=False avoids duplicate LLM calls)."""
+        eid = _require_employee_id(employee_id)
+        cleaned = " ".join((content or "").split()).strip()
+        if not cleaned:
+            raise ValueError("Memory content cannot be empty.")
+        if contains_sensitive_secret(cleaned):
+            raise ValueError("Sensitive credentials or secrets cannot be stored in memory.")
+
+        date_iso = resolve_current_date_iso(current_date_iso)
+        raw = self._memory.add(
+            [{"role": "user", "content": cleaned}],
+            user_id=eid,
+            metadata={"source": "explicit_api", "recorded_date": date_iso},
+            infer=infer,
+        )
+        entries = list(raw.get("results") or []) if isinstance(raw, Mapping) else (raw if isinstance(raw, list) else [])
+        for entry in entries:
+            if isinstance(entry, Mapping) and str(entry.get("memory") or "").strip():
+                return MemoryItem(
+                    id=str(entry.get("id") or ""),
+                    memory=str(entry.get("memory")).strip(),
+                    recorded_date=date_iso,
+                )
+        return None
 
     def add_user_memories(
         self,
@@ -340,15 +494,19 @@ class Mem0EmployeeMemoryService:
         user_message: str,
         current_date_iso: str | None = None,
         conversation_id: str | None = None,
+        infer: bool = True,
+        skip_prefilter: bool = False,
     ) -> list[str]:
         """Extract and persist durable personal facts from an employee's message only."""
         eid = _require_employee_id(employee_id)
-        if not should_consider_for_memory(user_message):
+        cleaned = " ".join((user_message or "").split()).strip()
+        if not cleaned or contains_sensitive_secret(cleaned):
+            return []
+        if not skip_prefilter and not should_consider_for_memory(cleaned):
             return []
 
         date_iso = resolve_current_date_iso(current_date_iso)
-        cleaned = " ".join((user_message or "").split()).strip()
-        dated_message = f"[Message date: {date_iso}] {cleaned}"
+        message_payload = cleaned if not infer else f"[Message date: {date_iso}] {cleaned}"
         metadata: dict[str, Any] = {
             "source": "employee_chat",
             "recorded_date": date_iso,
@@ -357,10 +515,10 @@ class Mem0EmployeeMemoryService:
             metadata["conversation_id"] = str(conversation_id).strip()
 
         raw = self._memory.add(
-            [{"role": "user", "content": dated_message}],
+            [{"role": "user", "content": message_payload}],
             user_id=eid,
             metadata=metadata,
-            infer=True,
+            infer=infer,
         )
         results: list[Any]
         if isinstance(raw, Mapping):

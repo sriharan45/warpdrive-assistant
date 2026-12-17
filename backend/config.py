@@ -12,6 +12,8 @@ import re
 import sys
 from typing import Any
 
+from backend.neon_client import validate_neon_api_base_url
+
 
 _RENDER_PRIVATE_CIDRS: tuple[str, ...] = (
     "127.0.0.1/32",
@@ -271,6 +273,25 @@ class BackendSettings:
     memory_min_score: float = 0.35
     memory_dir: str | None = None
     memory_model: str | None = None
+    temporary_memory_default_days: int = 7
+    temporary_memory_top_k: int = 5
+    temporary_memory_cleanup_on_read: bool = True
+    neon_api_key: str | None = None
+    neon_api_base_url: str = "https://console.neon.tech/api/v2"
+    neon_org_id: str | None = None
+    neon_region_id: str | None = None
+    neon_pg_version: int = 17
+    neon_timeout_seconds: float = 20.0
+    neon_readiness_timeout_seconds: float = 30.0
+    neon_readiness_poll_interval_seconds: float = 0.5
+    tenant_secret_encryption_key: str | None = None
+    tenant_pool_max_cached_clients: int = 16
+    tenant_db_pool_size: int = 1
+    tenant_db_max_overflow: int = 1
+    tenant_auto_provision_on_activation: bool = True
+    tenant_provisioning_dispatcher_enabled: bool = False
+    tenant_provisioning_dispatch_interval_seconds: float = 15.0
+    tenant_provisioning_lease_seconds: int = 120
 
     def is_legacy_tinylm_enabled(self) -> bool:
         """Return False automatically when Gemini mode + key are configured unless explicitly enabled."""
@@ -380,6 +401,89 @@ class BackendSettings:
             or not (0.0 <= float(self.memory_min_score) <= 1.0)
         ):
             raise ValueError(f"'memory_min_score' must be in [0.0, 1.0], got {self.memory_min_score!r}.")
+        _require_non_bool_int(
+            "temporary_memory_default_days",
+            self.temporary_memory_default_days,
+            minimum=1,
+            maximum=365,
+        )
+        _require_non_bool_int(
+            "temporary_memory_top_k",
+            self.temporary_memory_top_k,
+            minimum=1,
+            maximum=20,
+        )
+        if not isinstance(self.temporary_memory_cleanup_on_read, bool):
+            raise ValueError(
+                f"'temporary_memory_cleanup_on_read' must be a bool, got {self.temporary_memory_cleanup_on_read!r}."
+            )
+        if self.neon_api_key is not None and (not isinstance(self.neon_api_key, str) or not self.neon_api_key.strip()):
+            raise ValueError("'neon_api_key' must be None or a non-empty key string.")
+        validate_neon_api_base_url(self.neon_api_base_url)
+        _require_non_bool_int("neon_pg_version", self.neon_pg_version, minimum=14, maximum=18)
+        if (
+            isinstance(self.neon_timeout_seconds, bool)
+            or not isinstance(self.neon_timeout_seconds, (int, float))
+            or not math.isfinite(float(self.neon_timeout_seconds))
+            or not (1.0 <= float(self.neon_timeout_seconds) <= 120.0)
+        ):
+            raise ValueError(f"'neon_timeout_seconds' must be in [1.0, 120.0], got {self.neon_timeout_seconds!r}.")
+        if self.tenant_secret_encryption_key is not None and (
+            not isinstance(self.tenant_secret_encryption_key, str)
+            or len(self.tenant_secret_encryption_key.strip()) < 32
+        ):
+            raise ValueError("'tenant_secret_encryption_key' must be at least 32 characters long when configured.")
+        _require_non_bool_int(
+            "tenant_pool_max_cached_clients", self.tenant_pool_max_cached_clients, minimum=1, maximum=256
+        )
+        _require_non_bool_int("tenant_db_pool_size", self.tenant_db_pool_size, minimum=1, maximum=10)
+        _require_non_bool_int("tenant_db_max_overflow", self.tenant_db_max_overflow, minimum=0, maximum=10)
+        if (
+            isinstance(self.neon_readiness_timeout_seconds, bool)
+            or not isinstance(self.neon_readiness_timeout_seconds, (int, float))
+            or not math.isfinite(float(self.neon_readiness_timeout_seconds))
+            or not (0.1 <= float(self.neon_readiness_timeout_seconds) <= 300.0)
+        ):
+            raise ValueError(
+                "'neon_readiness_timeout_seconds' must be in [0.1, 300.0], "
+                f"got {self.neon_readiness_timeout_seconds!r}."
+            )
+        if (
+            isinstance(self.neon_readiness_poll_interval_seconds, bool)
+            or not isinstance(self.neon_readiness_poll_interval_seconds, (int, float))
+            or not math.isfinite(float(self.neon_readiness_poll_interval_seconds))
+            or not (0.01 <= float(self.neon_readiness_poll_interval_seconds) <= 30.0)
+        ):
+            raise ValueError(
+                "'neon_readiness_poll_interval_seconds' must be in [0.01, 30.0], "
+                f"got {self.neon_readiness_poll_interval_seconds!r}."
+            )
+        if not isinstance(self.tenant_auto_provision_on_activation, bool):
+            raise ValueError(
+                "'tenant_auto_provision_on_activation' must be a bool, "
+                f"got {self.tenant_auto_provision_on_activation!r}."
+            )
+        if not isinstance(self.tenant_provisioning_dispatcher_enabled, bool):
+            raise ValueError(
+                "'tenant_provisioning_dispatcher_enabled' must be a bool, "
+                f"got {self.tenant_provisioning_dispatcher_enabled!r}."
+            )
+        if (
+            isinstance(self.tenant_provisioning_dispatch_interval_seconds, bool)
+            or not isinstance(self.tenant_provisioning_dispatch_interval_seconds, (int, float))
+            or not math.isfinite(float(self.tenant_provisioning_dispatch_interval_seconds))
+            or not (0.02 <= float(self.tenant_provisioning_dispatch_interval_seconds) <= 3600.0)
+        ):
+            raise ValueError(
+                "'tenant_provisioning_dispatch_interval_seconds' must be in [0.02, 3600.0], "
+                f"got {self.tenant_provisioning_dispatch_interval_seconds!r}."
+            )
+        _require_non_bool_int(
+            "tenant_provisioning_lease_seconds",
+            self.tenant_provisioning_lease_seconds,
+            minimum=5,
+            maximum=3600,
+        )
         self.default_generation.validate(max_allowed_tokens=self.max_allowed_tokens)
 
 
@@ -697,6 +801,133 @@ def load_backend_settings(config_path: str | Path | None = None) -> BackendSetti
             os.environ["MEMORY_MODEL"].strip()
             if "MEMORY_MODEL" in os.environ and os.environ["MEMORY_MODEL"].strip()
             else raw.get("memory_model")
+        ),
+        temporary_memory_default_days=(
+            _parse_int_env("TEMPORARY_MEMORY_DEFAULT_DAYS", os.environ["TEMPORARY_MEMORY_DEFAULT_DAYS"])
+            if "TEMPORARY_MEMORY_DEFAULT_DAYS" in os.environ
+            else raw.get("temporary_memory_default_days", 7)
+        ),
+        temporary_memory_top_k=(
+            _parse_int_env("TEMPORARY_MEMORY_TOP_K", os.environ["TEMPORARY_MEMORY_TOP_K"])
+            if "TEMPORARY_MEMORY_TOP_K" in os.environ
+            else raw.get("temporary_memory_top_k", 5)
+        ),
+        temporary_memory_cleanup_on_read=(
+            _parse_bool("TEMPORARY_MEMORY_CLEANUP_ON_READ", os.environ["TEMPORARY_MEMORY_CLEANUP_ON_READ"])
+            if "TEMPORARY_MEMORY_CLEANUP_ON_READ" in os.environ
+            and os.environ["TEMPORARY_MEMORY_CLEANUP_ON_READ"].strip()
+            else (
+                _parse_bool("temporary_memory_cleanup_on_read", raw["temporary_memory_cleanup_on_read"])
+                if raw.get("temporary_memory_cleanup_on_read") is not None
+                else True
+            )
+        ),
+        neon_api_key=(
+            os.environ["NEON_API_KEY"].strip()
+            if "NEON_API_KEY" in os.environ and os.environ["NEON_API_KEY"].strip()
+            else raw.get("neon_api_key")
+        ),
+        neon_api_base_url=os.environ.get(
+            "NEON_API_BASE_URL", raw.get("neon_api_base_url", "https://console.neon.tech/api/v2")
+        ).strip(),
+        neon_org_id=(
+            os.environ["NEON_ORG_ID"].strip()
+            if "NEON_ORG_ID" in os.environ and os.environ["NEON_ORG_ID"].strip()
+            else raw.get("neon_org_id")
+        ),
+        neon_region_id=(
+            os.environ["NEON_REGION_ID"].strip()
+            if "NEON_REGION_ID" in os.environ and os.environ["NEON_REGION_ID"].strip()
+            else raw.get("neon_region_id")
+        ),
+        neon_pg_version=(
+            _parse_int_env("NEON_PG_VERSION", os.environ["NEON_PG_VERSION"])
+            if "NEON_PG_VERSION" in os.environ
+            else raw.get("neon_pg_version", 17)
+        ),
+        neon_timeout_seconds=(
+            _parse_float_env("NEON_TIMEOUT_SECONDS", os.environ["NEON_TIMEOUT_SECONDS"])
+            if "NEON_TIMEOUT_SECONDS" in os.environ
+            else float(raw.get("neon_timeout_seconds", 20.0))
+        ),
+        neon_readiness_timeout_seconds=(
+            _parse_float_env("NEON_READINESS_TIMEOUT_SECONDS", os.environ["NEON_READINESS_TIMEOUT_SECONDS"])
+            if "NEON_READINESS_TIMEOUT_SECONDS" in os.environ
+            else float(raw.get("neon_readiness_timeout_seconds", 30.0))
+        ),
+        neon_readiness_poll_interval_seconds=(
+            _parse_float_env(
+                "NEON_READINESS_POLL_INTERVAL_SECONDS",
+                os.environ["NEON_READINESS_POLL_INTERVAL_SECONDS"],
+            )
+            if "NEON_READINESS_POLL_INTERVAL_SECONDS" in os.environ
+            else float(raw.get("neon_readiness_poll_interval_seconds", 0.5))
+        ),
+        tenant_secret_encryption_key=(
+            os.environ["TENANT_SECRET_ENCRYPTION_KEY"].strip()
+            if "TENANT_SECRET_ENCRYPTION_KEY" in os.environ
+            and os.environ["TENANT_SECRET_ENCRYPTION_KEY"].strip()
+            else raw.get("tenant_secret_encryption_key")
+        ),
+        tenant_pool_max_cached_clients=(
+            _parse_int_env("TENANT_POOL_MAX_CACHED_CLIENTS", os.environ["TENANT_POOL_MAX_CACHED_CLIENTS"])
+            if "TENANT_POOL_MAX_CACHED_CLIENTS" in os.environ
+            else raw.get("tenant_pool_max_cached_clients", 16)
+        ),
+        tenant_db_pool_size=(
+            _parse_int_env("TENANT_DB_POOL_SIZE", os.environ["TENANT_DB_POOL_SIZE"])
+            if "TENANT_DB_POOL_SIZE" in os.environ
+            else raw.get("tenant_db_pool_size", 1)
+        ),
+        tenant_db_max_overflow=(
+            _parse_int_env("TENANT_DB_MAX_OVERFLOW", os.environ["TENANT_DB_MAX_OVERFLOW"])
+            if "TENANT_DB_MAX_OVERFLOW" in os.environ
+            else raw.get("tenant_db_max_overflow", 1)
+        ),
+        tenant_auto_provision_on_activation=(
+            _parse_bool(
+                "TENANT_AUTO_PROVISION_ON_ACTIVATION",
+                os.environ["TENANT_AUTO_PROVISION_ON_ACTIVATION"],
+            )
+            if "TENANT_AUTO_PROVISION_ON_ACTIVATION" in os.environ
+            and os.environ["TENANT_AUTO_PROVISION_ON_ACTIVATION"].strip()
+            else (
+                _parse_bool(
+                    "tenant_auto_provision_on_activation",
+                    raw["tenant_auto_provision_on_activation"],
+                )
+                if raw.get("tenant_auto_provision_on_activation") is not None
+                else True
+            )
+        ),
+        tenant_provisioning_dispatcher_enabled=(
+            _parse_bool(
+                "TENANT_PROVISIONING_DISPATCHER_ENABLED",
+                os.environ["TENANT_PROVISIONING_DISPATCHER_ENABLED"],
+            )
+            if "TENANT_PROVISIONING_DISPATCHER_ENABLED" in os.environ
+            and os.environ["TENANT_PROVISIONING_DISPATCHER_ENABLED"].strip()
+            else (
+                _parse_bool(
+                    "tenant_provisioning_dispatcher_enabled",
+                    raw["tenant_provisioning_dispatcher_enabled"],
+                )
+                if raw.get("tenant_provisioning_dispatcher_enabled") is not None
+                else False
+            )
+        ),
+        tenant_provisioning_dispatch_interval_seconds=(
+            _parse_float_env(
+                "TENANT_PROVISIONING_DISPATCH_INTERVAL_SECONDS",
+                os.environ["TENANT_PROVISIONING_DISPATCH_INTERVAL_SECONDS"],
+            )
+            if "TENANT_PROVISIONING_DISPATCH_INTERVAL_SECONDS" in os.environ
+            else float(raw.get("tenant_provisioning_dispatch_interval_seconds", 15.0))
+        ),
+        tenant_provisioning_lease_seconds=(
+            _parse_int_env("TENANT_PROVISIONING_LEASE_SECONDS", os.environ["TENANT_PROVISIONING_LEASE_SECONDS"])
+            if "TENANT_PROVISIONING_LEASE_SECONDS" in os.environ
+            else raw.get("tenant_provisioning_lease_seconds", 120)
         ),
     )
     settings.validate()
