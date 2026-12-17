@@ -6,11 +6,28 @@ from collections.abc import Callable
 from dataclasses import dataclass
 import time
 from typing import Any
+from urllib.parse import urlsplit
 import uuid
 
 import httpx
 
 from backend.tenant_crypto import redact_connection_uris
+
+
+def validate_neon_api_base_url(base_url: str) -> str:
+    """Validate and normalize Neon Management API base URL, enforcing HTTPS transport."""
+    if not isinstance(base_url, str) or not base_url.strip():
+        raise ValueError("'neon_api_base_url' must be a non-empty HTTPS URL.")
+    cleaned = base_url.strip().rstrip("/")
+    parsed = urlsplit(cleaned)
+    if parsed.scheme.lower() != "https" or not parsed.hostname:
+        raise ValueError(
+            "NEON_API_BASE_URL must use HTTPS with a valid host "
+            f"(e.g. https://console.neon.tech/api/v2), got {base_url!r}."
+        )
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("NEON_API_BASE_URL must not contain embedded credentials.")
+    return cleaned
 
 
 class NeonAPIError(RuntimeError):
@@ -64,7 +81,7 @@ class NeonManagementClient:
         if not cleaned_key:
             raise ValueError("NEON_API_KEY must be configured for Neon project provisioning.")
         self._api_key = cleaned_key
-        self._base_url = str(base_url or "https://console.neon.tech/api/v2").rstrip("/")
+        self._base_url = validate_neon_api_base_url(base_url)
         self._org_id = str(org_id).strip() if org_id and str(org_id).strip() else None
         self._region_id = str(region_id).strip() if region_id and str(region_id).strip() else None
         self._pg_version = int(pg_version)
