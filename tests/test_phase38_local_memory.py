@@ -159,6 +159,13 @@ class TestPhase38LocalEmployeeMemory(unittest.TestCase):
         self.assertEqual(len(targeted), 1)
         self.assertIn("afternoon standups", targeted[0].memory)
 
+        preferences = self.service_a.search_memories(
+            employee_id=str(self.employee_a),
+            query="What are my preferences?",
+        )
+        self.assertEqual(len(preferences), 1)
+        self.assertIn("afternoon standups", preferences[0].memory)
+
         broad = self.service_a.search_memories(
             employee_id=str(self.employee_a),
             query="What did I tell you earlier?",
