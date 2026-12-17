@@ -1,0 +1,165 @@
+"""Phase 37 tests for contextual task recall, relative dates, retention and API budgets."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+import unittest
+
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from backend.config import BackendSettings
+from backend.memory_budget import memory_api_budget_available, record_memory_api_usage
+from backend.memory_classifier import MemoryClassifier, _extract_rule_event_date
+from backend.memory_service import should_search_mem0_for_question
+from backend.models import Base, User
+from backend.security import hash_password
+from backend.temporary_memory_service import TemporaryMemoryService
+from backend.tenant_models import TenantBase, TenantPrivateConversationNote, TenantTemporaryMemory
+
+
+class TestPhase37ContextMemory(unittest.TestCase):
+    def setUp(self) -> None:
+        self.engine = create_engine("sqlite:///:memory:")
+        Base.metadata.create_all(self.engine)
+        TenantBase.metadata.create_all(self.engine)
+        self.factory = sessionmaker(bind=self.engine, expire_on_commit=False)
+        with self.factory() as session:
+            self.employee_a = User(
+                email="phase37-a@example.test",
+                password_hash=hash_password("StrongPhase37PasswordA"),
+                full_name="Employee A",
+                role="employee",
+                is_active=True,
+            )
+            self.employee_b = User(
+                email="phase37-b@example.test",
+                password_hash=hash_password("StrongPhase37PasswordB"),
+                full_name="Employee B",
+                role="employee",
+                is_active=True,
+            )
+            session.add_all([self.employee_a, self.employee_b])
+            session.commit()
+            self.employee_a_id = self.employee_a.id
+            self.employee_b_id = self.employee_b.id
+
+    def tearDown(self) -> None:
+        self.engine.dispose()
+
+    def test_relative_deadlines_use_original_message_date(self) -> None:
+        self.assertEqual(
+            _extract_rule_event_date(
+                "Good morning, I have 2 pending tasks and will complete them in 8days.",
+                "2026-12-17",
+            ),
+            datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc),
+        )
+        self.assertEqual(
+            _extract_rule_event_date("I am planning leave after 10 days.", "2026-12-17"),
+            datetime(2026, 12, 27, 12, 0, tzinfo=timezone.utc),
+        )
+        classifier = MemoryClassifier(gemini_api_key="must-not-be-called")
+        result = classifier.classify(
+            "I have 2 pending tasks and will complete them in 8 days.",
+            current_date_iso="2026-12-17",
+            use_llm=False,
+        )
+        self.assertEqual(result.classification, "TEMPORARY")
+        self.assertEqual(result.temporary_items[0].event_at, datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc))
+        self.assertFalse(result.llm_attempted)
+
+    def test_leave_readiness_retrieves_tasks_without_shared_keywords(self) -> None:
+        service = TemporaryMemoryService(default_retention_days=30, default_top_k=5)
+        day0 = datetime(2026, 12, 17, 9, 0, tzinfo=timezone.utc)
+        completion_date = datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)
+        with self.factory() as session:
+            item = service.create_memory(
+                session,
+                employee_id=self.employee_a_id,
+                memory_content="I have 2 pending tasks and will complete them in 8 days.",
+                memory_type="task",
+                event_at=completion_date,
+                now=day0,
+            )
+            session.commit()
+            results = service.search_relevant_memories(
+                session,
+                employee_id=self.employee_a_id,
+                query="I am planning to take leave after 10 days.",
+                limit=5,
+                now=day0 + timedelta(days=2),
+            )
+            self.assertIn(item.id, [entry.id for entry in results])
+            self.assertEqual(results[0].event_at, completion_date)
+
+    def test_temporary_records_have_30_day_maximum_and_are_physically_cleaned(self) -> None:
+        service = TemporaryMemoryService(default_retention_days=30, default_top_k=5)
+        day0 = datetime(2026, 12, 17, 9, 0, tzinfo=timezone.utc)
+        with self.factory() as session:
+            item = service.create_memory(
+                session,
+                employee_id=self.employee_a_id,
+                memory_content="Planning a milestone in two months.",
+                memory_type="plan",
+                event_at=day0 + timedelta(days=60),
+                duration_days=90,
+                now=day0,
+            )
+            self.assertEqual(item.expires_at, day0 + timedelta(days=30))
+            session.add(
+                TenantPrivateConversationNote(
+                    employee_id=self.employee_a_id,
+                    note_content="Old temporary note",
+                    recorded_date="2026-11-01",
+                    created_at=day0 - timedelta(days=31),
+                )
+            )
+            session.commit()
+            deleted = service.cleanup_expired_memories(
+                session,
+                employee_id=self.employee_a_id,
+                now=day0 + timedelta(days=31),
+            )
+            session.commit()
+            self.assertGreaterEqual(deleted, 2)
+            self.assertEqual(session.query(TenantTemporaryMemory).count(), 0)
+            self.assertEqual(session.query(TenantPrivateConversationNote).count(), 0)
+
+    def test_mem0_search_is_limited_to_personal_recall_intent(self) -> None:
+        self.assertTrue(should_search_mem0_for_question("What is my name?"))
+        self.assertTrue(should_search_mem0_for_question("What did I tell you earlier?"))
+        self.assertFalse(should_search_mem0_for_question("What is the company leave policy?"))
+        self.assertFalse(should_search_mem0_for_question("Can I take leave after 10 days?"))
+
+    def test_memory_api_daily_budget_is_per_employee_and_global(self) -> None:
+        now = datetime(2026, 12, 17, 10, 0, tzinfo=timezone.utc)
+        with self.factory() as session:
+            self.assertTrue(memory_api_budget_available(
+                session, employee_id=self.employee_a_id, per_employee_limit=2, global_daily_limit=3, now=now
+            ))
+            record_memory_api_usage(session, employee_id=self.employee_a_id, operation="search", now=now)
+            session.flush()
+            self.assertTrue(memory_api_budget_available(
+                session, employee_id=self.employee_a_id, per_employee_limit=2, global_daily_limit=3, now=now
+            ))
+            record_memory_api_usage(session, employee_id=self.employee_a_id, operation="write", now=now)
+            record_memory_api_usage(session, employee_id=self.employee_b_id, operation="search", now=now)
+            session.flush()
+            self.assertFalse(memory_api_budget_available(
+                session, employee_id=self.employee_a_id, per_employee_limit=2, global_daily_limit=3, now=now
+            ))
+            self.assertFalse(memory_api_budget_available(
+                session, employee_id=self.employee_b_id, per_employee_limit=2, global_daily_limit=3, now=now
+            ))
+
+    def test_memory_configuration_defaults(self) -> None:
+        settings = BackendSettings()
+        self.assertEqual(settings.temporary_memory_default_days, 30)
+        self.assertFalse(settings.memory_classifier_use_llm)
+        self.assertEqual(settings.memory_api_daily_calls_per_employee_limit, 20)
+        self.assertEqual(settings.memory_api_daily_calls_global_limit, 100)
+
+
+if __name__ == "__main__":
+    unittest.main()

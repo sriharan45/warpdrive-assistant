@@ -268,6 +268,7 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
             local_document_storage_dir=str(storage_dir),
             rag_min_similarity=0.0,
             memory_enabled=memory_enabled,
+            memory_classifier_use_llm=json_caller is not None,
             temporary_memory_default_days=7,
             temporary_memory_top_k=5,
             tenant_secret_encryption_key=self.tenant_enc_key,

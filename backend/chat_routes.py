@@ -40,6 +40,7 @@ from backend.llm_provider import (
     LLMProviderUnavailableError,
     ModelProvider,
 )
+from backend.memory_budget import memory_api_budget_available, record_memory_api_usage
 from backend.memory_service import resolve_current_date_iso, should_consider_for_memory
 from backend.models import AuditLog, UsageEvent, User, utcnow
 from backend.rag_answer import run_rag_answer_pipeline
@@ -317,6 +318,8 @@ def ask_question(
                     memory_top_k=settings.memory_top_k,
                     temporary_memory_top_k=settings.temporary_memory_top_k,
                     memory_min_score=settings.memory_min_score,
+                    memory_api_daily_calls_per_employee_limit=settings.memory_api_daily_calls_per_employee_limit,
+                    memory_api_daily_calls_global_limit=settings.memory_api_daily_calls_global_limit,
                     current_date_iso=current_date_iso,
                 )
             except LLMProviderRateLimitError as exc:
@@ -474,35 +477,66 @@ def ask_question(
         ):
             try:
                 with tenant_clients.session_factory() as tenant_write_session:
-                    if temp_memory_service is not None and should_consider_for_memory(body.question):
-                        temp_memory_service.record_private_conversation_note(
-                            tenant_write_session,
-                            employee_id=current_user.id,
-                            note_content=body.question,
-                            conversation_id=conv_id,
-                            recorded_date=current_date_iso,
-                        )
                     if memory_classifier is not None and temp_memory_service is not None:
                         active_temp = temp_memory_service.list_memories(
                             tenant_write_session,
                             employee_id=current_user.id,
                             limit=10,
                         )
+                        classifier_can_call_llm = (
+                            settings.memory_classifier_use_llm
+                            and memory_api_budget_available(
+                                session,
+                                employee_id=current_user.id,
+                                per_employee_limit=settings.memory_api_daily_calls_per_employee_limit,
+                                global_daily_limit=settings.memory_api_daily_calls_global_limit,
+                            )
+                        )
                         cls_res = memory_classifier.classify(
                             body.question,
                             current_date_iso=current_date_iso,
                             active_temporary_memories=active_temp,
+                            use_llm=classifier_can_call_llm,
                         )
+                        if cls_res.llm_attempted:
+                            record_memory_api_usage(
+                                session,
+                                employee_id=current_user.id,
+                                operation="classifier",
+                                status="success" if cls_res.used_llm else "error",
+                            )
                         if cls_res.classification == "PERMANENT" and memory_service is not None:
                             for fact in cls_res.permanent_facts:
-                                memory_service.add_user_memories(
-                                    employee_id=str(current_user.id),
-                                    user_message=fact,
-                                    current_date_iso=current_date_iso,
-                                    conversation_id=str(conv_id),
-                                    infer=True,
-                                    skip_prefilter=True,
-                                )
+                                if not memory_api_budget_available(
+                                    session,
+                                    employee_id=current_user.id,
+                                    per_employee_limit=settings.memory_api_daily_calls_per_employee_limit,
+                                    global_daily_limit=settings.memory_api_daily_calls_global_limit,
+                                ):
+                                    break
+                                try:
+                                    memory_service.add_user_memories(
+                                        employee_id=str(current_user.id),
+                                        user_message=fact,
+                                        current_date_iso=current_date_iso,
+                                        conversation_id=str(conv_id),
+                                        infer=False,
+                                        skip_prefilter=True,
+                                    )
+                                    record_memory_api_usage(
+                                        session,
+                                        employee_id=current_user.id,
+                                        operation="write",
+                                        status="success",
+                                    )
+                                except Exception:
+                                    record_memory_api_usage(
+                                        session,
+                                        employee_id=current_user.id,
+                                        operation="write",
+                                        status="error",
+                                    )
+                                    raise
                         elif cls_res.classification == "TEMPORARY":
                             for item in cls_res.temporary_items:
                                 if item.action in {"complete", "cancel"}:
@@ -536,13 +570,35 @@ def ask_question(
                                         duration_days=item.duration_days,
                                         status="active",
                                     )
-                    elif memory_service is not None:
-                        memory_service.add_user_memories(
-                            employee_id=str(current_user.id),
-                            user_message=body.question,
-                            current_date_iso=current_date_iso,
-                            conversation_id=str(conv_id),
-                        )
+                    elif memory_service is not None and should_consider_for_memory(body.question):
+                        if memory_api_budget_available(
+                            session,
+                            employee_id=current_user.id,
+                            per_employee_limit=settings.memory_api_daily_calls_per_employee_limit,
+                            global_daily_limit=settings.memory_api_daily_calls_global_limit,
+                        ):
+                            try:
+                                memory_service.add_user_memories(
+                                    employee_id=str(current_user.id),
+                                    user_message=body.question,
+                                    current_date_iso=current_date_iso,
+                                    conversation_id=str(conv_id),
+                                    infer=False,
+                                )
+                                record_memory_api_usage(
+                                    session,
+                                    employee_id=current_user.id,
+                                    operation="write",
+                                    status="success",
+                                )
+                            except Exception:
+                                record_memory_api_usage(
+                                    session,
+                                    employee_id=current_user.id,
+                                    operation="write",
+                                    status="error",
+                                )
+                                raise
                     tenant_write_session.commit()
             except Exception as exc:
                 logger.warning("Failed to store employee conversational memory: %s", type(exc).__name__)

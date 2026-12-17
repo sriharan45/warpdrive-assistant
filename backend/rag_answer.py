@@ -17,6 +17,7 @@ from backend.llm_provider import (
     LLMProviderConfigError,
     ModelProvider,
 )
+from backend.memory_budget import memory_api_budget_available, record_memory_api_usage
 from backend.memory_classifier import prefilter_message
 from backend.memory_service import (
     EmployeeMemoryService,
@@ -24,6 +25,7 @@ from backend.memory_service import (
     format_memories_for_prompt,
     resolve_current_date_iso,
     should_consider_for_memory,
+    should_search_mem0_for_question,
 )
 from backend.rag_context import BuiltRAGContext, CitationItem, RetrievedChunk, build_rag_context
 from backend.retrieval import VectorRetriever
@@ -57,7 +59,8 @@ Follow these strict rules on every response:
 1. Grounding & Memory Separation:
    - PERSONAL MEMORY (<personal_memory>): Historical personal information the employee previously shared (preferences, plans, pending tasks, previous context). It may be incomplete or outdated. NEVER use personal memory as proof of WarpDrive company policy, entitlements, or manager approval, and NEVER list personal memories in [SOURCES: ...].
    - RAG DOCUMENTS (<retrieved_documents>): Authoritative WarpDrive company documents. Use ONLY these for company policies, HR rules, leave requirements, and official procedures. Every policy number, day/week/hour entitlement, deadline, monetary limit, and eligibility condition you state MUST appear explicitly in <retrieved_documents> (or be an exact arithmetic sum of explicit same-basis numbers in <retrieved_documents>). Never invent company policies, numbers, dates, deadlines, entitlements, or assumptions from general knowledge.
-   - When resolving relative personal dates (for example, "this Friday" or "next three days"), use the provided current reference date when available, and clearly distinguish the employee's personal plan from actual manager approval.
+   - When resolving relative personal dates (for example, "this Friday", "in 8 days", or "after 10 days"), use the date recorded with the employee's earlier message, not the date of the current follow-up. Compare explicit estimated task-completion dates with a later leave-plan date when relevant, and state any gap as an estimate based on the employee's own report. Never claim a task was actually completed unless the employee confirmed completion.
+   - For leave-readiness questions, combine retrieved active task/work memories with the current leave plan and relevant policy excerpts. Personal task timing is context, not proof of completion or approval. Use company documents alone for notice periods, eligibility, and approval requirements.
 2. Answer-First Structure & Professional Markdown: Whenever retrieved evidence supports an answer, begin with a concise, standalone bold conclusion line (for example, "**Within 60 minutes**" or "**28 days of standard paid leave per calendar year**"), followed by a blank line and a clear explanation. Use clean Markdown paragraphs separated by blank lines, bold section subheadings (for example, "**Additional leave entitlements**") when grouping categories, and bullet ("- ") or numbered ("1. ") lists for multiple items, steps, or conditions. Write naturally instead of copying raw document chunks verbatim, and never emit escaped Markdown characters such as "\\*\\*" or "\\*".
 3. Conceptual & Terminology Bridging: Employees may use alternative or general wording that differs from exact document headings. Examine all retrieved excerpts for related policies or categories. If the specific term or entitlement asked about is not explicitly defined in <retrieved_documents>, state clearly that it is not specified and cannot be verified, and present only the verified related policy rules or reporting procedures from the excerpts.
 4. Calculations & Consolidation: Combine facts across multiple retrieved chunks and conversation history when helpful. When asked for totals, comparisons, or consolidated numbers, compute accurate arithmetic strictly from explicit numbers sharing the same basis (such as standard annual day allowances), state the total clearly first, and list conditional or differently measured entitlements (such as weeks or per-event bereavement leave) separately under a separate section, stating clearly that they are excluded from the standard annual allowance.
@@ -887,6 +890,8 @@ def run_rag_answer_pipeline(
     memory_top_k: int = 5,
     temporary_memory_top_k: int = 5,
     memory_min_score: float = 0.35,
+    memory_api_daily_calls_per_employee_limit: int = 20,
+    memory_api_daily_calls_global_limit: int = 100,
     current_date_iso: str | None = None,
     now_utc: datetime | None = None,
 ) -> RAGAnswerResult:
@@ -949,7 +954,17 @@ def run_rag_answer_pipeline(
     )
 
     retrieved_memories: list[MemoryItem] = []
-    if memory_service is not None and employee_id:
+    if (
+        memory_service is not None
+        and employee_id
+        and should_search_mem0_for_question(question)
+        and memory_api_budget_available(
+            session,
+            employee_id=employee_id,
+            per_employee_limit=memory_api_daily_calls_per_employee_limit,
+            global_daily_limit=memory_api_daily_calls_global_limit,
+        )
+    ):
         try:
             retrieved_memories = memory_service.search_memories(
                 employee_id=str(employee_id),
@@ -957,8 +972,10 @@ def run_rag_answer_pipeline(
                 limit=memory_top_k,
                 min_score=memory_min_score,
             )
+            record_memory_api_usage(session, employee_id=employee_id, operation="search", status="success")
         except Exception:
             # Fail safely if memory service/DB/embedder is temporarily unavailable; never block RAG.
+            record_memory_api_usage(session, employee_id=employee_id, operation="search", status="error")
             retrieved_memories = []
 
     retrieved_temp_memories: list[TemporaryMemoryItem] = []

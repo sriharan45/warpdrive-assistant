@@ -254,7 +254,9 @@ def create_lifespan(
                 cleanup_on_read=resolved_settings.temporary_memory_cleanup_on_read,
             )
             app.state.memory_classifier = MemoryClassifier(
-                gemini_api_key=resolved_settings.gemini_api_key,
+                gemini_api_key=(
+                    resolved_settings.gemini_api_key if resolved_settings.memory_classifier_use_llm else None
+                ),
                 gemini_model=(resolved_settings.memory_model or resolved_settings.gemini_model),
                 timeout_seconds=resolved_settings.gemini_timeout_seconds,
             )
