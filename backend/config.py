@@ -269,6 +269,7 @@ class BackendSettings:
     trusted_proxy_ips: tuple[str, ...] = ()
     memory_enabled: bool = False
     memory_classifier_use_llm: bool = False
+    memory_context_allow_external_llm: bool = False
     memory_api_daily_calls_per_employee_limit: int = 20
     memory_api_daily_calls_global_limit: int = 100
     memory_collection_name: str = "employee_memories"
@@ -392,6 +393,10 @@ class BackendSettings:
             raise ValueError(f"'memory_enabled' must be a bool, got {self.memory_enabled!r}.")
         if not isinstance(self.memory_classifier_use_llm, bool):
             raise ValueError(f"'memory_classifier_use_llm' must be a bool, got {self.memory_classifier_use_llm!r}.")
+        if not isinstance(self.memory_context_allow_external_llm, bool):
+            raise ValueError(
+                f"'memory_context_allow_external_llm' must be a bool, got {self.memory_context_allow_external_llm!r}."
+            )
         _require_non_bool_int(
             "memory_api_daily_calls_per_employee_limit",
             self.memory_api_daily_calls_per_employee_limit,
@@ -800,6 +805,11 @@ def load_backend_settings(config_path: str | Path | None = None) -> BackendSetti
             _parse_bool("MEMORY_CLASSIFIER_USE_LLM", os.environ["MEMORY_CLASSIFIER_USE_LLM"])
             if "MEMORY_CLASSIFIER_USE_LLM" in os.environ and os.environ["MEMORY_CLASSIFIER_USE_LLM"].strip()
             else _parse_bool("memory_classifier_use_llm", raw.get("memory_classifier_use_llm", False))
+        ),
+        memory_context_allow_external_llm=(
+            _parse_bool("MEMORY_CONTEXT_ALLOW_EXTERNAL_LLM", os.environ["MEMORY_CONTEXT_ALLOW_EXTERNAL_LLM"])
+            if "MEMORY_CONTEXT_ALLOW_EXTERNAL_LLM" in os.environ and os.environ["MEMORY_CONTEXT_ALLOW_EXTERNAL_LLM"].strip()
+            else _parse_bool("memory_context_allow_external_llm", raw.get("memory_context_allow_external_llm", False))
         ),
         memory_api_daily_calls_per_employee_limit=(
             _parse_int_env("MEMORY_API_DAILY_CALLS_PER_EMPLOYEE_LIMIT", os.environ["MEMORY_API_DAILY_CALLS_PER_EMPLOYEE_LIMIT"])
