@@ -901,6 +901,7 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
             {
                 "tenant_schema_migrations",
                 "tenant_temporary_memories",
+                "tenant_permanent_memories",
                 "tenant_private_conversation_notes",
                 "tenant_conversations",
                 "tenant_messages",
