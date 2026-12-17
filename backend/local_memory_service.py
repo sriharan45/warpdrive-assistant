@@ -24,7 +24,8 @@ from backend.tenant_models import TenantPermanentMemory
 _TOKEN_RE = re.compile(r"[a-z0-9]+", re.IGNORECASE)
 _GENERAL_RECALL_RE = re.compile(
     r"\b(?:remember|recall|earlier|previous|what\s+did\s+i\s+(?:tell|say|mention)|"
-    r"what\s+have\s+i\s+(?:told|said|mentioned)|know\s+about\s+me)\b",
+    r"what\s+have\s+i\s+(?:told|said|mentioned)|know\s+about\s+me|"
+    r"what\s+(?:is|are)\s+my\s+(?:name|role|job|team|department|manager|preferences?))\b",
     re.IGNORECASE,
 )
 _STOP_WORDS = frozenset({
@@ -47,6 +48,8 @@ def _tokens(value: str) -> set[str]:
             raw = raw[:-3] + "y"
         elif raw.endswith("s") and not raw.endswith(("ss", "us")) and len(raw) > 3:
             raw = raw[:-1]
+        if raw == "preference":
+            raw = "prefer"
         tokens.add(raw)
     return tokens
 
