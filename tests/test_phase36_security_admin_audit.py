@@ -135,6 +135,88 @@ class TestPhase36NeonTransportSecurity(unittest.TestCase):
             payload = client._request_json(hc, "GET", "/projects")
             self.assertEqual(payload, {"projects": []})
 
+    def test_provisioning_dispatcher_defaults_disabled_and_requires_explicit_opt_in(self) -> None:
+        self.assertFalse(BackendSettings().tenant_provisioning_dispatcher_enabled)
+
+        with patch.dict(os.environ, {"TINYLM_DISABLE_DOTENV": "1"}, clear=True):
+            defaults = load_backend_settings(config_path=None)
+            self.assertFalse(defaults.tenant_provisioning_dispatcher_enabled)
+
+        with patch.dict(
+            os.environ,
+            {
+                "TINYLM_DISABLE_DOTENV": "1",
+                "TENANT_PROVISIONING_DISPATCHER_ENABLED": "false",
+            },
+            clear=True,
+        ):
+            explicit_false = load_backend_settings(config_path=None)
+            self.assertFalse(explicit_false.tenant_provisioning_dispatcher_enabled)
+
+        with patch.dict(
+            os.environ,
+            {
+                "TINYLM_DISABLE_DOTENV": "1",
+                "TENANT_PROVISIONING_DISPATCHER_ENABLED": "true",
+            },
+            clear=True,
+        ):
+            explicit_true = load_backend_settings(config_path=None)
+            self.assertTrue(explicit_true.tenant_provisioning_dispatcher_enabled)
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            tmp_path = Path(tmpdir)
+            db_url = f"sqlite:///{(tmp_path / 'disp_guard.sqlite').as_posix()}"
+            cfg = AlembicConfig(str(PROJECT_ROOT / "alembic.ini"))
+            cfg.set_main_option("script_location", str(PROJECT_ROOT / "alembic"))
+            cfg.set_main_option("sqlalchemy.url", db_url)
+            alembic_command.upgrade(cfg, "head")
+
+            # Even when NEON_API_KEY and DATABASE_URL are configured, default settings do NOT start a dispatcher
+            with patch.dict(
+                os.environ,
+                {
+                    "TINYLM_DISABLE_DOTENV": "1",
+                    "DATABASE_URL": db_url,
+                    "JWT_SECRET": "phase36_disp_jwt_secret_at_least_32chars!",
+                    "NEON_API_KEY": "neon_test_key_never_used",
+                    "TINYLM_ENABLE_LEGACY_GENERATE": "false",
+                    "MEMORY_ENABLED": "false",
+                },
+                clear=True,
+            ):
+                loaded_default = load_backend_settings(config_path=None)
+                self.assertFalse(loaded_default.tenant_provisioning_dispatcher_enabled)
+                app_off = create_app(settings=loaded_default)
+                with patch("backend.lifespan.TenantProvisioningDispatcher") as disp_cls:
+                    with TestClient(app_off) as c_off:
+                        self.assertIsNone(c_off.app.state.tenant_provisioning_dispatcher)
+                    disp_cls.assert_not_called()
+
+            # Explicit TENANT_PROVISIONING_DISPATCHER_ENABLED=true starts & stops the dispatcher cleanly
+            with patch.dict(
+                os.environ,
+                {
+                    "TINYLM_DISABLE_DOTENV": "1",
+                    "DATABASE_URL": db_url,
+                    "JWT_SECRET": "phase36_disp_jwt_secret_at_least_32chars!",
+                    "NEON_API_KEY": "neon_test_key_never_used",
+                    "TENANT_PROVISIONING_DISPATCHER_ENABLED": "true",
+                    "TINYLM_ENABLE_LEGACY_GENERATE": "false",
+                    "MEMORY_ENABLED": "false",
+                },
+                clear=True,
+            ):
+                loaded_on = load_backend_settings(config_path=None)
+                self.assertTrue(loaded_on.tenant_provisioning_dispatcher_enabled)
+                app_on = create_app(settings=loaded_on)
+                with patch("backend.lifespan.TenantProvisioningDispatcher") as disp_cls:
+                    with TestClient(app_on) as c_on:
+                        disp_cls.assert_called_once()
+                        disp_cls.return_value.start.assert_called_once()
+                        self.assertIs(c_on.app.state.tenant_provisioning_dispatcher, disp_cls.return_value)
+                    disp_cls.return_value.stop.assert_called_once()
+
 
 class TestPhase36AdminAuditReliability(unittest.TestCase):
     def setUp(self) -> None:

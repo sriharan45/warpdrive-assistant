@@ -33,6 +33,7 @@ Both review findings were **100% reproducible** in the Phase 34 branch (`9c016cb
 
 2. **[`backend/config.py`](../backend/config.py)**
    - Replaced the `http://`-permitting check in `BackendSettings.validate()` with `validate_neon_api_base_url(self.neon_api_base_url)`.
+   - Changed `BackendSettings.tenant_provisioning_dispatcher_enabled` default and `load_backend_settings()` unset fallback from `True` to `False` (requiring explicit `TENANT_PROVISIONING_DISPATCHER_ENABLED=true` opt-in).
 
 3. **[`backend/chat_schemas.py`](../backend/chat_schemas.py)**
    - Added `AdminTenantAuditFailure` (`employee_id`, `employee_email`, `error_type`).
@@ -53,7 +54,7 @@ Both review findings were **100% reproducible** in the Phase 34 branch (`9c016cb
    - Preserved `require_admin` RBAC (`403` for employees) and per-tenant isolation (`TenantConversation.employee_id == emp.id`).
 
 5. **[`tests/test_phase36_security_admin_audit.py`](../tests/test_phase36_security_admin_audit.py)** *(new)*
-   - `TestPhase36NeonTransportSecurity`: tests `http://` rejection, invalid URL rejection, `NEON_API_BASE_URL` env rejection, and `https://` acceptance with `httpx.MockTransport` without making any network requests.
+   - `TestPhase36NeonTransportSecurity`: tests `http://` rejection, invalid URL rejection, `NEON_API_BASE_URL` env rejection, `https://` acceptance with `httpx.MockTransport` without making any network requests, and `test_provisioning_dispatcher_defaults_disabled_and_requires_explicit_opt_in` (missing config defaults to `False`, explicit `false` stays disabled, explicit `true` enables & starts/stops dispatcher, and `lifespan` starts zero dispatcher threads when disabled even with `NEON_API_KEY` configured).
    - `TestPhase36AdminAuditReliability`: tests fail-closed `503` on corrupt/unavailable/unready tenant DBs, opt-in `allow_partial=true` metadata, `503` instead of false `404` on `admin_get_conversation`, `503` on missing `tenant_client_manager`, `403` for non-admin callers, exact multi-employee `total` across small `limit`/`offset` pages, global sorting, filtering (`include_deleted`, `search`, `rating`), and `has_more_tenants` metadata.
 
 6. **[`docs/PHASE36_SECURITY_ADMIN_HARDENING_REPORT.md`](PHASE36_SECURITY_ADMIN_HARDENING_REPORT.md)** *(this report)*
@@ -64,11 +65,12 @@ Both review findings were **100% reproducible** in the Phase 34 branch (`9c016cb
 
 ---
 
-## 3. Validation Results (Executed After Final Code & `.env.example` Fix)
+## 3. Validation Results
 
 | Suite Run | Collected | Passed | Failed | Skipped | Blocked | Elapsed | Notes |
 |---|---:|---:|---:|---:|---:|---:|---|
-| Full Phase 36 + Phase 34 + Admin / Auth / API Regression (`test_phase36_security_admin_audit.py`, `test_phase34_neon_tenant_isolation.py`, `test_phase34_intelligent_employee_memory.py`, `test_phase21_auth_and_db.py`, `test_phase23_rag_chat.py`, `test_phase24_backend_apis.py`, `test_phase28_remediation.py`, `test_phase31_documents_and_onboarding.py`, `test_phase32_rag_citations_grounding.py`) | 68 | **68** | 0 | 0 | 0 | 69.74s | 11 subtests passed; zero real Neon/Gemini/Mem0 calls |
+| Final Provisioning-Safety & Config Regression (`test_phase36_security_admin_audit.py`, `test_phase34_neon_tenant_isolation.py`, `test_phase34_intelligent_employee_memory.py`, `test_phase21_auth_and_db.py`, `test_phase28_remediation.py`) | 52 | **52** | 0 | 0 | 0 | 87.58s | Executed after `tenant_provisioning_dispatcher_enabled=False` fix; 11 subtests passed; zero real Neon/Gemini/Mem0 calls |
+| Prior Full Phase 36 + Phase 34 + Admin / Auth / API Regression (`test_phase36`..`test_phase32`, 9 modules) | 68 | **68** | 0 | 0 | 0 | 69.74s | Executed after `.env.example` fix; 11 subtests passed |
 | Phase 34/35 Sandbox Offline Harnesses (`Phase34_Sandbox/scripts/test_phase35_preflight_tls.py`, `Phase34_Sandbox/scripts/phase34_app_validation_harness.py`) | 6 | **6** | 0 | 0 | 0 | 10.74s | Confirms zero regressions in sandbox harnesses |
 
 ---

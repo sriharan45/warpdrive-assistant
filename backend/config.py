@@ -289,7 +289,7 @@ class BackendSettings:
     tenant_db_pool_size: int = 1
     tenant_db_max_overflow: int = 1
     tenant_auto_provision_on_activation: bool = True
-    tenant_provisioning_dispatcher_enabled: bool = True
+    tenant_provisioning_dispatcher_enabled: bool = False
     tenant_provisioning_dispatch_interval_seconds: float = 15.0
     tenant_provisioning_lease_seconds: int = 120
 
@@ -913,7 +913,7 @@ def load_backend_settings(config_path: str | Path | None = None) -> BackendSetti
                     raw["tenant_provisioning_dispatcher_enabled"],
                 )
                 if raw.get("tenant_provisioning_dispatcher_enabled") is not None
-                else True
+                else False
             )
         ),
         tenant_provisioning_dispatch_interval_seconds=(
