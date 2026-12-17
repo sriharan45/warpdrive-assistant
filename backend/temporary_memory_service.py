@@ -189,7 +189,7 @@ class TemporaryMemoryService:
         default_top_k: int = 5,
         cleanup_on_read: bool = True,
     ) -> None:
-        self.default_retention_days = max(1, int(default_retention_days))
+        self.default_retention_days = max(1, min(int(default_retention_days), 30))
         self.default_top_k = max(1, int(default_top_k))
         self.cleanup_on_read = bool(cleanup_on_read)
 

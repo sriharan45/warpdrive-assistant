@@ -109,7 +109,8 @@ class TestPhase37ContextMemory(unittest.TestCase):
             self.assertEqual(results[0].event_at, completion_date)
 
     def test_temporary_records_have_30_day_maximum_and_are_physically_cleaned(self) -> None:
-        service = TemporaryMemoryService(default_retention_days=30, default_top_k=5)
+        service = TemporaryMemoryService(default_retention_days=90, default_top_k=5)
+        self.assertEqual(service.default_retention_days, 30)
         day0 = datetime(2026, 12, 17, 9, 0, tzinfo=timezone.utc)
         with self.factory() as session:
             item = service.create_memory(
