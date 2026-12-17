@@ -1866,7 +1866,11 @@ class TestPhase34NeonTenantIsolation(unittest.TestCase):
             },
         )
         self.assertEqual(alice_task.status_code, 201, alice_task.text)
-        self.assertEqual(alice_task.json()["expires_at"].date().isoformat() if hasattr(alice_task.json()["expires_at"], "date") else alice_task.json()["expires_at"][:10], "2027-01-16")
+        task_created_at = datetime.fromisoformat(alice_task.json()["created_at"])
+        task_expires_at = datetime.fromisoformat(alice_task.json()["expires_at"])
+        retention_seconds = (task_expires_at - task_created_at).total_seconds()
+        self.assertGreaterEqual(retention_seconds, 30 * 24 * 60 * 60 - 1)
+        self.assertLessEqual(retention_seconds, 30 * 24 * 60 * 60 + 1)
 
         bob_create = client.post(
             "/api/memories",
