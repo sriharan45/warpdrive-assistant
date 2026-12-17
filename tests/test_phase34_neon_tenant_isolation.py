@@ -1971,6 +1971,41 @@ class TestPhase34NeonTenantIsolation(unittest.TestCase):
                     else:
                         self.assertEqual(permanent_count, 0)
 
+        # Simulate a backend restart: evict all tenant clients, then read the same durable
+        # records through a newly constructed manager and the authenticated HTTP API.
+        manager.close_all()
+        restarted_manager = TenantClientManager(
+            settings=client.app.state.settings,
+            max_cached_clients=4,
+        )
+        self._mgrs.append(restarted_manager)
+        client.app.state.tenant_client_manager = restarted_manager
+
+        alice_after_restart = client.get(
+            "/api/memories?category=all",
+            headers=alice_headers,
+        )
+        self.assertEqual(alice_after_restart.status_code, 200, alice_after_restart.text)
+        self.assertEqual(alice_after_restart.json()["total"], 2)
+        self.assertTrue(
+            any("Alice Phase38 Updated" in item["content"] for item in alice_after_restart.json()["memories"])
+        )
+        bob_after_restart = client.get(
+            "/api/memories?category=permanent",
+            headers=bob_headers,
+        )
+        self.assertEqual(bob_after_restart.status_code, 200, bob_after_restart.text)
+        self.assertEqual(bob_after_restart.json()["total"], 0)
+
+        alice_recall_after_restart = client.post(
+            "/api/chat/ask",
+            headers=alice_headers,
+            json={"question": "What is my name?"},
+        )
+        self.assertEqual(alice_recall_after_restart.status_code, 200, alice_recall_after_restart.text)
+        self.assertIn("Alice Phase38 Updated", alice_recall_after_restart.json()["answer"])
+        self.assertEqual(llm.calls, [])
+
 
 if __name__ == "__main__":
     unittest.main()
