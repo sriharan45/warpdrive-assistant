@@ -59,6 +59,16 @@ class TestPhase37ContextMemory(unittest.TestCase):
             _extract_rule_event_date("I am planning leave after 10 days.", "2026-12-17"),
             datetime(2026, 12, 27, 12, 0, tzinfo=timezone.utc),
         )
+        # Two days later, the current leave plan is anchored to its own message date,
+        # while the earlier task completion date remains anchored to the Day 1 message.
+        leave_date_day3 = _extract_rule_event_date(
+            "I am planning leave after 10 days.",
+            "2026-12-19",
+        )
+        task_completion_date_day1 = datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)
+        self.assertEqual(leave_date_day3, datetime(2026, 12, 29, 12, 0, tzinfo=timezone.utc))
+        self.assertEqual((leave_date_day3 - task_completion_date_day1).days, 4)
+
         classifier = MemoryClassifier(gemini_api_key="must-not-be-called")
         result = classifier.classify(
             "I have 2 pending tasks and will complete them in 8 days.",
