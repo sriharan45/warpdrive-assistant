@@ -43,6 +43,41 @@ class TenantSchemaMigration(TenantBase):
     )
 
 
+class TenantPermanentMemory(TenantBase):
+    """Durable employee facts stored only in this employee's dedicated tenant database."""
+
+    __tablename__ = "tenant_permanent_memories"
+    __table_args__ = (
+        CheckConstraint("length(trim(memory_content)) > 0", name="tenant_perm_mem_content_nonempty"),
+        UniqueConstraint("employee_id", "profile_key", name="uq_tenant_perm_mem_employee_profile"),
+        Index("ix_tenant_perm_mem_emp_updated", "employee_id", "updated_at"),
+        Index("ix_tenant_perm_mem_emp_source", "employee_id", "source"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    # Redundant ownership marker is retained as defense-in-depth inside each isolated tenant DB.
+    employee_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), index=True, nullable=False)
+    memory_content: Mapped[str] = mapped_column(Text, nullable=False)
+    # Stable categories (name, role, team, etc.) are upserted; NULL permits multiple general facts.
+    profile_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    source: Mapped[str] = mapped_column(String(32), nullable=False, default="employee_chat", server_default=text("'employee_chat'"))
+    source_conversation_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True, index=True)
+    recorded_date: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow, server_default=func.now()
+    )
+    extra_metadata: Mapped[dict[str, Any]] = mapped_column(
+        "metadata",
+        JSONVariant,
+        nullable=False,
+        default=dict,
+        server_default=text("'{}'"),
+    )
+
+
 class TenantTemporaryMemory(TenantBase):
     """Tenant-local short-term tasks, plans, events, and work progress (no cross-DB FKs)."""
 
