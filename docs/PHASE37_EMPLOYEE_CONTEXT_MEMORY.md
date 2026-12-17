@@ -5,8 +5,8 @@ Provide employee-specific recall across conversations without using a hosted mem
 
 ## Storage and isolation
 1. Each authenticated employee continues to use their dedicated Neon tenant database.
-2. Short-term tasks, task status, work progress, plans, and events remain in the tenant-local \`tenant_temporary_memories\` table.
-3. Durable employee facts are stored in the new tenant-local \`tenant_permanent_memories\` table (tenant migration \`0004_tenant_local_permanent_memory\`). No Mem0, Gemini, embedding API, or network request is used for memory storage or search.
+2. Short-term tasks, task status, work progress, plans, and events remain in the tenant-local `tenant_temporary_memories` table.
+3. Durable employee facts are stored in the new tenant-local `tenant_permanent_memories` table (tenant migration `0004_tenant_local_permanent_memory`). No Mem0, Gemini, embedding API, or network request is used for memory storage or search.
 4. Employee facts are matched using deterministic local keyword overlap and recency ranking. This is deliberately simpler than semantic vector search: exact words and small plural variations work best; broad recall questions can return recent facts.
 5. Profile categories such as name, role, team, department, manager, and location are upserted to avoid contradictory duplicate profile entries. General facts can have multiple rows.
 6. Each tenant query is filtered by the authenticated employee UUID in that employee's own tenant database. There are no cross-database foreign keys or shared employee-memory tables.
@@ -19,8 +19,8 @@ Provide employee-specific recall across conversations without using a hosted mem
 
 ## Local processing and external-model privacy
 1. The Phase 38 permanent-memory service performs writes, reads, updates, deletes, and keyword search only against the active employee's tenant SQL database.
-2. The memory classifier is forced to deterministic local rules. The legacy \`MEMORY_CLASSIFIER_USE_LLM\` setting is retained for compatibility but ignored.
-3. \`MEMORY_CONTEXT_ALLOW_EXTERNAL_LLM=false\` by default prevents saved permanent and temporary memory records from being inserted into prompts sent to external LLMs such as Gemini. Setting it to true explicitly permits that transfer and should only be done after privacy approval.
+2. The memory classifier is forced to deterministic local rules. The legacy `MEMORY_CLASSIFIER_USE_LLM` setting is retained for compatibility but ignored.
+3. `MEMORY_CONTEXT_ALLOW_EXTERNAL_LLM=false` by default prevents saved permanent and temporary memory records from being inserted into prompts sent to external LLMs such as Gemini. Setting it to true explicitly permits that transfer and should only be done after privacy approval.
 4. When the answer model is local, retrieved personal memory can be included in its prompt. With the current Gemini answer provider and the default setting, persistent memory is stored and searchable locally but is not used as hidden context in Gemini answers.
 5. This guard does not make ordinary Gemini chat private: the current question and the normal same-conversation chat history are still sent to Gemini for answer generation. Users must not enter sensitive or confidential data into that external chat path unless their organization has approved the provider and data-use terms.
 
@@ -32,7 +32,7 @@ Provide employee-specific recall across conversations without using a hosted mem
 - Phase 37 Mem0 records, if any existed in a separately enabled test environment, are not automatically copied into this new table. No production data migration or deployment has been run by this branch.
 
 ## Rollout safety
-- \`MEMORY_ENABLED=false\` remains the default.
+- `MEMORY_ENABLED=false` remains the default.
 - No Render environment variable, production deployment, live Neon database, or production migration has been changed.
 - The new tenant schema upgrade is additive and runs through the existing per-tenant migration runner when an older tenant is opened after deployment.
 - Keep this work in review until the full regression suite and privacy behavior have been verified.
