@@ -63,7 +63,7 @@ _EXPLICIT_TEMP_HINT_RE = re.compile(
 )
 
 _PERMANENT_PROFILE_SIGNAL_RE = re.compile(
-    r"\b(?:my\s+name\s+is|i\s+am\s+called|call\s+me|i\s+work\s+as|my\s+(?:job\s+)?role\s+is|"
+    r"\b(?:my\s+name\s+is|i\s+am\s+called|call\s+me|i\s+(?:(?:now|currently)\s+)?work\s+as|my\s+(?:job\s+)?role\s+is|"
     r"my\s+team\s+is|i\s+(?:am|work)\s+(?:in|on)\s+(?:the\s+)?\w+\s+team|"
     r"i\s+(?:always\s+)?prefer|long[-\s]term\s+project|my\s+primary\s+language)\b",
     re.IGNORECASE,
