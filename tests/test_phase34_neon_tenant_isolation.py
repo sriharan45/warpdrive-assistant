@@ -1796,5 +1796,177 @@ class TestPhase34NeonTenantIsolation(unittest.TestCase):
             self.assertEqual(reg_after.schema_version, LATEST_TENANT_SCHEMA_VERSION)
 
 
+    def test_23_phase38_local_memory_two_employee_end_to_end_sandbox(self) -> None:
+        """Exercise the real tenant router and memory APIs with two synthetic isolated tenants."""
+        client, llm = self._build_client(memory_enabled=True, max_cached=4)
+        admin_h = self._login(client, "admin.tenant@warpdrive.test", "AdminStrong123")
+
+        def _provision(email: str, full_name: str) -> tuple[uuid.UUID, dict[str, str]]:
+            approved = client.post(
+                "/api/admin/employees/approve",
+                headers=admin_h,
+                json={"email": email},
+            )
+            self.assertEqual(approved.status_code, 201, approved.text)
+            activated = client.post(
+                "/api/auth/employee/activate",
+                json={
+                    "email": email,
+                    "activation_code": approved.json()["activation_code"],
+                    "full_name": full_name,
+                    "password": "SandboxEmployee123!",
+                },
+            )
+            self.assertEqual(activated.status_code, 200, activated.text)
+            with self.factory() as session:
+                stats = client.app.state.tenant_provisioning_service.reconcile_due_jobs(session, force=True)
+                session.commit()
+            self.assertEqual(stats["ready"], 1)
+            return (
+                uuid.UUID(activated.json()["user"]["id"]),
+                {"Authorization": f"Bearer {activated.json()['access_token']}"},
+            )
+
+        alice_id, alice_headers = _provision("alice.phase38@warpdrive.test", "Alice Phase38")
+        bob_id, bob_headers = _provision("bob.phase38@warpdrive.test", "Bob Phase38")
+
+        # Replace the legacy Mem0 test double with the real Phase 38 tenant-local service.
+        old_manager = client.app.state.tenant_client_manager
+        old_manager.close_all()
+        manager = TenantClientManager(
+            settings=client.app.state.settings,
+            max_cached_clients=4,
+        )
+        self._mgrs.append(manager)
+        client.app.state.tenant_client_manager = manager
+        client.app.state.temporary_memory_service = TemporaryMemoryService(
+            default_retention_days=30,
+            default_top_k=5,
+        )
+        client.app.state.memory_classifier = MemoryClassifier(gemini_api_key=None)
+        # Treat the in-process test double as external to exercise the privacy fail-closed path.
+        llm.is_external = True
+
+        # Create independent permanent and temporary records through the authenticated APIs.
+        alice_create = client.post(
+            "/api/memories",
+            headers=alice_headers,
+            json={"category": "permanent", "content": "Employee name is Alice Phase38"},
+        )
+        self.assertEqual(alice_create.status_code, 201, alice_create.text)
+        alice_memory_id = alice_create.json()["id"]
+
+        alice_task = client.post(
+            "/api/memories",
+            headers=alice_headers,
+            json={
+                "category": "temporary",
+                "content": "Finish Phase 38 tenant sandbox validation",
+                "memory_type": "task",
+            },
+        )
+        self.assertEqual(alice_task.status_code, 201, alice_task.text)
+        self.assertEqual(alice_task.json()["expires_at"].date().isoformat() if hasattr(alice_task.json()["expires_at"], "date") else alice_task.json()["expires_at"][:10], "2027-01-16")
+
+        bob_create = client.post(
+            "/api/memories",
+            headers=bob_headers,
+            json={"category": "permanent", "content": "Employee name is Bob Phase38"},
+        )
+        self.assertEqual(bob_create.status_code, 201, bob_create.text)
+        bob_memory_id = bob_create.json()["id"]
+
+        # Authenticated list and update exercise the live route, not only the service class.
+        alice_list = client.get("/api/memories?category=all", headers=alice_headers)
+        self.assertEqual(alice_list.status_code, 200, alice_list.text)
+        self.assertEqual(alice_list.json()["total"], 2)
+        self.assertTrue(any("Alice Phase38" in item["content"] for item in alice_list.json()["memories"]))
+        self.assertTrue(any("Finish Phase 38" in item["content"] for item in alice_list.json()["memories"]))
+
+        alice_update = client.patch(
+            f"/api/memories/{alice_memory_id}?category=permanent",
+            headers=alice_headers,
+            json={"content": "Employee name is Alice Phase38 Updated"},
+        )
+        self.assertEqual(alice_update.status_code, 200, alice_update.text)
+        self.assertIn("Alice Phase38 Updated", alice_update.json()["content"])
+
+        # Each account can only list and mutate its own database rows.
+        bob_list = client.get("/api/memories?category=all", headers=bob_headers)
+        self.assertEqual(bob_list.status_code, 200, bob_list.text)
+        self.assertEqual(bob_list.json()["total"], 1)
+        self.assertIn("Bob Phase38", bob_list.json()["memories"][0]["content"])
+        self.assertNotIn(
+            alice_memory_id,
+            {item["id"] for item in bob_list.json()["memories"]},
+        )
+        self.assertEqual(
+            client.delete(
+                f"/api/memories/{alice_memory_id}?category=permanent",
+                headers=bob_headers,
+            ).status_code,
+            404,
+        )
+
+        # Direct recall is answered from the correct tenant DB without calling the external LLM.
+        alice_recall = client.post(
+            "/api/chat/ask",
+            headers=alice_headers,
+            json={"question": "What is my name?"},
+        )
+        self.assertEqual(alice_recall.status_code, 200, alice_recall.text)
+        self.assertIn("Alice Phase38 Updated", alice_recall.json()["answer"])
+        self.assertEqual(alice_recall.json()["provider"], "local_employee_memory")
+        self.assertEqual(llm.calls, [])
+
+        bob_recall = client.post(
+            "/api/chat/ask",
+            headers=bob_headers,
+            json={"question": "What is my name?"},
+        )
+        self.assertEqual(bob_recall.status_code, 200, bob_recall.text)
+        self.assertIn("Bob Phase38", bob_recall.json()["answer"])
+        self.assertNotIn("Alice Phase38", bob_recall.json()["answer"])
+        self.assertEqual(llm.calls, [])
+
+        # Delete and re-list verifies authenticated per-employee CRUD.
+        bob_delete = client.delete(
+            f"/api/memories/{bob_memory_id}?category=permanent",
+            headers=bob_headers,
+        )
+        self.assertEqual(bob_delete.status_code, 200, bob_delete.text)
+        self.assertTrue(bob_delete.json()["deleted"])
+        self.assertEqual(
+            client.get("/api/memories?category=permanent", headers=bob_headers).json()["total"],
+            0,
+        )
+
+        # Verify separate tenant connection URIs, real table rows, and migration version 0004.
+        with self.factory() as control_session:
+            alice_tenant = manager.resolve_for_employee(control_session, employee_id=alice_id)
+            bob_tenant = manager.resolve_for_employee(control_session, employee_id=bob_id)
+            self.assertNotEqual(alice_tenant.uri_fingerprint, bob_tenant.uri_fingerprint)
+            for tenant, expected_owner in (
+                (alice_tenant, "Alice Phase38"),
+                (bob_tenant, "Bob Phase38"),
+            ):
+                with tenant.session_factory() as tenant_session:
+                    version_rows = tenant_session.execute(
+                        text("SELECT version FROM tenant_schema_migrations ORDER BY version")
+                    ).scalars().all()
+                    self.assertIn("0004_tenant_local_permanent_memory", version_rows)
+                    permanent_count = tenant_session.execute(
+                        text("SELECT COUNT(*) FROM tenant_permanent_memories")
+                    ).scalar_one()
+                    if expected_owner == "Alice Phase38":
+                        self.assertEqual(permanent_count, 1)
+                        saved = tenant_session.execute(
+                            text("SELECT memory_content FROM tenant_permanent_memories")
+                        ).scalar_one()
+                        self.assertIn("Alice Phase38 Updated", saved)
+                    else:
+                        self.assertEqual(permanent_count, 0)
+
+
 if __name__ == "__main__":
     unittest.main()
