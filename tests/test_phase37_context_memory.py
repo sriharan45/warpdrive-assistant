@@ -187,6 +187,7 @@ class TestPhase37ContextMemory(unittest.TestCase):
         settings = BackendSettings()
         self.assertEqual(settings.temporary_memory_default_days, 30)
         self.assertFalse(settings.memory_classifier_use_llm)
+        self.assertFalse(settings.memory_context_allow_external_llm)
         self.assertEqual(settings.memory_api_daily_calls_per_employee_limit, 20)
         self.assertEqual(settings.memory_api_daily_calls_global_limit, 100)
 
