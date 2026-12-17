@@ -451,14 +451,14 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
         )
         headers = self._login(client, "sriharan.p34@warpdrive.test", "SriharanStrong123")
 
-        # Save permanent role then conflicting update -> verifies Mem0 conflict resolution
+        # Save permanent role then conflicting update -> verifies deterministic local profile replacement
         client.post("/api/chat/ask", headers=headers, json={"question": "I work as a Technical Specialist."})
         client.post("/api/chat/ask", headers=headers, json={"question": "I now work as a Principal Engineer."})
         perm_list = client.get("/api/memories?category=permanent", headers=headers).json()["memories"]
         self.assertEqual(len(perm_list), 1)
         self.assertIn("principal engineer", perm_list[0]["content"].lower())
 
-        # Conversation 1: save temporary task -> NOT in Mem0 permanent table, IS in employee_temporary_memories
+        # Conversation 1: task content stays in the tenant-local temporary-memory table.
         r1 = client.post(
             "/api/chat/ask",
             headers=headers,
@@ -486,7 +486,7 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
             current_date_iso=llm.calls[-1].current_date_iso,
         )
         self.assertIn("<temporary_memory>", rendered_turn)
-        self.assertIn("Finish the API integration by Friday", llm.calls[-1].temporary_memory_context)
+        self.assertIn("I need to finish the API integration by Friday.", llm.calls[-1].temporary_memory_context)
         self.assertEqual(r2.json()["citations"], [])
 
         # Complete the task -> status transitions to completed and is no longer returned as active
