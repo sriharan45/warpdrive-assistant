@@ -77,8 +77,8 @@ Both review findings were **100% reproducible** in the Phase 34 branch (`9c016cb
 
 ## 4. Branch & Pre-Existing Docs Status
 
-- **Fix branch:** `fix/phase34-security-admin-audit` (branched from `feature/phase34-intelligent-employee-memory` @ `9c016cb`).
-- **Pre-existing uncommitted docs preserved:** `PROJECT_KNOWLEDGE_BASE.md` and `docs/PHASE35_LIVE_NEON_APP_SMOKE_PLAN.md` remain preserved in the working tree as requested (not overwritten or committed to `feature/phase34-intelligent-employee-memory`).
+- **Fix branch:** `fix/phase34-security-admin-audit` (branched from `feature/phase34-intelligent-employee-memory` @ `9c016cb`). PR #3 was squash-merged into `feature/phase34-intelligent-employee-memory` as `7823c5daa4b4338451f3df2b73676778018ff302` on December 17, 2026. PR #2 remains open and unmerged into `master`; it now includes the Phase 36 hardening commit.
+- **Pre-existing local docs:** `PROJECT_KNOWLEDGE_BASE.md` and `docs/PHASE35_LIVE_NEON_APP_SMOKE_PLAN.md` were not included in the Phase 36 PR changes. This report does not verify the current state of a developer's local working tree.
 
 ---
 
