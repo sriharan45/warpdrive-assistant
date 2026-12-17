@@ -320,6 +320,7 @@ def ask_question(
                     memory_min_score=settings.memory_min_score,
                     memory_api_daily_calls_per_employee_limit=settings.memory_api_daily_calls_per_employee_limit,
                     memory_api_daily_calls_global_limit=settings.memory_api_daily_calls_global_limit,
+                    memory_context_allow_external_llm=settings.memory_context_allow_external_llm,
                     current_date_iso=current_date_iso,
                 )
             except LLMProviderRateLimitError as exc:
@@ -483,15 +484,8 @@ def ask_question(
                             employee_id=current_user.id,
                             limit=10,
                         )
-                        classifier_can_call_llm = (
-                            settings.memory_classifier_use_llm
-                            and memory_api_budget_available(
-                                session,
-                                employee_id=current_user.id,
-                                per_employee_limit=settings.memory_api_daily_calls_per_employee_limit,
-                                global_daily_limit=settings.memory_api_daily_calls_global_limit,
-                            )
-                        )
+                        # Phase 38: permanent and temporary memory extraction must never call Gemini.
+                        classifier_can_call_llm = False
                         cls_res = memory_classifier.classify(
                             body.question,
                             current_date_iso=current_date_iso,
