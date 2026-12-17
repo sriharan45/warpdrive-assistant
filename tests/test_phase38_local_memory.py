@@ -15,6 +15,7 @@ from sqlalchemy.orm import sessionmaker
 from backend.config import BackendSettings
 from backend.local_memory_service import LocalTenantEmployeeMemoryService
 from backend.llm_provider import LLMGenerationResult
+from backend.memory_classifier import MemoryClassifier
 from backend.memory_service import MemoryItem
 from backend.rag_answer import run_rag_answer_pipeline
 from backend.tenant_migrations import (
@@ -139,6 +140,19 @@ class TestPhase38LocalEmployeeMemory(unittest.TestCase):
             )
         finally:
             engine.dispose()
+
+    def test_classifier_can_extract_profile_facts_without_gemini(self) -> None:
+        classifier = MemoryClassifier(gemini_api_key="must-not-be-used")
+        with patch.object(classifier, "_call_gemini_json", side_effect=AssertionError("network call")) as call:
+            result = classifier.classify(
+                "I now work as a Principal Engineer.",
+                current_date_iso="2026-12-17",
+                use_llm=False,
+            )
+        call.assert_not_called()
+        self.assertEqual(result.classification, "PERMANENT")
+        self.assertEqual(result.permanent_facts, ["I now work as a Principal Engineer."])
+        self.assertFalse(result.llm_attempted)
 
     def test_profile_facts_are_upserted_by_category(self) -> None:
         self.service_a.add_user_memories(
