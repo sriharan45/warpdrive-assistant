@@ -31,6 +31,13 @@ from backend.schemas import ErrorResponse
 logger = logging.getLogger("tinylm.backend")
 
 
+def _safe_route_path(scope: Scope) -> str:
+    """Return the registered route template, never raw URL path segments."""
+    route = scope.get("route")
+    route_path = getattr(route, "path", None)
+    return route_path if isinstance(route_path, str) else "<unmatched>"
+
+
 class RequestContextMiddleware:
     """Attach a server-generated request ID and emit sanitized error/slow-request logs."""
 
@@ -75,7 +82,7 @@ class RequestContextMiddleware:
                         "event": "request_exception",
                         "request_id": request_id,
                         "method": str(scope.get("method", "")),
-                        "path": str(scope.get("path", "")),
+                        "path": _safe_route_path(scope),
                         "exception_type": type(exc).__name__,
                     },
                     separators=(",", ":"),
