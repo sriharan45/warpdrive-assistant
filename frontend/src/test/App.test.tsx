@@ -99,7 +99,7 @@ describe("WarpDrive Assistant Frontend", () => {
       const url = String(input);
       if (url.endsWith("/api/auth/refresh")) {
         return new Response(
-          JSON.stringify({ access_token: "emp-jwt", refresh_token: "r", token_type: "bearer", expires_in: 900 }),
+          JSON.stringify({ access_token: "emp-jwt", token_type: "bearer", expires_in: 900 }),
           { status: 200 },
         );
       }
