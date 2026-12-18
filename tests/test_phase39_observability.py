@@ -24,7 +24,7 @@ def _build_test_app():
     )
     app = create_app(settings=settings)
 
-    def fail_without_leaking_details() -> dict[str, str]:
+    def fail_without_leaking_details(token: str) -> dict[str, str]:
         raise RuntimeError("private exception detail must never reach the response")
 
     app.add_api_route(
