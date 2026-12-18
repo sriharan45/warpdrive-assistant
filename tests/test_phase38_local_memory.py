@@ -287,6 +287,8 @@ class TestPhase38LocalEmployeeMemory(unittest.TestCase):
         self.assertEqual(result.model_name, "local_keyword_recall")
         self.assertEqual(result.finish_reason, "local_memory_recall")
         self.assertEqual(llm.requests, [])
+        self.assertIn("Saved profile facts:\\n- I work as a Technical Specialist.", result.answer_text)
+        self.assertNotIn(r"\\n", result.answer_text)
 
     def test_external_model_does_not_receive_stored_memory_context_by_default(self) -> None:
         llm = _ExternalAnswerModel()
