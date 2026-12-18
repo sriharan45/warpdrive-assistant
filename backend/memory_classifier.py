@@ -74,7 +74,8 @@ _TEMPORARY_INTENT_RE = re.compile(
     r"\b(?:i|we)(?:\s+am|\s+are|'m|'re)\s+(?:currently\s+)?"
     r"(?:working|debugging|building|developing|preparing|studying|learning|implementing|testing|fixing|reviewing)\b|"
     r"\b(?:i|we)\s+(?:will|'ll)\s+(?:finish|complete|submit|attend|travel|visit|take|prepare|build|fix|review)\b|"
-    r"\b(?:i|we)\s+(?:have|got)\s+(?:an?\s+)?(?:interview|meeting|exam|appointment|trip|flight)\b",
+    r"\b(?:i|we)\s+(?:have|got)\s+(?:an?\s+)?(?:interview|meeting|exam|appointment|trip|flight)\b|"
+    r"\b(?:pending\s+)?tasks?\b.*\bwill\s+(?:finish|complete)\b",
     re.IGNORECASE,
 )
 
