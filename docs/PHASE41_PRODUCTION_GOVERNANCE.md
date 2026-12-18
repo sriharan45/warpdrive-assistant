@@ -13,7 +13,7 @@
 - Branch: `master`
 - Current plan: Free
 - Current deployed commit at audit: `a79ffcbb623c844286663e017bd62fc16cbba7e0`
-- Auto-Deploy: enabled, commit-triggered (rechecked 2026-12-18; still enabled)
+- Auto-Deploy: enabled, commit-triggered; intentionally retained so passing merges to protected `master` deploy automatically
 - Health Check Path: `/health/live` (saved in the Render dashboard and read back through the Render service API on 2026-12-18)
 - Latest service-updated deployment after the health-check change: `dep-dcihtju1egvs73bpeeu0` — `live`, same production commit `a79ffcbb623c844286663e017bd62fc16cbba7e0`
 - Application liveness endpoint: `GET /health/live`
@@ -31,17 +31,16 @@ Phase 39 intentionally made `/health/live` independent of Neon and Gemini. Use t
 
 Production consists of the control-plane database and two physically separate employee tenant databases. See [Phase 40 backup and restore verification](PHASE40_BACKUP_RESTORE_VERIFICATION.md) for snapshot IDs and isolated restore evidence.
 
-## 2. Required Render dashboard actions
+## 2. Render production deployment policy
 
 Open the [Render production service settings](https://dashboard.render.com/web/srv-dc8lb9c9v7es739i00lg).
 
-1. [x] Set **Health Check Path** to `/health/live`; this value was read back from the Render service configuration on 2026-12-18.
-2. [ ] Change **Auto-Deploy** from commit-triggered automatic deployment to **No** (manual deploy), after confirming manual deployment is available.
-3. Save the Auto-Deploy change and confirm the service remains live on the expected commit.
-4. For each future production release, merge only after the required GitHub checks pass, inspect the diff and Render build, then trigger the production deploy deliberately.
-5. After deployment, verify `/health/live`, readiness when appropriate, login, logout, access-token refresh, page refresh/session restoration, and both Admin and Employee portal access.
+1. [x] Health Check Path is `/health/live`; this value was read back from the Render service configuration on 2026-12-18.
+2. [x] Keep **Auto-Deploy enabled** (commit-triggered). This is the deliberate project choice: approved pull-request merges to protected `master` automatically deploy the new commit.
+3. For every release, create a pull request to `master`, wait for the required `production-quality-gate` check to pass, review the diff, and merge only when GitHub allows it.
+4. After the automatic Render deployment, verify the deployed commit and `/health/live`; then run readiness checks as appropriate and verify login, logout, access-token refresh, page refresh/session restoration, and both Admin and Employee portal access.
 
-**Important:** the connected Render integration used during this Phase 41 run exposes service inspection and deployment actions but does not expose an update-service-settings operation. The Health Check Path was therefore set by the operator in the dashboard and independently verified by reading the service configuration. Auto-Deploy remains enabled because the connected integration cannot update that service setting. Do not turn it off until manual production deployment access is confirmed.
+The safety boundary is GitHub's active `Protect master` repository ruleset, not manual deployment. It requires pull requests and the exact `production-quality-gate` status check, blocks force pushes and deletion, and has no bypass actors. Keep Auto-Deploy ON as long as all production changes flow through this protected branch. Do not push directly to `master` or bypass the pull-request workflow.
 
 ## 3. Required GitHub branch protection
 
@@ -56,7 +55,7 @@ Recommended settings:
 - Block force pushes and branch deletion.
 - Do not enable an administrator bypass unless there is a deliberate recovery reason.
 
-After saving, open a harmless test PR and confirm the `production-quality-gate` check is required and reported. This repository change does not itself alter GitHub branch-protection settings. The connected GitHub integration could not access the branch-protection endpoint (HTTP 403) and exposes no branch-protection write action, so no enforcement change is claimed.
+Verified 2026-12-18: repository ruleset `Protect master` (ID `29901510`) is active and targets exactly `refs/heads/master`. It requires pull requests and `production-quality-gate`, blocks force pushes and deletion, and has no bypass actors. The required-status-check policy is strict (the PR branch must be up to date with `master`).
 
 ## 4. Quality-gate workflow
 
@@ -118,10 +117,10 @@ Repeat separately for the control-plane database and both employee tenant databa
 - [ ] GitHub branch protection is active on `master`.
 - [ ] Required `production-quality-gate` status check is enforced.
 - [x] Render Health Check Path is `/health/live` (read back from Render service configuration on 2026-12-18).
-- [ ] Render Auto-Deploy is disabled and deliberate deploy is available.
+- [x] Render Auto-Deploy remains enabled intentionally; production deploys are triggered by merges that pass the protected-branch rules.
 - [ ] A controlled release has been deployed and the admin/employee authentication journeys still pass.
 - [ ] Portable encrypted dumps exist for all three production databases.
 - [ ] Each portable dump has been restored and validated in an isolated target.
 - [ ] README deployment status accurately matches live deployment.
 
-Do not mark Phase 41 fully complete until the dashboard settings and portable backup/restore checks above are evidenced.
+Do not mark Phase 41 fully complete until the portable backup/restore checks above are evidenced.
