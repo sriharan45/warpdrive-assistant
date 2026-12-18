@@ -40,12 +40,11 @@ class LoginRequest(BaseModel):
 
 
 class LoginResponse(BaseModel):
-    """Authenticated session response carrying short-lived access JWT and rotated refresh token."""
+    """Authenticated session response; refresh token is delivered only in an HttpOnly cookie."""
 
     model_config = ConfigDict(extra="forbid")
 
     access_token: str
-    refresh_token: str
     token_type: Literal["bearer"] = "bearer"
     expires_in: int
     user: UserSummary
@@ -61,7 +60,7 @@ class RefreshRequest(BaseModel):
 
 
 class RefreshResponse(BaseModel):
-    """Rotated access and refresh token response."""
+    """Rotated access token response; refresh token is delivered only in an HttpOnly cookie."""
 
     model_config = ConfigDict(extra="forbid")
 
