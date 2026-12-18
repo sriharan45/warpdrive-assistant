@@ -108,7 +108,7 @@ class RequestContextMiddleware:
                     "event": "http_request",
                     "request_id": request_id,
                     "method": str(scope.get("method", "")),
-                    "path": str(scope.get("path", "")),
+                    "path": _safe_route_path(scope),
                     "status_code": response_status,
                     "duration_ms": duration_ms,
                 }
