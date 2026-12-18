@@ -16,7 +16,9 @@ from backend.config import BackendSettings
 from backend.local_memory_service import LocalTenantEmployeeMemoryService
 from backend.llm_provider import LLMGenerationResult
 from backend.memory_classifier import MemoryClassifier
+from backend.memory_budget import memory_api_budget_available, record_memory_api_usage
 from backend.memory_service import MemoryItem
+from backend.models import UsageEvent, User
 from backend.rag_answer import run_rag_answer_pipeline
 from backend.tenant_migrations import (
     LATEST_TENANT_SCHEMA_VERSION,
@@ -263,6 +265,73 @@ class TestPhase38LocalEmployeeMemory(unittest.TestCase):
                 memory_id=created.id,
             )
         )
+
+    def test_memory_usage_telemetry_labels_local_operations_and_counts_legacy_rows(self) -> None:
+        engine = create_engine("sqlite://", future=True)
+        try:
+            User.__table__.create(engine)
+            UsageEvent.__table__.create(engine)
+            factory = sessionmaker(bind=engine, expire_on_commit=False)
+            employee_id = uuid.uuid4()
+            with factory() as session:
+                session.add(
+                    User(
+                        id=employee_id,
+                        email="phase38-budget@example.invalid",
+                        password_hash="synthetic-test-only",
+                        full_name="Phase38 Budget Test",
+                        role="employee",
+                    )
+                )
+                session.commit()
+
+                record_memory_api_usage(
+                    session,
+                    employee_id=employee_id,
+                    operation="write",
+                    status="success",
+                )
+                session.flush()
+                local_event = session.scalar(
+                    select(UsageEvent).where(UsageEvent.employee_id == employee_id)
+                )
+                self.assertIsNotNone(local_event)
+                self.assertEqual(local_event.provider, "local_memory")
+                self.assertEqual(local_event.model_name, "memory:write")
+                self.assertTrue(
+                    memory_api_budget_available(
+                        session,
+                        employee_id=employee_id,
+                        per_employee_limit=2,
+                        global_daily_limit=5,
+                    )
+                )
+
+                # Existing memory:* rows recorded by earlier builds remain included in the budget.
+                session.add(
+                    UsageEvent(
+                        employee_id=employee_id,
+                        conversation_id=None,
+                        message_id=None,
+                        provider="gemini",
+                        model_name="memory:legacy",
+                        input_tokens=None,
+                        output_tokens=None,
+                        latency_ms=0,
+                        status="success",
+                    )
+                )
+                session.commit()
+                self.assertFalse(
+                    memory_api_budget_available(
+                        session,
+                        employee_id=employee_id,
+                        per_employee_limit=2,
+                        global_daily_limit=5,
+                    )
+                )
+        finally:
+            engine.dispose()
 
     def test_external_model_direct_recall_is_answered_locally_without_embedding_or_llm(self) -> None:
         llm = _ExternalAnswerModel()
