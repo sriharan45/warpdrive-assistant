@@ -49,9 +49,6 @@ def test_liveness_probe_is_database_free_and_has_request_id() -> None:
     assert response.json() == {"status": "alive"}
     assert re.fullmatch(r"[0-9a-f]{32}", response.headers["x-request-id"])
     assert response.headers["access-control-allow-origin"] == ALLOWED_ORIGIN
-    assert path_secret not in caplog.text
-    assert "/_phase39_test/unhandled-error/{token}" in caplog.text
-    assert response.headers["x-request-id"] in caplog.text
 
 
 def test_unhandled_error_is_sanitized_correlated_and_cors_enabled(caplog) -> None:
@@ -73,3 +70,6 @@ def test_unhandled_error_is_sanitized_correlated_and_cors_enabled(caplog) -> Non
     assert "private exception detail" not in response.text
     assert re.fullmatch(r"[0-9a-f]{32}", response.headers["x-request-id"])
     assert response.headers["access-control-allow-origin"] == ALLOWED_ORIGIN
+    assert path_secret not in caplog.text
+    assert "/_phase39_test/unhandled-error/{token}" in caplog.text
+    assert response.headers["x-request-id"] in caplog.text
