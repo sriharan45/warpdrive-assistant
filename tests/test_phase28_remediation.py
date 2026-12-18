@@ -296,6 +296,10 @@ class TestPhase28CSRFAndTinyLMSkip(unittest.TestCase):
                     },
                 )
                 self.assertEqual(r_ok_refresh.status_code, 200, r_ok_refresh.text)
+                refresh_payload = r_ok_refresh.json()
+                self.assertIn("access_token", refresh_payload)
+                self.assertNotIn("refresh_token", refresh_payload)
+                self.assertIn("warpdrive_refresh_token", client.cookies)
 
                 # Sec-Fetch-Site: cross-site without X-Requested-With rejected even with allowed Referer
                 r_cross_site = client.post(
