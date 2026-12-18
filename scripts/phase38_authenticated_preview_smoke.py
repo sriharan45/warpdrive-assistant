@@ -104,7 +104,7 @@ class PreviewApi:
         )
         assert status_code == 200 and result, f"{account_name}: login failed (HTTP {status_code})"
         assert "refresh_token" not in result, "login returned a refresh token in JSON"
-        assert self.cookies, "login did not set the HttpOnly refresh cookie"
+        assert any(cookie.name == "warpdrive_refresh_token" for cookie in self.cookies), (\n            "login did not set the HttpOnly refresh cookie"\n        )
         token = result.get("access_token")
         assert isinstance(token, str) and token, f"{account_name}: access token missing"
         self.access_token = token
