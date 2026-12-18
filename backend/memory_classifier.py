@@ -357,7 +357,10 @@ class MemoryClassifier:
             )
         # Do not turn every first-person statement into a task. Only retain a
         # message when it contains a recognizable short-term action or commitment.
-        if not _TEMPORARY_INTENT_RE.search(cleaned):
+        has_explicit_temporary_intent = bool(
+            _EXPLICIT_DURATION_RE.search(cleaned) or _EXPLICIT_TEMP_HINT_RE.search(cleaned)
+        )
+        if not _TEMPORARY_INTENT_RE.search(cleaned) and not has_explicit_temporary_intent:
             return ClassificationResult(classification="NONE", used_llm=False)
 
         lower_cleaned = cleaned.lower()
