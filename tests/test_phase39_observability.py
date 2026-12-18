@@ -28,7 +28,7 @@ def _build_test_app():
         raise RuntimeError("private exception detail must never reach the response")
 
     app.add_api_route(
-        "/_phase39_test/unhandled-error",
+        "/_phase39_test/unhandled-error/{token}",
         fail_without_leaking_details,
         methods=["GET"],
         include_in_schema=False,
@@ -49,16 +49,21 @@ def test_liveness_probe_is_database_free_and_has_request_id() -> None:
     assert response.json() == {"status": "alive"}
     assert re.fullmatch(r"[0-9a-f]{32}", response.headers["x-request-id"])
     assert response.headers["access-control-allow-origin"] == ALLOWED_ORIGIN
+    assert path_secret not in caplog.text
+    assert "/_phase39_test/unhandled-error/{token}" in caplog.text
+    assert response.headers["x-request-id"] in caplog.text
 
 
-def test_unhandled_error_is_sanitized_correlated_and_cors_enabled() -> None:
+def test_unhandled_error_is_sanitized_correlated_and_cors_enabled(caplog) -> None:
     app = _build_test_app()
+    path_secret = "invite-token-must-not-appear-in-logs"
 
-    with TestClient(app, raise_server_exceptions=False) as client:
-        response = client.get(
-            "/_phase39_test/unhandled-error",
-            headers={"Origin": ALLOWED_ORIGIN},
-        )
+    with caplog.at_level("ERROR", logger="tinylm.backend"):
+        with TestClient(app, raise_server_exceptions=False) as client:
+            response = client.get(
+                f"/_phase39_test/unhandled-error/{path_secret}",
+                headers={"Origin": ALLOWED_ORIGIN},
+            )
 
     assert response.status_code == 500
     assert response.json() == {
