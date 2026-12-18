@@ -1,6 +1,6 @@
 # Phase 41 — Production Deployment Governance
 
-**Status:** Repository-side controls prepared in PR; dashboard-only settings remain operator actions.  
+**Status:** Repository-side controls prepared in PR; Render health-check path configured and verified; Render Auto-Deploy and GitHub branch protection remain dashboard-only controls.  
 **Budget:** Maintain the project's strict ₹0 recurring-cost target.
 
 ## 1. Current production baseline (audited 2026-12-18)
@@ -13,8 +13,9 @@
 - Branch: `master`
 - Current plan: Free
 - Current deployed commit at audit: `a79ffcbb623c844286663e017bd62fc16cbba7e0`
-- Auto-Deploy: enabled, commit-triggered
-- Health Check Path: empty
+- Auto-Deploy: enabled, commit-triggered (rechecked 2026-12-18; still enabled)
+- Health Check Path: `/health/live` (saved in the Render dashboard and read back through the Render service API on 2026-12-18)
+- Latest service-updated deployment after the health-check change: `dep-dcihtju1egvs73bpeeu0` — `live`, same production commit `a79ffcbb623c844286663e017bd62fc16cbba7e0`
 - Application liveness endpoint: `GET /health/live`
 - Readiness endpoints: `GET /health` and `GET /health/ready`
 
@@ -34,14 +35,13 @@ Production consists of the control-plane database and two physically separate em
 
 Open the [Render production service settings](https://dashboard.render.com/web/srv-dc8lb9c9v7es739i00lg).
 
-1. Set **Health Check Path** to `/health/live`.
-2. Change **Auto-Deploy** from commit-triggered automatic deployment to **No** (manual deploy).
-3. Save the service settings.
-4. Confirm the service remains live and that the latest deployment remains on the expected commit.
+1. [x] Set **Health Check Path** to `/health/live`; this value was read back from the Render service configuration on 2026-12-18.
+2. [ ] Change **Auto-Deploy** from commit-triggered automatic deployment to **No** (manual deploy), after confirming manual deployment is available.
+3. Save the Auto-Deploy change and confirm the service remains live on the expected commit.
 5. For each future production release, merge only after the required GitHub checks pass, inspect the diff and Render build, then trigger the production deploy deliberately.
 6. After deployment, verify `/health/live`, readiness when appropriate, login, logout, access-token refresh, page refresh/session restoration, and both Admin and Employee portal access.
 
-**Important:** the connected Render integration used during this Phase 41 run exposes service inspection and deployment actions but does not expose an update-service-settings operation. These two dashboard settings are therefore not marked complete by this PR. Do not turn off Auto-Deploy until you have confirmed you can manually trigger production deploys from the dashboard or connected deploy action.
+**Important:** the connected Render integration used during this Phase 41 run exposes service inspection and deployment actions but does not expose an update-service-settings operation. The Health Check Path was therefore set by the operator in the dashboard and independently verified by reading the service configuration. Auto-Deploy remains enabled because the connected integration cannot update that service setting. Do not turn it off until manual production deployment access is confirmed.
 
 ## 3. Required GitHub branch protection
 
@@ -117,7 +117,7 @@ Repeat separately for the control-plane database and both employee tenant databa
 
 - [ ] GitHub branch protection is active on `master`.
 - [ ] Required `production-quality-gate` status check is enforced.
-- [ ] Render Health Check Path is `/health/live`.
+- [x] Render Health Check Path is `/health/live` (read back from Render service configuration on 2026-12-18).
 - [ ] Render Auto-Deploy is disabled and deliberate deploy is available.
 - [ ] A controlled release has been deployed and the admin/employee authentication journeys still pass.
 - [ ] Portable encrypted dumps exist for all three production databases.
