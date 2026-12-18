@@ -38,8 +38,8 @@ Open the [Render production service settings](https://dashboard.render.com/web/s
 1. [x] Set **Health Check Path** to `/health/live`; this value was read back from the Render service configuration on 2026-12-18.
 2. [ ] Change **Auto-Deploy** from commit-triggered automatic deployment to **No** (manual deploy), after confirming manual deployment is available.
 3. Save the Auto-Deploy change and confirm the service remains live on the expected commit.
-5. For each future production release, merge only after the required GitHub checks pass, inspect the diff and Render build, then trigger the production deploy deliberately.
-6. After deployment, verify `/health/live`, readiness when appropriate, login, logout, access-token refresh, page refresh/session restoration, and both Admin and Employee portal access.
+4. For each future production release, merge only after the required GitHub checks pass, inspect the diff and Render build, then trigger the production deploy deliberately.
+5. After deployment, verify `/health/live`, readiness when appropriate, login, logout, access-token refresh, page refresh/session restoration, and both Admin and Employee portal access.
 
 **Important:** the connected Render integration used during this Phase 41 run exposes service inspection and deployment actions but does not expose an update-service-settings operation. The Health Check Path was therefore set by the operator in the dashboard and independently verified by reading the service configuration. Auto-Deploy remains enabled because the connected integration cannot update that service setting. Do not turn it off until manual production deployment access is confirmed.
 
@@ -56,7 +56,7 @@ Recommended settings:
 - Block force pushes and branch deletion.
 - Do not enable an administrator bypass unless there is a deliberate recovery reason.
 
-After saving, open a harmless test PR and confirm the `production-quality-gate` check is required and reported. This repository change does not itself alter GitHub branch-protection settings.
+After saving, open a harmless test PR and confirm the `production-quality-gate` check is required and reported. This repository change does not itself alter GitHub branch-protection settings. The connected GitHub integration could not access the branch-protection endpoint (HTTP 403) and exposes no branch-protection write action, so no enforcement change is claimed.
 
 ## 4. Quality-gate workflow
 
