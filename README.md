@@ -184,25 +184,25 @@ The project includes:
 - Frontend component tests.
 - Frontend production build verification.
 
-Latest recorded Phase 28 verification:
-- Backend: 189 tests passed.
-- Frontend: 6 tests passed.
-- Frontend production build: successful.
-- npm audit: zero reported vulnerabilities.
+The Phase 41 production quality gate compiles the backend and runs the authentication/security and production reliability regression suites on pull requests to `master` and pushes to `master`. See [Phase 41 deployment governance](docs/PHASE41_PRODUCTION_GOVERNANCE.md).
 
-These are recorded test results, not a guarantee of future builds or deployments.
+Historical test reports are snapshots of the tests executed at the time; they are not a guarantee of future builds or deployments.
 
 ## Deployment Status
 
-The application has undergone controlled local and staging verification using Neon PostgreSQL and Gemini.
+The application is deployed for controlled production use:
 
-The following deployment work remains pending:
-- Vercel frontend deployment.
-- Render backend deployment.
-- Production environment configuration.
-- Online end-to-end verification.
+- **Backend:** Render Web Service `warpdrive-assistant` — [Production API](https://warpdrive-assistant.onrender.com).
+- **Frontends:** Vercel deployments are managed separately for the Admin and Employee portals.
+- **Database:** Neon PostgreSQL, with a central control-plane database and physically separate employee tenant projects.
+- **Production code:** the backend was verified live on commit `a79ffcbb623c844286663e017bd62fc16cbba7e0` on 2026-12-18.
+- **Authentication:** login, logout, and session restoration after browser refresh were manually verified in both Admin and Employee portals on 2026-12-18.
 
-No production deployment is claimed by this repository documentation.
+Operational release controls and backup evidence are documented in:
+- [Phase 40 backup and restore verification](docs/PHASE40_BACKUP_RESTORE_VERIFICATION.md).
+- [Phase 41 production deployment governance](docs/PHASE41_PRODUCTION_GOVERNANCE.md).
+
+The dashboard-only items in the Phase 41 checklist must be completed before claiming fully enforced deployment governance or portable off-provider backups.
 
 ## Security and Data
 
