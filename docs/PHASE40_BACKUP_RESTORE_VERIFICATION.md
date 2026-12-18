@@ -21,7 +21,32 @@
 | Employee tenant B | `green-unit-47441104` | `br-orange-moon-bitegts7` | `snap-withered-dawn-bim3inzh` | 2026-12-18 11:36:47 |
 | Control plane | `weathered-tooth-79903569` | `br-super-meadow-bihcrc1c` | `snap-snowy-wave-bihrp786` | 2026-12-17 08:10:08 |
 
-The control-plane snapshot predates the Phase 34 tenant migration and remains preserved as a historical recovery point. It was not restored as part of this drill.
+The control-plane snapshot predates the Phase 34 tenant migration and remains preserved as a historical recovery point. It was also restored into a separate non-default branch for a read-only recovery drill.
+
+## 3A. Control-plane restore drill
+
+| Item | Result |
+|---|---|
+| Snapshot | `snap-snowy-wave-bihrp786` |
+| Restored branch | `phase40-control-plane-restore-drill-2026-12-18` |
+| Restored branch ID | `br-purple-band-bizu5t89` |
+| Branch state | Ready / restored |
+| Default production branch | `br-super-meadow-bihcrc1c` — unchanged |
+| PostgreSQL version | 18.7 |
+| Alembic version in snapshot | `20261203_0005` |
+
+Read-only inspection found 13 public base tables. It also verified the preserved pre-Phase-34 data counts:
+
+| Table | Rows |
+|---|---:|
+| `users` | 4 |
+| `conversations` | 7 |
+| `messages` | 90 |
+| `usage_events` | 46 |
+| `documents` | 18 |
+
+This confirms the central pre-migration snapshot can be restored and the preserved legacy records are present in the isolated restored branch. The current production control-plane branch was not replaced or modified.
+
 
 ## 3. Restore drill results
 
@@ -56,10 +81,10 @@ The original `main` branches remained the default production branches after rest
 
 **Verified:** both tenant snapshots can be restored into isolated Neon branches; each restored branch becomes ready and contains the expected schema/migration ledger.
 
-**Not yet verified:** restoration of the central control-plane snapshot; restoration from portable `pg_dump` files; scheduled backups; long-term off-provider backup retention; automatic alerting for backup failures.
+**Not yet verified:** restoration from portable `pg_dump` files; scheduled backups; long-term off-provider backup retention; automatic alerting for backup failures.
 
 The temporary restore branches are retained for follow-up inspection. Remove them only after confirming the evidence is no longer needed and obtaining an explicit cleanup decision.
 
 ## 5. Operator follow-up
 
-The next backup improvement is to create one encrypted portable custom-format PostgreSQL dump for the central database and each production employee database. Store files outside Git and GitHub Actions artifacts, record SHA-256 checksums and schema versions, and verify each dump against an isolated restore target. Never write production connection strings, passwords, or dump files into the repository or CI logs.
+All three provider snapshots have now been restored into isolated branches and inspected read-only. The next backup improvement is to create one encrypted portable custom-format PostgreSQL dump for the central database and each production employee database. Store files outside Git and GitHub Actions artifacts, record SHA-256 checksums and schema versions, and verify each dump against an isolated restore target. Never write production connection strings, passwords, or dump files into the repository or CI logs.
