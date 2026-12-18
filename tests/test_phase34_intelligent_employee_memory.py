@@ -733,6 +733,34 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
         with self.alice_tenant_factory() as ts:
             self.assertEqual(ts.query(TenantTemporaryMemory).count(), 0)
 
+    def test_10b_deterministic_classifier_ignores_ordinary_statements_and_keeps_actionable_memories(self) -> None:
+        classifier = MemoryClassifier()
+
+        ordinary_messages = [
+            "I am confused about Python.",
+            "I enjoyed that explanation.",
+            "I think this topic is difficult.",
+        ]
+        for msg in ordinary_messages:
+            self.assertTrue(prefilter_message(msg), f"Expected first-person message to reach classifier: {msg!r}")
+            result = classifier.classify(msg, use_llm=False)
+            self.assertEqual(result.classification, "NONE", msg)
+            self.assertEqual(result.temporary_items, [], msg)
+
+        expected_temporary = [
+            "I need to finish the API integration by Friday.",
+            "I am debugging the authentication module.",
+            "I have an interview tomorrow.",
+        ]
+        for msg in expected_temporary:
+            result = classifier.classify(msg, use_llm=False)
+            self.assertEqual(result.classification, "TEMPORARY", msg)
+            self.assertEqual(len(result.temporary_items), 1, msg)
+
+        permanent = classifier.classify("I prefer concise examples.", use_llm=False)
+        self.assertEqual(permanent.classification, "PERMANENT")
+        self.assertEqual(permanent.permanent_facts, ["I prefer concise examples."])
+
     def test_13_14_memory_only_no_fake_citations_and_policy_abstention(self) -> None:
         client, llm = self._build_client()
         headers = self._login(client, "sriharan.p34@warpdrive.test", "SriharanStrong123")
