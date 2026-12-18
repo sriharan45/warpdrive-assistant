@@ -60,6 +60,23 @@ jobs:
           )
           print("PASS: GET /api/model/status returns JSON HTTP 200")
 
+          for email in ("alice.preview@warpdrive.invalid", "bob.preview@warpdrive.invalid"):
+              status_code, content_type, _, payload, preview = call(
+                  "/api/auth/employee/check-email",
+                  method="POST",
+                  payload={"email": email},
+              )
+              assert status_code == 200, (
+                  f"employee check for {email} expected 200, got {status_code}: {preview}"
+              )
+              assert "json" in content_type and isinstance(payload, dict), (
+                  f"employee check for {email} did not return JSON: {content_type} {preview}"
+              )
+              assert payload.get("status") == "activated", (
+                  f"employee check for {email} expected activated, got {payload}"
+              )
+          print("PASS: preview central DB recognizes synthetic Alice and Bob as activated employees")
+
           for path in ("/api/auth/me", "/api/memories"):
               status_code, content_type, _, payload, preview = call(path)
               assert status_code == 401, f"GET {path} expected 401, got {status_code}: {preview}"
