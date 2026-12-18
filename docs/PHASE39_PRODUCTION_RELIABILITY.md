@@ -1,6 +1,6 @@
 # Phase 39 — Production Reliability & Observability
 
-**Status:** implementation branch; not yet merged or deployed  
+**Status:** Phase 39 scope and operator runbook; merge/deployment verification is tracked in PR #7.  
 **Budget target:** ₹0 recurring spend; use existing Render, Neon, Vercel, and GitHub capabilities.
 
 ## 1. What changed
@@ -67,10 +67,12 @@ $pointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($securePassword
 
 try {
     $env:PGPASSWORD = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($pointer)
-    $backupDir = Join-Path $HOME "WarpDriveBackups"
+    $backupDir = Read-Host "Backup folder on your encrypted drive"
+    $databaseLabel = Read-Host "Safe database label (for example, central or tenant-alice)"
+    $databaseLabel = $databaseLabel -replace '[^A-Za-z0-9_-]', '_'
     New-Item -ItemType Directory -Force -Path $backupDir | Out-Null
     $timestamp = Get-Date -Format "yyyyMMdd-HHmmss"
-    $backupFile = Join-Path $backupDir "warpdrive-db-$timestamp.dump"
+    $backupFile = Join-Path $backupDir "warpdrive-$databaseLabel-$timestamp.dump"
 
     pg_dump --format=custom --no-owner --no-acl --file="$backupFile"
     if ($LASTEXITCODE -ne 0) {
@@ -99,7 +101,7 @@ Run this separately for the central database and each tenant database. Use a Pos
 1. Provision a separate Neon restore branch/project or isolated database.
 2. Set `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`, and `PGSSLMODE=require` for that isolated target.
 3. Inspect the dump with `pg_restore --list <backup-file>`.
-4. Restore to the empty isolated target with `pg_restore --no-owner --no-acl --dbname=<target-database> <backup-file>`.
+4. With the `PG*` environment variables set for the isolated target, restore to its empty database with `pg_restore --no-owner --no-acl --dbname="$env:PGDATABASE" "$backupFile"`.
 5. Verify Alembic migration version, expected table presence, row counts for representative synthetic records, document blob availability, and tenant separation.
 6. Only after a successful restore drill should a separately planned recovery/cutover be considered.
 
