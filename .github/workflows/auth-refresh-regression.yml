@@ -1,0 +1,38 @@
+name: Auth refresh and session restoration regression
+
+on:
+  pull_request:
+    branches: [master]
+    paths:
+      - "backend/auth_schemas.py"
+      - "backend/auth_routes.py"
+      - "tests/test_phase28_remediation.py"
+      - ".github/workflows/auth-refresh-regression.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  auth-refresh-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install application and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pytest
+
+      - name: Test cookie-based refresh rotation and response contract
+        env:
+          PYTHONPATH: .
+        run: |
+          python -m pytest -q tests/test_phase28_remediation.py -k refresh_and_logout_csrf_enforcement

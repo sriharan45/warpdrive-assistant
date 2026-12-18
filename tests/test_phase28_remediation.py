@@ -260,6 +260,7 @@ class TestPhase28CSRFAndTinyLMSkip(unittest.TestCase):
                 )
                 self.assertEqual(login.status_code, 200, login.text)
                 self.assertIn("warpdrive_refresh_token", client.cookies)
+                refresh_cookie_before = client.cookies.get("warpdrive_refresh_token")
 
                 # Bad Origin rejected
                 r_bad_origin = client.post(
@@ -296,6 +297,15 @@ class TestPhase28CSRFAndTinyLMSkip(unittest.TestCase):
                     },
                 )
                 self.assertEqual(r_ok_refresh.status_code, 200, r_ok_refresh.text)
+                refresh_payload = r_ok_refresh.json()
+                self.assertIn("access_token", refresh_payload)
+                self.assertNotIn("refresh_token", refresh_payload)
+                self.assertIn("warpdrive_refresh_token", client.cookies)
+                self.assertNotEqual(
+                    client.cookies.get("warpdrive_refresh_token"),
+                    refresh_cookie_before,
+                    "successful refresh must rotate the HttpOnly cookie",
+                )
 
                 # Sec-Fetch-Site: cross-site without X-Requested-With rejected even with allowed Referer
                 r_cross_site = client.post(
