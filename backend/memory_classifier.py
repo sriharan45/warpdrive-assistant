@@ -69,6 +69,15 @@ _PERMANENT_PROFILE_SIGNAL_RE = re.compile(
     re.IGNORECASE,
 )
 
+_TEMPORARY_INTENT_RE = re.compile(
+    r"\\b(?:i|we)\\s+(?:need|have|want|plan|intend|hope)\\s+to\\b|"
+    r"\\b(?:i|we)(?:\\s+am|\\s+are|'m|'re)\\s+(?:currently\\s+)?"
+    r"(?:working|debugging|building|developing|preparing|studying|learning|implementing|testing|fixing|reviewing)\\b|"
+    r"\\b(?:i|we)\\s+(?:will|'ll)\\s+(?:finish|complete|submit|attend|travel|visit|take|prepare|build|fix|review)\\b|"
+    r"\\b(?:i|we)\\s+(?:have|got)\\s+(?:an?\\s+)?(?:interview|meeting|exam|appointment|trip|flight)\\b",
+    re.IGNORECASE,
+)
+
 _TASK_COMPLETION_RE = re.compile(
     r"\b(?:i|we)(?:'ve|\s+have)?\s+(?:finished|completed|done\s+with|wrapped\s+up|closed)\b",
     re.IGNORECASE,
@@ -346,12 +355,22 @@ class MemoryClassifier:
                 ],
                 used_llm=False,
             )
+        # Do not turn every first-person statement into a task. Only retain a
+        # message when it contains a recognizable short-term action or commitment.
+        if not _TEMPORARY_INTENT_RE.search(cleaned):
+            return ClassificationResult(classification="NONE", used_llm=False)
+
+        lower_cleaned = cleaned.lower()
+        is_plan = any(
+            term in lower_cleaned
+            for term in ("plan", "leave", "interview", "meeting", "exam", "appointment", "trip", "travel", "flight")
+        )
         return ClassificationResult(
             classification="TEMPORARY",
             temporary_items=[
                 TemporaryCandidate(
                     content=cleaned,
-                    memory_type="plan" if "plan" in cleaned.lower() or "leave" in cleaned.lower() else "task",
+                    memory_type="plan" if is_plan else "task",
                     action="create",
                     event_at=rule_event_dt,
                     duration_days=explicit_days,
