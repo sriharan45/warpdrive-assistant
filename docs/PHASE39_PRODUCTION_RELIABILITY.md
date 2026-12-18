@@ -14,7 +14,7 @@ The backend emits a compact JSON log for:
 - 429 responses; and
 - requests taking at least three seconds.
 
-The log contains only the request ID, HTTP method, URL path (not query string), status, duration, and exception class. It deliberately excludes request/response bodies, headers, cookies, tokens, passwords, email addresses, and exception messages. Unhandled exceptions return a generic JSON 500 response. Because the exception boundary sits inside CORS middleware, browser requests from configured origins retain CORS headers even for an unhandled 500.
+The log contains only the request ID, HTTP method, registered route template (not raw URL path segments or query string), status, duration, and exception class. Unmatched paths are logged as `<unmatched>`. This prevents one-time invitation tokens embedded in URL paths from reaching logs. It deliberately excludes request/response bodies, headers, cookies, tokens, passwords, email addresses, and exception messages. Unhandled exceptions return a generic JSON 500 response. Because the exception boundary sits inside CORS middleware, browser requests from configured origins retain CORS headers even for an unhandled 500.
 
 ### Liveness versus readiness
 
