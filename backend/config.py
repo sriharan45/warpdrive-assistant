@@ -268,12 +268,16 @@ class BackendSettings:
     enable_legacy_generate: bool | None = None
     trusted_proxy_ips: tuple[str, ...] = ()
     memory_enabled: bool = False
+    memory_classifier_use_llm: bool = False
+    memory_context_allow_external_llm: bool = False
+    memory_api_daily_calls_per_employee_limit: int = 20
+    memory_api_daily_calls_global_limit: int = 100
     memory_collection_name: str = "employee_memories"
     memory_top_k: int = 5
     memory_min_score: float = 0.35
     memory_dir: str | None = None
     memory_model: str | None = None
-    temporary_memory_default_days: int = 7
+    temporary_memory_default_days: int = 30
     temporary_memory_top_k: int = 5
     temporary_memory_cleanup_on_read: bool = True
     neon_api_key: str | None = None
@@ -387,6 +391,24 @@ class BackendSettings:
         _require_non_bool_int("chat_rate_limit_window_seconds", self.chat_rate_limit_window_seconds, minimum=1, maximum=3600)
         if not isinstance(self.memory_enabled, bool):
             raise ValueError(f"'memory_enabled' must be a bool, got {self.memory_enabled!r}.")
+        if not isinstance(self.memory_classifier_use_llm, bool):
+            raise ValueError(f"'memory_classifier_use_llm' must be a bool, got {self.memory_classifier_use_llm!r}.")
+        if not isinstance(self.memory_context_allow_external_llm, bool):
+            raise ValueError(
+                f"'memory_context_allow_external_llm' must be a bool, got {self.memory_context_allow_external_llm!r}."
+            )
+        _require_non_bool_int(
+            "memory_api_daily_calls_per_employee_limit",
+            self.memory_api_daily_calls_per_employee_limit,
+            minimum=0,
+            maximum=100_000,
+        )
+        _require_non_bool_int(
+            "memory_api_daily_calls_global_limit",
+            self.memory_api_daily_calls_global_limit,
+            minimum=0,
+            maximum=1_000_000,
+        )
         if not isinstance(self.memory_collection_name, str) or not re.fullmatch(
             r"[a-zA-Z_][a-zA-Z0-9_]{0,62}", self.memory_collection_name.strip()
         ):
@@ -405,7 +427,7 @@ class BackendSettings:
             "temporary_memory_default_days",
             self.temporary_memory_default_days,
             minimum=1,
-            maximum=365,
+            maximum=30,
         )
         _require_non_bool_int(
             "temporary_memory_top_k",
@@ -779,6 +801,26 @@ def load_backend_settings(config_path: str | Path | None = None) -> BackendSetti
                 else False
             )
         ),
+        memory_classifier_use_llm=(
+            _parse_bool("MEMORY_CLASSIFIER_USE_LLM", os.environ["MEMORY_CLASSIFIER_USE_LLM"])
+            if "MEMORY_CLASSIFIER_USE_LLM" in os.environ and os.environ["MEMORY_CLASSIFIER_USE_LLM"].strip()
+            else _parse_bool("memory_classifier_use_llm", raw.get("memory_classifier_use_llm", False))
+        ),
+        memory_context_allow_external_llm=(
+            _parse_bool("MEMORY_CONTEXT_ALLOW_EXTERNAL_LLM", os.environ["MEMORY_CONTEXT_ALLOW_EXTERNAL_LLM"])
+            if "MEMORY_CONTEXT_ALLOW_EXTERNAL_LLM" in os.environ and os.environ["MEMORY_CONTEXT_ALLOW_EXTERNAL_LLM"].strip()
+            else _parse_bool("memory_context_allow_external_llm", raw.get("memory_context_allow_external_llm", False))
+        ),
+        memory_api_daily_calls_per_employee_limit=(
+            _parse_int_env("MEMORY_API_DAILY_CALLS_PER_EMPLOYEE_LIMIT", os.environ["MEMORY_API_DAILY_CALLS_PER_EMPLOYEE_LIMIT"])
+            if "MEMORY_API_DAILY_CALLS_PER_EMPLOYEE_LIMIT" in os.environ
+            else raw.get("memory_api_daily_calls_per_employee_limit", 20)
+        ),
+        memory_api_daily_calls_global_limit=(
+            _parse_int_env("MEMORY_API_DAILY_CALLS_GLOBAL_LIMIT", os.environ["MEMORY_API_DAILY_CALLS_GLOBAL_LIMIT"])
+            if "MEMORY_API_DAILY_CALLS_GLOBAL_LIMIT" in os.environ
+            else raw.get("memory_api_daily_calls_global_limit", 100)
+        ),
         memory_collection_name=os.environ.get(
             "MEMORY_COLLECTION_NAME", raw.get("memory_collection_name", "employee_memories")
         ).strip(),
@@ -805,7 +847,7 @@ def load_backend_settings(config_path: str | Path | None = None) -> BackendSetti
         temporary_memory_default_days=(
             _parse_int_env("TEMPORARY_MEMORY_DEFAULT_DAYS", os.environ["TEMPORARY_MEMORY_DEFAULT_DAYS"])
             if "TEMPORARY_MEMORY_DEFAULT_DAYS" in os.environ
-            else raw.get("temporary_memory_default_days", 7)
+            else raw.get("temporary_memory_default_days", 30)
         ),
         temporary_memory_top_k=(
             _parse_int_env("TEMPORARY_MEMORY_TOP_K", os.environ["TEMPORARY_MEMORY_TOP_K"])

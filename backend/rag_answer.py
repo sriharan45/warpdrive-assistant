@@ -17,13 +17,16 @@ from backend.llm_provider import (
     LLMProviderConfigError,
     ModelProvider,
 )
+from backend.memory_budget import memory_api_budget_available, record_memory_api_usage
 from backend.memory_classifier import prefilter_message
 from backend.memory_service import (
     EmployeeMemoryService,
     MemoryItem,
     format_memories_for_prompt,
+    is_personal_memory_recall_question,
     resolve_current_date_iso,
     should_consider_for_memory,
+    should_search_mem0_for_question,
 )
 from backend.rag_context import BuiltRAGContext, CitationItem, RetrievedChunk, build_rag_context
 from backend.retrieval import VectorRetriever
@@ -57,7 +60,8 @@ Follow these strict rules on every response:
 1. Grounding & Memory Separation:
    - PERSONAL MEMORY (<personal_memory>): Historical personal information the employee previously shared (preferences, plans, pending tasks, previous context). It may be incomplete or outdated. NEVER use personal memory as proof of WarpDrive company policy, entitlements, or manager approval, and NEVER list personal memories in [SOURCES: ...].
    - RAG DOCUMENTS (<retrieved_documents>): Authoritative WarpDrive company documents. Use ONLY these for company policies, HR rules, leave requirements, and official procedures. Every policy number, day/week/hour entitlement, deadline, monetary limit, and eligibility condition you state MUST appear explicitly in <retrieved_documents> (or be an exact arithmetic sum of explicit same-basis numbers in <retrieved_documents>). Never invent company policies, numbers, dates, deadlines, entitlements, or assumptions from general knowledge.
-   - When resolving relative personal dates (for example, "this Friday" or "next three days"), use the provided current reference date when available, and clearly distinguish the employee's personal plan from actual manager approval.
+   - Resolve every relative date against the date of the message where it was stated. For an earlier memory, use that memory's recorded date; for a relative date in the current question, use the current reference date. Do not re-anchor earlier commitments to today's date, or current plans to an older memory's date. Compare explicit estimated task-completion dates with a later leave-plan date when relevant, and state any gap as an estimate based on the employee's own report. Never claim a task was actually completed unless the employee confirmed completion.
+   - For leave-readiness questions, combine retrieved active task/work memories with the current leave plan and relevant policy excerpts. Personal task timing is context, not proof of completion or approval. Use company documents alone for notice periods, eligibility, and approval requirements.
 2. Answer-First Structure & Professional Markdown: Whenever retrieved evidence supports an answer, begin with a concise, standalone bold conclusion line (for example, "**Within 60 minutes**" or "**28 days of standard paid leave per calendar year**"), followed by a blank line and a clear explanation. Use clean Markdown paragraphs separated by blank lines, bold section subheadings (for example, "**Additional leave entitlements**") when grouping categories, and bullet ("- ") or numbered ("1. ") lists for multiple items, steps, or conditions. Write naturally instead of copying raw document chunks verbatim, and never emit escaped Markdown characters such as "\\*\\*" or "\\*".
 3. Conceptual & Terminology Bridging: Employees may use alternative or general wording that differs from exact document headings. Examine all retrieved excerpts for related policies or categories. If the specific term or entitlement asked about is not explicitly defined in <retrieved_documents>, state clearly that it is not specified and cannot be verified, and present only the verified related policy rules or reporting procedures from the excerpts.
 4. Calculations & Consolidation: Combine facts across multiple retrieved chunks and conversation history when helpful. When asked for totals, comparisons, or consolidated numbers, compute accurate arithmetic strictly from explicit numbers sharing the same basis (such as standard annual day allowances), state the total clearly first, and list conditional or differently measured entitlements (such as weeks or per-event bereavement leave) separately under a separate section, stating clearly that they are excluded from the standard annual allowance.
@@ -887,10 +891,13 @@ def run_rag_answer_pipeline(
     memory_top_k: int = 5,
     temporary_memory_top_k: int = 5,
     memory_min_score: float = 0.35,
+    memory_api_daily_calls_per_employee_limit: int = 20,
+    memory_api_daily_calls_global_limit: int = 100,
+    memory_context_allow_external_llm: bool = False,
     current_date_iso: str | None = None,
     now_utc: datetime | None = None,
 ) -> RAGAnswerResult:
-    """Handle conversational/security gates, retrieve grounded evidence & personal memory, and generate an answer."""
+    """Generate a grounded answer; stored personal memory is withheld from external models by default."""
     if _is_prompt_injection_attempt(question):
         return RAGAnswerResult(
             answer_text=PROMPT_INJECTION_REFUSAL,
@@ -930,6 +937,90 @@ def run_rag_answer_pipeline(
             usage_status="success",
         )
 
+    external_model_context_allowed = (
+        not bool(getattr(llm_provider, "is_external", True)) or memory_context_allow_external_llm
+    )
+
+    # Direct personal-memory recall is answered locally when external-model sharing is disabled.
+    # This branch intentionally runs before vector retrieval so the question and memory never
+    # need to be sent to Gemini embeddings or Gemini generation for simple recall requests.
+    if (
+        not external_model_context_allowed
+        and is_personal_memory_recall_question(question)
+        and employee_id
+        and (memory_service is not None or temporary_memory_service is not None)
+    ):
+        local_permanent: list[MemoryItem] = []
+        local_temporary: list[TemporaryMemoryItem] = []
+        search_allowed = (
+            session is None
+            or memory_api_budget_available(
+                session,
+                employee_id=employee_id,
+                per_employee_limit=memory_api_daily_calls_per_employee_limit,
+                global_daily_limit=memory_api_daily_calls_global_limit,
+            )
+        )
+        if memory_service is not None and search_allowed:
+            try:
+                local_permanent = memory_service.search_memories(
+                    employee_id=str(employee_id),
+                    query=question,
+                    limit=memory_top_k,
+                    min_score=memory_min_score,
+                )
+                if session is not None:
+                    record_memory_api_usage(session, employee_id=employee_id, operation="search", status="success")
+            except Exception:
+                if session is not None:
+                    record_memory_api_usage(session, employee_id=employee_id, operation="search", status="error")
+                local_permanent = []
+        if temporary_memory_service is not None and tenant_session is not None:
+            try:
+                local_temporary = temporary_memory_service.search_relevant_memories(
+                    tenant_session,
+                    employee_id=str(employee_id),
+                    query=question,
+                    limit=temporary_memory_top_k,
+                    now=now_utc,
+                )
+            except Exception:
+                local_temporary = []
+
+        answer_parts: list[str] = []
+        if local_permanent:
+            answer_parts.append(
+                "Saved profile facts:\n" + "\n".join(f"- {item.memory}" for item in local_permanent)
+            )
+        if local_temporary:
+            answer_parts.append(
+                "Active tasks and plans:\n"
+                + "\n".join(f"- {item.memory_content}" for item in local_temporary)
+            )
+        local_answer = (
+            "Here is what I have saved from your previous conversations:\n\n"
+            + "\n\n".join(answer_parts)
+            if answer_parts
+            else "I do not have a matching saved memory for that yet. You can tell me what you would like me to remember."
+        )
+        return RAGAnswerResult(
+            answer_text=local_answer,
+            has_evidence=False,
+            citations=[],
+            built_context=_empty_built_context(
+                max_context_chars,
+                "Personal-memory recall answered from the employee's tenant database without external model or embedding calls.",
+            ),
+            provider_name="local_employee_memory",
+            model_name="local_keyword_recall",
+            latency_ms=0,
+            input_tokens=0,
+            output_tokens=0,
+            finish_reason="local_memory_recall",
+            context_truncated=False,
+            usage_status="success",
+        )
+
     effective_min_similarity = float(min_similarity)
     if getattr(embedding_provider, "is_semantic", False) and semantic_min_similarity is not None:
         effective_min_similarity = max(effective_min_similarity, float(semantic_min_similarity))
@@ -949,7 +1040,18 @@ def run_rag_answer_pipeline(
     )
 
     retrieved_memories: list[MemoryItem] = []
-    if memory_service is not None and employee_id:
+    if (
+        external_model_context_allowed
+        and memory_service is not None
+        and employee_id
+        and should_search_mem0_for_question(question)
+        and memory_api_budget_available(
+            session,
+            employee_id=employee_id,
+            per_employee_limit=memory_api_daily_calls_per_employee_limit,
+            global_daily_limit=memory_api_daily_calls_global_limit,
+        )
+    ):
         try:
             retrieved_memories = memory_service.search_memories(
                 employee_id=str(employee_id),
@@ -957,12 +1059,19 @@ def run_rag_answer_pipeline(
                 limit=memory_top_k,
                 min_score=memory_min_score,
             )
+            record_memory_api_usage(session, employee_id=employee_id, operation="search", status="success")
         except Exception:
             # Fail safely if memory service/DB/embedder is temporarily unavailable; never block RAG.
+            record_memory_api_usage(session, employee_id=employee_id, operation="search", status="error")
             retrieved_memories = []
 
     retrieved_temp_memories: list[TemporaryMemoryItem] = []
-    if temporary_memory_service is not None and tenant_session is not None and employee_id:
+    if (
+        external_model_context_allowed
+        and temporary_memory_service is not None
+        and tenant_session is not None
+        and employee_id
+    ):
         try:
             retrieved_temp_memories = temporary_memory_service.search_relevant_memories(
                 tenant_session,

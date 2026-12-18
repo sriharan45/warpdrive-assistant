@@ -256,7 +256,6 @@ def login(
     _set_refresh_cookie(response, raw_refresh, settings)
     return LoginResponse(
         access_token=access_token,
-        refresh_token=raw_refresh,
         expires_in=expires_in,
         user=UserSummary.model_validate(user),
     )
@@ -361,7 +360,6 @@ def refresh_tokens(
     _set_refresh_cookie(response, new_raw, settings)
     return RefreshResponse(
         access_token=access_token,
-        refresh_token=new_raw,
         expires_in=expires_in,
     )
 
@@ -830,7 +828,6 @@ def employee_activate(
     _set_refresh_cookie(response, raw_refresh, settings)
     return LoginResponse(
         access_token=access_token,
-        refresh_token=raw_refresh,
         expires_in=expires_in,
         user=UserSummary.model_validate(employee),
         tenant_provisioning_status=prov_status,

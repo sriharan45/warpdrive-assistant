@@ -44,6 +44,36 @@ _FIRST_PERSON_OR_PLAN_SIGNAL_RE = re.compile(
     re.IGNORECASE,
 )
 
+_PERSONAL_MEMORY_RECALL_RE = re.compile(
+    r"\b(?:who\s+am\s+i|what\s+(?:is|are)\s+my\s+(?:name|role|job|team|department|manager|preferences?)|"
+    r"what\s+do\s+you\s+(?:know|remember)\s+about\s+me|"
+    r"what\s+did\s+i\s+(?:tell|say|mention)\s+you|"
+    r"what\s+have\s+i\s+(?:told|said|mentioned)|"
+    r"(?:what|which)\b.{0,80}\b(?:did|have)\s+i\s+(?:tell|say|mention)\s+you|"
+    r"do\s+you\s+remember\s+when|earlier\s+conversation|previous\s+conversation|past\s+conversation)\b",
+    re.IGNORECASE,
+)
+_PERSONAL_PLANNING_QUESTION_RE = re.compile(
+    r"\b(?:can|could|may|should|would)\s+i\s+(?:take|plan|schedule|have|report|request)\b"
+    r".{0,100}\b(?:leave|off|vacation|time\s+off|pto|sick\s+leave)\b|"
+    r"\b(?:can|could|may|should|would)\s+i\s+apply\s+for\b.{0,100}\b(?:leave|pto|time\s+off)\b|"
+    r"\b(?:my\s+)?(?:planned\s+)?leave\b.{0,100}\b(?:tasks?|plans?|schedule|finish|complete|pending)\b",
+    re.IGNORECASE,
+)
+
+
+def is_personal_memory_recall_question(question: str) -> bool:
+    """Identify direct questions that can be answered from saved employee memories without an LLM."""
+    return bool(_PERSONAL_MEMORY_RECALL_RE.search(question or ""))
+
+
+def should_search_mem0_for_question(question: str) -> bool:
+    """Search semantic personal context for profile recall and personalized planning questions."""
+    return bool(
+        is_personal_memory_recall_question(question)
+        or _PERSONAL_PLANNING_QUESTION_RE.search(question or "")
+    )
+
 EMPLOYEE_MEMORY_EXTRACTION_INSTRUCTIONS = (
     "Extract ONLY personal facts, plans, preferences, schedules, pending tasks, role/team details, "
     "and personal context explicitly stated by the employee.\n"
@@ -69,6 +99,24 @@ _SENSITIVE_SECRET_RE = re.compile(
     r")",
     re.IGNORECASE,
 )
+
+
+_PROFILE_FACT_CATEGORY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("name", re.compile(r"\bname\s+(?:is|:)", re.IGNORECASE)),
+    ("role", re.compile(r"\b(?:role|job|position|title)\s+(?:is|as)\b|\bwork(?:s|ing)?\s+as\b", re.IGNORECASE)),
+    ("team", re.compile(r"\bteam\s+(?:is|:)", re.IGNORECASE)),
+    ("department", re.compile(r"\bdepartment\s+(?:is|:)", re.IGNORECASE)),
+    ("manager", re.compile(r"\bmanager\s+(?:is|:)", re.IGNORECASE)),
+    ("location", re.compile(r"\b(?:based|located|living)\s+in\b", re.IGNORECASE)),
+)
+
+
+def _profile_fact_category(text: str) -> str | None:
+    """Return a stable employee-profile key for safe deterministic replacement of a prior fact."""
+    for category, pattern in _PROFILE_FACT_CATEGORY_PATTERNS:
+        if pattern.search(text or ""):
+            return category
+    return None
 
 
 def contains_sensitive_secret(text: str) -> bool:
@@ -506,6 +554,19 @@ class Mem0EmployeeMemoryService:
             return []
 
         date_iso = resolve_current_date_iso(current_date_iso)
+        # Avoid conflicting duplicate profile facts without asking Mem0's LLM to infer updates.
+        # get_all + update remain tenant-scoped and use only the configured embedding provider.
+        if not infer:
+            category = _profile_fact_category(cleaned)
+            if category:
+                try:
+                    for existing in self.list_permanent_memories(employee_id=eid, limit=100):
+                        if _profile_fact_category(existing.memory) == category and existing.id:
+                            self._memory.update(existing.id, text=cleaned)
+                            return [cleaned]
+                except Exception as exc:
+                    logger.warning("Could not reconcile an existing profile memory: %s", type(exc).__name__)
+
         message_payload = cleaned if not infer else f"[Message date: {date_iso}] {cleaned}"
         metadata: dict[str, Any] = {
             "source": "employee_chat",

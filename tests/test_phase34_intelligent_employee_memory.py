@@ -41,7 +41,8 @@ from backend.tenant_router import TenantClientManager
 class _Phase34MockLLM:
     provider_name = "gemini"
     model_name = "gemini-3.5-flash-lite"
-    is_external = True
+    # This fake captures requests in-process; treat it as a local test model.
+    is_external = False
     max_context_tokens = 1_000_000
 
     def __init__(self) -> None:
@@ -268,6 +269,7 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
             local_document_storage_dir=str(storage_dir),
             rag_min_similarity=0.0,
             memory_enabled=memory_enabled,
+            memory_classifier_use_llm=json_caller is not None,
             temporary_memory_default_days=7,
             temporary_memory_top_k=5,
             tenant_secret_encryption_key=self.tenant_enc_key,
@@ -449,14 +451,14 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
         )
         headers = self._login(client, "sriharan.p34@warpdrive.test", "SriharanStrong123")
 
-        # Save permanent role then conflicting update -> verifies Mem0 conflict resolution
+        # Save permanent role then conflicting update -> verifies deterministic local profile replacement
         client.post("/api/chat/ask", headers=headers, json={"question": "I work as a Technical Specialist."})
         client.post("/api/chat/ask", headers=headers, json={"question": "I now work as a Principal Engineer."})
         perm_list = client.get("/api/memories?category=permanent", headers=headers).json()["memories"]
         self.assertEqual(len(perm_list), 1)
         self.assertIn("principal engineer", perm_list[0]["content"].lower())
 
-        # Conversation 1: save temporary task -> NOT in Mem0 permanent table, IS in employee_temporary_memories
+        # Conversation 1: task content stays in the tenant-local temporary-memory table.
         r1 = client.post(
             "/api/chat/ask",
             headers=headers,
@@ -484,7 +486,7 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
             current_date_iso=llm.calls[-1].current_date_iso,
         )
         self.assertIn("<temporary_memory>", rendered_turn)
-        self.assertIn("Finish the API integration by Friday", llm.calls[-1].temporary_memory_context)
+        self.assertIn("I need to finish the API integration by Friday.", llm.calls[-1].temporary_memory_context)
         self.assertEqual(r2.json()["citations"], [])
 
         # Complete the task -> status transitions to completed and is no longer returned as active
@@ -500,6 +502,51 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
 
         active_after = client.get("/api/memories?category=temporary&include_inactive=false", headers=headers).json()
         self.assertEqual(active_after["total"], 0)
+
+    def test_task_status_update_does_not_choose_between_ambiguous_matches(self) -> None:
+        svc = TemporaryMemoryService(default_retention_days=7, default_top_k=5)
+        now = datetime(2026, 12, 17, 10, 0, 0, tzinfo=timezone.utc)
+
+        with self.alice_tenant_factory() as s:
+            billing = svc.create_memory(
+                s,
+                employee_id=self.emp_a.id,
+                memory_content="Finish API integration for billing dashboard",
+                memory_type="task",
+                now=now,
+            )
+            portal = svc.create_memory(
+                s,
+                employee_id=self.emp_a.id,
+                memory_content="Finish API integration for employee portal",
+                memory_type="task",
+                now=now + timedelta(minutes=1),
+            )
+            s.commit()
+
+            # Both tasks share the same best overlap; recency must not select one arbitrarily.
+            ambiguous = svc.apply_task_status_update(
+                s,
+                employee_id=self.emp_a.id,
+                query_text="API integration finished",
+                target_status="completed",
+                now=now + timedelta(minutes=2),
+            )
+            self.assertEqual(ambiguous, [])
+            self.assertEqual(svc.get_memory(s, employee_id=self.emp_a.id, memory_id=billing.id).status, "active")
+            self.assertEqual(svc.get_memory(s, employee_id=self.emp_a.id, memory_id=portal.id).status, "active")
+
+            # A distinguishing phrase should still update the intended task.
+            specific = svc.apply_task_status_update(
+                s,
+                employee_id=self.emp_a.id,
+                query_text="employee portal API integration finished",
+                target_status="completed",
+                now=now + timedelta(minutes=3),
+            )
+            self.assertEqual([item.id for item in specific], [portal.id])
+            self.assertEqual(svc.get_memory(s, employee_id=self.emp_a.id, memory_id=portal.id).status, "completed")
+            self.assertEqual(svc.get_memory(s, employee_id=self.emp_a.id, memory_id=billing.id).status, "active")
 
     def test_05_06_16_retention_7days_future_event_and_expired_exclusion(self) -> None:
         svc = TemporaryMemoryService(default_retention_days=7, default_top_k=5, cleanup_on_read=True)
@@ -527,8 +574,8 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
             s.commit()
 
             self.assertEqual(t7.expires_at, day0 + timedelta(days=7))
-            self.assertGreater(t_future.expires_at, day0 + timedelta(days=7))
-            self.assertEqual(t_future.expires_at.date().isoformat(), "2026-12-25")
+            self.assertEqual(t_future.expires_at, day0 + timedelta(days=7))
+            self.assertNotEqual(t_future.expires_at.date().isoformat(), "2026-12-25")
 
             # At day 6 (Dec 22): BOTH are active and retrievable
             at_day6 = svc.search_relevant_memories(
@@ -539,15 +586,14 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
             )
             self.assertEqual(len(at_day6), 2)
 
-            # At day 8 (Dec 24): 7-day task is expired (never retrieved!), future Dec 25 plan STILL active!
+            # At day 8 (Dec 24): both records expired under the configured 7-day window.
             at_day8 = svc.search_relevant_memories(
                 s,
                 employee_id=self.emp_a.id,
                 query="authentication leave",
                 now=day0 + timedelta(days=8),
             )
-            self.assertEqual(len(at_day8), 1)
-            self.assertIn("december 25", at_day8[0].memory_content.lower())
+            self.assertEqual(at_day8, [])
 
             # Test 16: After Dec 25 passes (Dec 26), expired future memory cannot be retrieved and is cleaned up
             at_dec26 = svc.search_relevant_memories(
@@ -687,6 +733,34 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
         with self.alice_tenant_factory() as ts:
             self.assertEqual(ts.query(TenantTemporaryMemory).count(), 0)
 
+    def test_10b_deterministic_classifier_ignores_ordinary_statements_and_keeps_actionable_memories(self) -> None:
+        classifier = MemoryClassifier()
+
+        ordinary_messages = [
+            "I am confused about Python.",
+            "I enjoyed that explanation.",
+            "I think this topic is difficult.",
+        ]
+        for msg in ordinary_messages:
+            self.assertTrue(prefilter_message(msg), f"Expected first-person message to reach classifier: {msg!r}")
+            result = classifier.classify(msg, use_llm=False)
+            self.assertEqual(result.classification, "NONE", msg)
+            self.assertEqual(result.temporary_items, [], msg)
+
+        expected_temporary = [
+            "I need to finish the API integration by Friday.",
+            "I am debugging the authentication module.",
+            "I have an interview tomorrow.",
+        ]
+        for msg in expected_temporary:
+            result = classifier.classify(msg, use_llm=False)
+            self.assertEqual(result.classification, "TEMPORARY", msg)
+            self.assertEqual(len(result.temporary_items), 1, msg)
+
+        permanent = classifier.classify("I prefer concise examples.", use_llm=False)
+        self.assertEqual(permanent.classification, "PERMANENT")
+        self.assertEqual(permanent.permanent_facts, ["I prefer concise examples."])
+
     def test_13_14_memory_only_no_fake_citations_and_policy_abstention(self) -> None:
         client, llm = self._build_client()
         headers = self._login(client, "sriharan.p34@warpdrive.test", "SriharanStrong123")
@@ -767,7 +841,7 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
                 duration_days=3,
                 now=day0,
             )
-            self.assertEqual(future_item.expires_at, datetime(2026, 12, 25, 23, 59, 59, tzinfo=timezone.utc))
+            self.assertEqual(future_item.expires_at, day0 + timedelta(days=3))
 
             # Explicit longer duration_days=14 overrides both 7-day default and near Dec 18 event
             longer_item = svc.create_memory(
@@ -793,7 +867,7 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
             self.assertEqual(short_plain.expires_at, day0 + timedelta(days=3))
             s.commit()
 
-            # On Dec 24 (day 8): short 3-day note expired, Dec 25 future event & 14-day item remain active
+            # On Dec 24 (day 8): both 3-day records are expired; the explicit 14-day item remains active
             active_dec24 = svc.list_memories(
                 s,
                 employee_id=self.emp_a.id,
@@ -801,10 +875,7 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
                 now=datetime(2026, 12, 24, 12, 0, 0, tzinfo=timezone.utc),
             )
             contents = {item.memory_content for item in active_dec24}
-            self.assertEqual(
-                contents,
-                {"Company holiday travel plan on December 25", "Wrap up milestone by December 18"},
-            )
+            self.assertEqual(contents, {"Wrap up milestone by December 18"})
 
     def test_19_unrelated_temporary_memories_not_injected_into_unrelated_queries(self) -> None:
         self._seed_leave_policy()
@@ -903,6 +974,7 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
             {
                 "tenant_schema_migrations",
                 "tenant_temporary_memories",
+                "tenant_permanent_memories",
                 "tenant_private_conversation_notes",
                 "tenant_conversations",
                 "tenant_messages",

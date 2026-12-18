@@ -24,7 +24,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from backend.app import create_app  # noqa: E402
-from backend.auth_routes import REFRESH_COOKIE_NAME  # noqa: E402
+from backend.auth_routes import REFRESH_COOKIE_NAME, REFRESH_COOKIE_PATH  # noqa: E402
 from backend.bootstrap_admin import BootstrapDeniedError, bootstrap_initial_admin  # noqa: E402
 from backend.config import BackendSettings  # noqa: E402
 from backend.database import create_db_engine, create_session_factory, normalize_database_url  # noqa: E402
@@ -368,8 +368,10 @@ class TestPhase21AuthAndInvitationAPI(unittest.TestCase):
         self.assertEqual(r_login.status_code, 200)
         body = r_login.json()
         access_1 = body["access_token"]
-        refresh_1 = body["refresh_token"]
+        refresh_1 = r_login.cookies.get(REFRESH_COOKIE_NAME)
+        self.assertIsNotNone(refresh_1)
         self.assertIn(REFRESH_COOKIE_NAME, r_login.cookies)
+        self.assertNotIn("refresh_token", body)
         self.assertEqual(body["user"]["email"], "admin@warpdrive.invalid")
 
         # /api/auth/me works with Bearer token and rejects missing/tampered tokens
@@ -383,29 +385,35 @@ class TestPhase21AuthAndInvitationAPI(unittest.TestCase):
             401,
         )
 
-        # Refresh rotates refresh_1 -> refresh_2
-        r_ref = self.client.post("/api/auth/refresh", json={"refresh_token": refresh_1})
+        # Browser refresh rotates the HttpOnly cookie; no raw refresh token is returned in JSON.
+        r_ref = self.client.post("/api/auth/refresh", json={})
         self.assertEqual(r_ref.status_code, 200)
-        refresh_2 = r_ref.json()["refresh_token"]
+        self.assertNotIn("refresh_token", r_ref.json())
+        refresh_2 = r_ref.cookies.get(REFRESH_COOKIE_NAME)
+        self.assertIsNotNone(refresh_2)
         self.assertNotEqual(refresh_1, refresh_2)
 
-        # Replaying old refresh_1 MUST fail 401 AND revoke refresh_2 (reuse detection)
+        # Replaying old refresh_1 MUST fail 401 AND revoke refresh_2 (reuse detection).
         self.client.cookies.clear()
-        r_replay = self.client.post("/api/auth/refresh", json={"refresh_token": refresh_1})
+        self.client.cookies.set(REFRESH_COOKIE_NAME, refresh_1, path=REFRESH_COOKIE_PATH)
+        r_replay = self.client.post("/api/auth/refresh", json={})
         self.assertEqual(r_replay.status_code, 401)
-        r_after_revoked = self.client.post("/api/auth/refresh", json={"refresh_token": refresh_2})
+
+        self.client.cookies.clear()
+        self.client.cookies.set(REFRESH_COOKIE_NAME, refresh_2, path=REFRESH_COOKIE_PATH)
+        r_after_revoked = self.client.post("/api/auth/refresh", json={})
         self.assertEqual(r_after_revoked.status_code, 401)
 
-        # Fresh login + logout revokes refresh token cleanly
+        # Fresh login + logout revokes the HttpOnly refresh cookie cleanly.
+        self.client.cookies.clear()
         r_login2 = self._login("admin@warpdrive.invalid", "AdminStrongPass2026!")
-        refresh_3 = r_login2.json()["refresh_token"]
-        r_logout = self.client.post("/api/auth/logout", json={"refresh_token": refresh_3})
+        refresh_3 = r_login2.cookies.get(REFRESH_COOKIE_NAME)
+        self.assertIsNotNone(refresh_3)
+        r_logout = self.client.post("/api/auth/logout", json={})
         self.assertEqual(r_logout.status_code, 200)
         self.client.cookies.clear()
-        self.assertEqual(
-            self.client.post("/api/auth/refresh", json={"refresh_token": refresh_3}).status_code,
-            401,
-        )
+        self.client.cookies.set(REFRESH_COOKIE_NAME, refresh_3, path=REFRESH_COOKIE_PATH)
+        self.assertEqual(self.client.post("/api/auth/refresh", json={}).status_code, 401)
 
     def test_11_full_invitation_flow_rbac_and_reuse_rejection(self) -> None:
         # 1) Unauthenticated cannot create invite

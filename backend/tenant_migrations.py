@@ -11,16 +11,18 @@ from backend.tenant_models import (
     TenantFeedback,
     TenantMessage,
     TenantMessageCitation,
+    TenantPermanentMemory,
     TenantPrivateConversationNote,
     TenantSchemaMigration,
     TenantTemporaryMemory,
 )
 
-LATEST_TENANT_SCHEMA_VERSION = "0003_tenant_full_chat_history"
+LATEST_TENANT_SCHEMA_VERSION = "0004_tenant_local_permanent_memory"
 TENANT_MIGRATION_VERSIONS: tuple[str, ...] = (
     "0001_tenant_initial",
     "0002_tenant_private_context",
     "0003_tenant_full_chat_history",
+    "0004_tenant_local_permanent_memory",
 )
 
 
@@ -71,6 +73,13 @@ def apply_tenant_migrations(database_url: str, *, engine: Engine | None = None) 
                     TenantSchemaMigration.__table__.insert().values(version="0003_tenant_full_chat_history")
                 )
                 applied.add("0003_tenant_full_chat_history")
+
+            if "0004_tenant_local_permanent_memory" not in applied:
+                TenantPermanentMemory.__table__.create(conn, checkfirst=True)
+                conn.execute(
+                    TenantSchemaMigration.__table__.insert().values(version="0004_tenant_local_permanent_memory")
+                )
+                applied.add("0004_tenant_local_permanent_memory")
 
         return LATEST_TENANT_SCHEMA_VERSION
     finally:

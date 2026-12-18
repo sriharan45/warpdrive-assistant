@@ -42,7 +42,7 @@ class MemoryCreateRequest(BaseModel):
     category: Literal["permanent", "temporary"] = "permanent"
     content: str = Field(min_length=1, max_length=2000)
     memory_type: Literal["task", "plan", "work_progress", "event"] = "task"
-    duration_days: int | None = Field(default=None, ge=1, le=365)
+    duration_days: int | None = Field(default=None, ge=1, le=30)
     event_at: datetime | None = None
 
 
@@ -53,7 +53,7 @@ class MemoryUpdateRequest(BaseModel):
 
     content: str | None = Field(default=None, min_length=1, max_length=2000)
     status: Literal["active", "completed", "cancelled"] | None = None
-    duration_days: int | None = Field(default=None, ge=1, le=365)
+    duration_days: int | None = Field(default=None, ge=1, le=30)
     event_at: datetime | None = None
 
 

@@ -1,0 +1,141 @@
+name: Phase 38 preview API smoke
+
+on:
+  push:
+    branches:
+      - feature/phase38-local-only-employee-memory
+    paths:
+      - ".github/workflows/phase38-preview-api-smoke.yml"
+      - ".github/workflows/phase38-preview-authenticated-memory.yml"
+      - "scripts/phase38_authenticated_preview_smoke.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  preview-api-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      PREVIEW_API_BASE_URL: https://warpdrive-assistant-preview.onrender.com
+      PREVIEW_FRONTEND_ORIGIN: https://warpdrive-assistant-frontend-git-feature-phas-f6c19e-sriharan45.vercel.app
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Compile authenticated preview smoke script
+        run: python -m py_compile scripts/phase38_authenticated_preview_smoke.py
+
+      - name: Check preview API and auth boundary
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from urllib.error import HTTPError, URLError
+          from urllib.request import Request, urlopen
+
+          base = os.environ["PREVIEW_API_BASE_URL"].rstrip("/")
+          origin = os.environ["PREVIEW_FRONTEND_ORIGIN"]
+
+          def call(path, method="GET", payload=None, headers=None):
+              body = None if payload is None else json.dumps(payload).encode("utf-8")
+              request_headers = {"Accept": "application/json"}
+              if body is not None:
+                  request_headers["Content-Type"] = "application/json"
+              if headers:
+                  request_headers.update(headers)
+              request = Request(base + path, data=body, headers=request_headers, method=method)
+              try:
+                  response = urlopen(request, timeout=20)
+              except HTTPError as error:
+                  response = error
+              except URLError as error:
+                  raise AssertionError(f"{method} {path}: network error: {error}") from error
+              raw = response.read().decode("utf-8", errors="replace")
+              content_type = response.headers.get("content-type", "")
+              try:
+                  parsed = json.loads(raw)
+              except json.JSONDecodeError:
+                  parsed = None
+              return response.status, content_type, response.headers, parsed, raw[:300]
+
+          status_code, content_type, _, payload, preview = call("/api/model/status")
+          assert status_code == 200, f"model status returned {status_code}: {preview}"
+          assert "json" in content_type and isinstance(payload, dict), (
+              f"model status did not return JSON: {content_type} {preview}"
+          )
+          print("PASS: GET /api/model/status returns JSON HTTP 200")
+
+          for email in ("alice.preview@warpdrive.invalid", "bob.preview@warpdrive.invalid"):
+              status_code, content_type, _, payload, preview = call(
+                  "/api/auth/employee/check-email",
+                  method="POST",
+                  payload={"email": email},
+              )
+              assert status_code == 200, (
+                  f"employee check for {email} expected 200, got {status_code}: {preview}"
+              )
+              assert "json" in content_type and isinstance(payload, dict), (
+                  f"employee check for {email} did not return JSON: {content_type} {preview}"
+              )
+              assert payload.get("status") == "activated", (
+                  f"employee check for {email} expected activated, got {payload}"
+              )
+          print("PASS: preview central DB recognizes synthetic Alice and Bob as activated employees")
+
+          for path in ("/api/auth/me", "/api/memories"):
+              status_code, content_type, _, payload, preview = call(path)
+              assert status_code == 401, f"GET {path} expected 401, got {status_code}: {preview}"
+              assert "json" in content_type and isinstance(payload, dict), (
+                  f"GET {path} did not return JSON: {content_type} {preview}"
+              )
+          print("PASS: unauthenticated /api/auth/me and /api/memories reject access with JSON HTTP 401")
+
+          status_code, content_type, _, payload, preview = call(
+              "/api/auth/login",
+              method="POST",
+              payload={
+                  "email": "preview-smoke-missing-user@warpdrive.invalid",
+                  "password": "IntentionallyInvalidSmokePassword-2026!",
+              },
+          )
+          assert status_code == 401, f"invalid login expected 401, got {status_code}: {preview}"
+          assert "json" in content_type and isinstance(payload, dict), (
+              f"invalid login did not return JSON: {content_type} {preview}"
+          )
+          assert "refresh_token" not in payload, "login error response unexpectedly contains a refresh token"
+          print("PASS: invalid synthetic login is rejected with JSON HTTP 401")
+
+          status_code, _, headers, _, preview = call(
+              "/api/auth/login",
+              method="OPTIONS",
+              headers={
+                  "Origin": origin,
+                  "Access-Control-Request-Method": "POST",
+                  "Access-Control-Request-Headers": "content-type,x-requested-with",
+              },
+          )
+          assert status_code == 200, f"CORS preflight expected 200, got {status_code}: {preview}"
+          assert headers.get("access-control-allow-origin") == origin, (
+              "CORS did not echo the explicit preview origin"
+          )
+          assert headers.get("access-control-allow-credentials") == "true", (
+              "CORS credentials support is not enabled"
+          )
+          print("PASS: CORS preflight accepts the explicit Vercel preview origin with credentials")
+
+          status_code, content_type, _, payload, preview = call(
+              "/api/auth/refresh", method="POST", payload={}
+          )
+          assert status_code == 401, f"empty refresh expected 401, got {status_code}: {preview}"
+          assert "json" in content_type and isinstance(payload, dict), (
+              f"empty refresh did not return JSON: {content_type} {preview}"
+          )
+          assert "refresh_token" not in payload, "refresh error response unexpectedly contains a refresh token"
+          print("PASS: unauthenticated cookie refresh is rejected with JSON HTTP 401")
+          print("Preview API boundary smoke checks passed.")
+          PY
