@@ -1,4 +1,4 @@
-"""Application-level daily call budget for optional employee-memory Gemini operations."""
+"""Application-level daily operation budget for employee-memory service operations."""
 
 from __future__ import annotations
 
@@ -33,7 +33,6 @@ def memory_api_budget_available(
     employee_uuid = employee_id if isinstance(employee_id, uuid.UUID) else uuid.UUID(str(employee_id))
     start, end = _utc_day_window(now)
     filters = (
-        UsageEvent.provider == "gemini",
         UsageEvent.model_name.like("memory:%"),
         UsageEvent.created_at >= start,
         UsageEvent.created_at < end,
@@ -55,7 +54,7 @@ def record_memory_api_usage(
     status: str = "success",
     now: datetime | None = None,
 ) -> None:
-    """Record a content-free operation counter; Mem0-managed token totals remain unknown."""
+    """Record a content-free local-memory operation counter; no provider token usage is attributed."""
     employee_uuid = employee_id if isinstance(employee_id, uuid.UUID) else uuid.UUID(str(employee_id))
     safe_operation = "".join(ch for ch in str(operation).lower() if ch.isalnum() or ch in {"_", "-"})
     if not safe_operation:
@@ -69,7 +68,7 @@ def record_memory_api_usage(
             employee_id=employee_uuid,
             conversation_id=None,
             message_id=None,
-            provider="gemini",
+            provider="local_memory",
             model_name=f"memory:{safe_operation}"[:128],
             input_tokens=None,
             output_tokens=None,
