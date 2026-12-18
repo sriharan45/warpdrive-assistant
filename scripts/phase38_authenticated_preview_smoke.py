@@ -104,7 +104,9 @@ class PreviewApi:
         )
         assert status_code == 200 and result, f"{account_name}: login failed (HTTP {status_code})"
         assert "refresh_token" not in result, "login returned a refresh token in JSON"
-        assert any(cookie.name == "warpdrive_refresh_token" for cookie in self.cookies), (\n            "login did not set the HttpOnly refresh cookie"\n        )
+        assert any(cookie.name == "warpdrive_refresh_token" for cookie in self.cookies), (
+            "login did not set the HttpOnly refresh cookie"
+        )
         token = result.get("access_token")
         assert isinstance(token, str) and token, f"{account_name}: access token missing"
         self.access_token = token
@@ -116,7 +118,7 @@ class PreviewApi:
         print(f"PASS: {account_name} authenticated as the expected synthetic employee")
 
     def logout(self, account_name: str) -> None:
-        if not self.cookies:
+        if not any(cookie.name == "warpdrive_refresh_token" for cookie in self.cookies):
             return
         status_code, result = self.call(
             "/api/auth/logout",
