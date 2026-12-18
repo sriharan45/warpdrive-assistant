@@ -5,7 +5,9 @@ from __future__ import annotations
 from collections.abc import Callable
 import json
 import logging
+import time
 from typing import Any
+import uuid
 
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
@@ -27,6 +29,91 @@ from backend.schemas import ErrorResponse
 
 
 logger = logging.getLogger("tinylm.backend")
+
+
+def _safe_route_path(scope: Scope) -> str:
+    """Return the registered route template, never raw URL path segments."""
+    route = scope.get("route")
+    route_path = getattr(route, "path", None)
+    return route_path if isinstance(route_path, str) else "<unmatched>"
+
+
+class RequestContextMiddleware:
+    """Attach a server-generated request ID and emit sanitized error/slow-request logs."""
+
+    def __init__(self, app: ASGIApp, slow_request_ms: int = 3_000) -> None:
+        self.app = app
+        self.slow_request_ms = slow_request_ms
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        request_id = uuid.uuid4().hex
+        scope.setdefault("state", {})["request_id"] = request_id
+        started_at = time.perf_counter()
+        response_status = status.HTTP_500_INTERNAL_SERVER_ERROR
+        response_started = False
+        failure_logged = False
+
+        async def send_with_request_id(message: Message) -> None:
+            nonlocal response_status, response_started
+            if message.get("type") == "http.response.start":
+                response_status = int(message.get("status", 500))
+                response_started = True
+                headers = [
+                    (name, value)
+                    for name, value in message.get("headers", [])
+                    if name.lower() != b"x-request-id"
+                ]
+                headers.append((b"x-request-id", request_id.encode("ascii")))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_with_request_id)
+        except Exception as exc:
+            failure_logged = True
+            response_status = status.HTTP_500_INTERNAL_SERVER_ERROR
+            logger.error(
+                json.dumps(
+                    {
+                        "event": "request_exception",
+                        "request_id": request_id,
+                        "method": str(scope.get("method", "")),
+                        "path": _safe_route_path(scope),
+                        "exception_type": type(exc).__name__,
+                    },
+                    separators=(",", ":"),
+                )
+            )
+            if not response_started:
+                response = JSONResponse(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    content=ErrorResponse(
+                        detail="Internal server error.",
+                        error_code="internal_error",
+                    ).model_dump(),
+                )
+                await response(scope, receive, send_with_request_id)
+        finally:
+            duration_ms = round((time.perf_counter() - started_at) * 1000, 2)
+            if not failure_logged and (
+                response_status >= 500
+                or response_status == status.HTTP_429_TOO_MANY_REQUESTS
+                or duration_ms >= self.slow_request_ms
+            ):
+                log_payload = {
+                    "event": "http_request",
+                    "request_id": request_id,
+                    "method": str(scope.get("method", "")),
+                    "path": _safe_route_path(scope),
+                    "status_code": response_status,
+                    "duration_ms": duration_ms,
+                }
+                log_method = logger.error if response_status >= 500 else logger.warning
+                log_method(json.dumps(log_payload, separators=(",", ":")))
 
 
 async def _send_json_error(send: Send, status_code: int, detail: str, error_code: str) -> None:
@@ -166,13 +253,14 @@ def create_app(
         lifespan=create_lifespan(settings=resolved_settings, engine_factory=engine_factory),
     )
 
-    # Registered innermost-first: RequestSizeLimitMiddleware protects request bodies,
-    # while CORSMiddleware sits outermost so allowed origins also receive headers on 4xx/5xx.
+    # CORS stays outermost. RequestContextMiddleware catches unhandled API exceptions
+    # inside CORS so allowed browser origins receive CORS headers on sanitized 500 responses.
     app.add_middleware(
         RequestSizeLimitMiddleware,
         max_bytes=resolved_settings.max_request_bytes,
         upload_max_bytes=resolved_settings.max_upload_file_bytes + 65_536,
     )
+    app.add_middleware(RequestContextMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(resolved_settings.allowed_origins),

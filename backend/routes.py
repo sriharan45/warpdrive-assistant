@@ -39,6 +39,16 @@ def _get_engine_or_503(request: Request) -> Any:
     return engine
 
 
+@router.get("/health/live")
+async def liveness_check() -> JSONResponse:
+    """Return process liveness without touching Neon or external LLM services."""
+    return JSONResponse(
+        status_code=status.HTTP_200_OK,
+        content={"status": "alive"},
+    )
+
+
+@router.get("/health/ready", response_model=HealthResponse)
 @router.get("/health", response_model=HealthResponse)
 async def health_check(request: Request) -> JSONResponse:
     """Return 200 when active LLM/checkpoint runtime (and DB if configured) are ready; else 503."""
