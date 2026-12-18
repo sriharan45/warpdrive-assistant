@@ -990,16 +990,16 @@ def run_rag_answer_pipeline(
         answer_parts: list[str] = []
         if local_permanent:
             answer_parts.append(
-                "Saved profile facts:\\n" + "\\n".join(f"- {item.memory}" for item in local_permanent)
+                "Saved profile facts:\n" + "\n".join(f"- {item.memory}" for item in local_permanent)
             )
         if local_temporary:
             answer_parts.append(
-                "Active tasks and plans:\\n"
-                + "\\n".join(f"- {item.memory_content}" for item in local_temporary)
+                "Active tasks and plans:\n"
+                + "\n".join(f"- {item.memory_content}" for item in local_temporary)
             )
         local_answer = (
-            "Here is what I have saved from your previous conversations:\\n\\n"
-            + "\\n\\n".join(answer_parts)
+            "Here is what I have saved from your previous conversations:\n\n"
+            + "\n\n".join(answer_parts)
             if answer_parts
             else "I do not have a matching saved memory for that yet. You can tell me what you would like me to remember."
         )
