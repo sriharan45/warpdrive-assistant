@@ -193,16 +193,18 @@ Historical test reports are snapshots of the tests executed at the time; they ar
 The application is deployed for controlled production use:
 
 - **Backend:** Render Web Service `warpdrive-assistant` — [Production API](https://warpdrive-assistant.onrender.com).
-- **Frontends:** Vercel deployments are managed separately for the Admin and Employee portals.
+- **Frontends:** two Vercel Vite projects serve the Admin and Employee portals: `warpdrive-assistant-frontend` and `warpdrive-assistant-web`.
+- **Frontend production deployments:** both projects have successful production deployments on frontend commit `4715da7832d1e5f9f95a1510cef742f91b1bc06d`.
+- **Frontend access policy:** Vercel Authentication protects Preview deployments; Production aliases are publicly reachable. Application-level Admin/Employee authentication remains required for protected routes and APIs.
 - **Database:** Neon PostgreSQL, with a central control-plane database and physically separate employee tenant projects.
-- **Production code:** the backend was verified live on commit `a79ffcbb623c844286663e017bd62fc16cbba7e0` on 2026-12-18.
-- **Authentication:** login, logout, and session restoration after browser refresh were manually verified in both Admin and Employee portals on 2026-12-18.
+- **Production backend code:** Render is live on Phase 41 merge commit `8afa65720eb3d0faa1f38fda12cd8aa9f5389098` (2026-12-18).
+- **Authentication:** Admin and Employee login, logout, and session restoration after browser refresh were manually verified before the Phase 41 documentation/workflow-only release on 2026-12-18.
 
-Operational release controls and backup evidence are documented in:
+Operational release controls and recovery evidence are documented in:
 - [Phase 40 backup and restore verification](docs/PHASE40_BACKUP_RESTORE_VERIFICATION.md).
 - [Phase 41 production deployment governance](docs/PHASE41_PRODUCTION_GOVERNANCE.md).
 
-The dashboard-only items in the Phase 41 checklist must be completed before claiming fully enforced deployment governance or portable off-provider backups.
+Provider-side Neon snapshots for the three production databases have been restored and verified in isolated branches. Portable encrypted database dumps are deferred while the project remains a synthetic-data learning demo.
 
 ## Security and Data
 
