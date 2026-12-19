@@ -2011,5 +2011,90 @@ class TestPhase34NeonTenantIsolation(unittest.TestCase):
         self.assertEqual(llm.calls, [])
 
 
+
+    def test_24_chat_memory_cleanup_commits_before_permanent_memory_save(self) -> None:
+        """Expired-memory cleanup must not hold a SQLite write lock during a second tenant session."""
+        client, _llm = self._build_client(memory_enabled=True, max_cached=4)
+        admin_headers = self._login(client, "admin.tenant@warpdrive.test", "AdminStrong123")
+
+        approval = client.post(
+            "/api/admin/employees/approve",
+            headers=admin_headers,
+            json={"email": "memory.cleanup@warpdrive.test"},
+        )
+        self.assertEqual(approval.status_code, 201, approval.text)
+        activated = client.post(
+            "/api/auth/employee/activate",
+            json={
+                "email": "memory.cleanup@warpdrive.test",
+                "activation_code": approval.json()["activation_code"],
+                "full_name": "Memory Cleanup Test",
+                "password": "MemoryCleanupStrong123!",
+            },
+        )
+        self.assertEqual(activated.status_code, 200, activated.text)
+        employee_id = uuid.UUID(activated.json()["user"]["id"])
+        employee_headers = {"Authorization": f"Bearer {activated.json()['access_token']}"}
+
+        with self.factory() as control_session:
+            stats = client.app.state.tenant_provisioning_service.reconcile_due_jobs(
+                control_session,
+                force=True,
+            )
+            control_session.commit()
+        self.assertEqual(stats["ready"], 1)
+
+        old_manager = client.app.state.tenant_client_manager
+        old_manager.close_all()
+        manager = TenantClientManager(
+            settings=client.app.state.settings,
+            max_cached_clients=4,
+        )
+        self._mgrs.append(manager)
+        client.app.state.tenant_client_manager = manager
+        client.app.state.temporary_memory_service = TemporaryMemoryService(
+            default_retention_days=30,
+            default_top_k=5,
+            cleanup_on_read=True,
+        )
+        client.app.state.memory_classifier = MemoryClassifier(gemini_api_key=None)
+
+        with self.factory() as control_session:
+            tenant = manager.resolve_for_employee(control_session, employee_id=employee_id)
+        with tenant.session_factory() as tenant_session:
+            tenant_session.add(
+                TenantTemporaryMemory(
+                    employee_id=employee_id,
+                    memory_content="Expired synthetic task from a prior test.",
+                    memory_type="task",
+                    expires_at=datetime.now(timezone.utc) - timedelta(days=1),
+                    status="active",
+                )
+            )
+            tenant_session.commit()
+
+        # No policy documents are configured for this isolated tenant, so RAG returns
+        # its safe no-evidence response. The explicit first-person fact is still eligible
+        # for deterministic local memory extraction after the cleanup transaction commits.
+        response = client.post(
+            "/api/chat/ask",
+            headers=employee_headers,
+            json={"question": "I work as a Technical Specialist."},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+
+        permanent = client.get("/api/memories?category=permanent", headers=employee_headers)
+        self.assertEqual(permanent.status_code, 200, permanent.text)
+        self.assertTrue(
+            any(
+                "Technical Specialist" in item["content"]
+                for item in permanent.json()["memories"]
+            ),
+            permanent.text,
+        )
+        with tenant.session_factory() as tenant_session:
+            self.assertEqual(tenant_session.query(TenantTemporaryMemory).count(), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -484,6 +484,12 @@ def ask_question(
                             employee_id=current_user.id,
                             limit=10,
                         )
+                        # list_memories may physically delete expired rows. Commit that bounded
+                        # cleanup before LocalTenantEmployeeMemoryService opens its own session
+                        # for a permanent-memory write. Keeping two SQLite write transactions
+                        # open at once caused a database-is-locked failure in the acceptance
+                        # harness; committing here also shortens the write transaction on Postgres.
+                        tenant_write_session.commit()
                         # Phase 38: permanent and temporary memory extraction must never call Gemini.
                         classifier_can_call_llm = False
                         cls_res = memory_classifier.classify(
