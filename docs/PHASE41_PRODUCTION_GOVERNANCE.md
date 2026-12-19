@@ -31,6 +31,13 @@ Phase 39 intentionally made `/health/live` independent of Neon and Gemini. Use t
 
 Production consists of the control-plane database and two physically separate employee tenant databases. See [Phase 40 backup and restore verification](PHASE40_BACKUP_RESTORE_VERIFICATION.md) for snapshot IDs and isolated restore evidence.
 
+### Vercel frontends
+
+- Projects: `warpdrive-assistant-web` and `warpdrive-assistant-frontend` (Vite).
+- Latest successful production frontend deployments observed on 2026-12-19 are from commit `4715da7832d1e5f9f95a1510cef742f91b1bc06d`.
+- No custom domains are configured; the production aliases use the projects' `vercel.app` domains.
+- Vercel Authentication is enabled for **Preview deployments only** on both projects (updated and read back on 2026-12-19). Production aliases are reachable without a Vercel team account; application-level Admin/Employee authentication remains responsible for access to protected routes and APIs.
+
 ## 2. Render production deployment policy
 
 Open the [Render production service settings](https://dashboard.render.com/web/srv-dc8lb9c9v7es739i00lg).
@@ -118,6 +125,7 @@ Repeat separately for the control-plane database and both employee tenant databa
 - [ ] Required `production-quality-gate` status check is enforced.
 - [x] Render Health Check Path is `/health/live` (read back from Render service configuration on 2026-12-18).
 - [x] Render Auto-Deploy remains enabled intentionally; production deploys are triggered by merges that pass the protected-branch rules.
+- [x] Vercel Authentication protects Preview deployments only on both frontend projects; production aliases are publicly reachable (verified in project configuration on 2026-12-19).
 - [ ] A controlled release has been deployed and the admin/employee authentication journeys still pass.
 - [ ] Portable encrypted dumps exist for all three production databases.
 - [ ] Each portable dump has been restored and validated in an isolated target.
