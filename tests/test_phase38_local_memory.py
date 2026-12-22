@@ -195,7 +195,7 @@ class TestPhase38LocalEmployeeMemory(unittest.TestCase):
         )
         result = run_rag_answer_pipeline(
             session=None,
-            question="Hey bro, what is my name, date of birth and age?",
+            question="Hii, what is my name and age?",
             embedding_provider=object(),
             llm_provider=_ExternalAnswerModel(),
             history=[],
