@@ -269,7 +269,7 @@ def _is_safe_memory_text(text: str) -> bool:
 
 
 _REMEMBER_PROFILE_AS_RE = re.compile(
-    r"\\bremember(?:\\s+that)?\\s+my\\s+(?P<field>name|role|job|position|title|team|department|manager|location)\\s+(?:as|is|:)\\s+(?P<value>[^.!?\\n,]+)",
+    r"\bremember(?:\s+that)?\s+my\s+(?P<field>name|role|job|position|title|team|department|manager|location)\s+(?:as|is|:)\s+(?P<value>[^.!?\n,]+)",
     re.IGNORECASE,
 )
 
@@ -281,11 +281,11 @@ def _normalize_remembered_profile_fact(message: str) -> str | None:
         return None
 
     field = match.group("field").casefold()
-    value = " ".join(match.group("value").strip(" \\t,;:.!?\\"'").split())
+    value = " ".join(match.group("value").strip(" \t,;:.!?\"'").split())
     # People sometimes say "remember my name as permanent, my name is Sriharan".
     # Treat "permanent" as the retention instruction, not as the actual name.
     if field == "name" and value.casefold() in {"permanent", "forever", "always"}:
-        confirmation = re.search(r"\\bmy\\s+name\\s+is\\s+([^,.!?\\n]+)", message, re.IGNORECASE)
+        confirmation = re.search(r"\bmy\s+name\s+is\s+([^,.!?\n]+)", message, re.IGNORECASE)
         if confirmation:
             value = " ".join(confirmation.group(1).strip().split())
     if not value or value.casefold() in {"permanent", "forever", "always"}:
