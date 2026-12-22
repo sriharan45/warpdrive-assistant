@@ -888,7 +888,7 @@ def _format_local_memory_recall(
             r"\b(?:date\s+of\s+birth|dob|birthday)\s+(?:is|:)\s*(.+)$",
             re.IGNORECASE,
         ),
-        "role": re.compile(r"\b(?:role|job|position|title)\s+(?:is|as|:)\s*(.+)$|\bwork(?:s|ing)?\s+as\s+(.+)$", re.IGNORECASE),
+        "role": re.compile(r"\b(?:role|job|position|title)\s+(?:is|as|:)\s*(.+)$|\bwork(?:s|ing)?\s+as\s+(?:(?:a|an)\s+)?(.+)$", re.IGNORECASE),
         "team": re.compile(r"\bteam\s+(?:is|:)\s*(.+)$", re.IGNORECASE),
         "department": re.compile(r"\bdepartment\s+(?:is|:)\s*(.+)$", re.IGNORECASE),
         "manager": re.compile(r"\bmanager\s+(?:is|:)\s*(.+)$", re.IGNORECASE),
