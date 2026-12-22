@@ -269,7 +269,7 @@ def _is_safe_memory_text(text: str) -> bool:
 
 
 _REMEMBER_PROFILE_AS_RE = re.compile(
-    r"\bremember(?:\s+that)?\s+my\s+(?P<field>name|role|job|position|title|team|department|manager|location)\s+(?:as|is|:)\s+(?P<value>[^.!?\n,]+)",
+    r"\bremember(?:\s+that)?\s+my\s+(?P<field>name|role|job|position|title|team|department|manager|location|age|date\\s+of\\s+birth|dob|birthday)\s+(?:as|is|:)\s+(?P<value>[^.!?\n,]+)",
     re.IGNORECASE,
 )
 
@@ -282,6 +282,13 @@ def _normalize_remembered_profile_fact(message: str) -> str | None:
 
     field = match.group("field").casefold()
     value = " ".join(match.group("value").strip(" \t,;:.!?\"'").split())
+    # Strip a trailing retention instruction, leaving only the profile value.
+    value = re.sub(
+        r"\s+(?:and\s+)?(?:please\s+)?(?:remember(?:\s+that)?|save)(?:\s+this)?\s+permanently\s*$",
+        "",
+        value,
+        flags=re.IGNORECASE,
+    ).strip()
     # People sometimes say "remember my name as permanent, my name is Sriharan".
     # Treat "permanent" as the retention instruction, not as the actual name.
     if field == "name" and value.casefold() in {"permanent", "forever", "always"}:
@@ -301,6 +308,10 @@ def _normalize_remembered_profile_fact(message: str) -> str | None:
         "department": ("My department is", "department"),
         "manager": ("My manager is", "manager"),
         "location": ("I am based in", "location"),
+        "age": ("My age is", "age"),
+        "date of birth": ("My date of birth is", "date_of_birth"),
+        "dob": ("My date of birth is", "date_of_birth"),
+        "birthday": ("My date of birth is", "date_of_birth"),
     }
     prefix, _profile_key = canonical_fields[field]
     fact = f"{prefix} {value.rstrip(' .;')}".strip()
