@@ -33,7 +33,7 @@ export const memoryService = {
   },
 
   deleteMemory(id: string, category: EmployeeMemoryCategory): Promise<{ deleted: boolean; id: string; category: EmployeeMemoryCategory }> {
-    return apiRequest("/api/memories/" + encodeURIComponent(id) + "?category=" + category, {
+    return apiRequest<{ deleted: boolean; id: string; category: EmployeeMemoryCategory }>("/api/memories/" + encodeURIComponent(id) + "?category=" + category, {
       method: "DELETE",
     });
   },
