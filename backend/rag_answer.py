@@ -888,7 +888,7 @@ def _format_local_memory_recall(
             r"\b(?:date\s+of\s+birth|dob|birthday)\s+(?:is|:)\s*(.+)$",
             re.IGNORECASE,
         ),
-        "role": re.compile(r"\b(?:role|job|position|title)\s+(?:is|as|:)\s*(.+)$", re.IGNORECASE),
+        "role": re.compile(r"\b(?:role|job|position|title)\s+(?:is|as|:)\s*(.+)$|\bwork(?:s|ing)?\s+as\s+(.+)$", re.IGNORECASE),
         "team": re.compile(r"\bteam\s+(?:is|:)\s*(.+)$", re.IGNORECASE),
         "department": re.compile(r"\bdepartment\s+(?:is|:)\s*(.+)$", re.IGNORECASE),
         "manager": re.compile(r"\bmanager\s+(?:is|:)\s*(.+)$", re.IGNORECASE),
@@ -909,7 +909,7 @@ def _format_local_memory_recall(
         for key, pattern in patterns.items():
             match = pattern.search(raw)
             if match:
-                value = clean_value(match.group(1))
+                value = clean_value(match.group(1) or (match.group(2) if match.lastindex and match.lastindex > 1 else ""))
                 if value:
                     facts[key] = value
                 matched = True
@@ -918,7 +918,7 @@ def _format_local_memory_recall(
             other_facts.append(clean_value(raw))
 
     # The authenticated employee profile is the authoritative display name.
-    if employee_display_name and employee_display_name.strip():
+    if employee_display_name and employee_display_name.strip() and not facts.get("name"):
         facts["name"] = " ".join(employee_display_name.split())
 
     requested: list[str] = []
