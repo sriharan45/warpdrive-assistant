@@ -928,6 +928,10 @@ def _format_local_memory_recall(
         requested.append("date_of_birth")
     if re.search(r"\bage\b", question, re.IGNORECASE):
         requested.append("age")
+    # A combined name-and-age profile question should return the complete core profile,
+    # including date of birth when it has been saved.
+    if "name" in requested and "age" in requested and "date_of_birth" not in requested:
+        requested.insert(requested.index("age"), "date_of_birth")
     for key, words in (
         ("role", r"\b(?:role|job|position|title)\b"),
         ("team", r"\bteam\b"),
