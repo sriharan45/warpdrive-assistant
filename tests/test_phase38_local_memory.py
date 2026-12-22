@@ -193,6 +193,12 @@ class TestPhase38LocalEmployeeMemory(unittest.TestCase):
             content=dob.permanent_facts[0],
             current_date_iso="2026-12-22",
         )
+        combined_profile = self.service_a.search_memories(
+            employee_id=str(self.employee_a),
+            query="Hii, what is my name and age?",
+        )
+        self.assertEqual({item.memory for item in combined_profile}, set(dob.permanent_facts + age.permanent_facts))
+
         result = run_rag_answer_pipeline(
             session=None,
             question="Hii, what is my name and age?",
