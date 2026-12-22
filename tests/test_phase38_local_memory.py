@@ -212,7 +212,7 @@ class TestPhase38LocalEmployeeMemory(unittest.TestCase):
             current_date_iso="2026-12-22",
         )
         self.assertIn("**Your name:** Sriharan S A", result.answer_text)
-        self.assertIn("**Your date of birth:** 4 August 2004", result.answer_text)
+        self.assertNotIn("Your date of birth", result.answer_text)
         self.assertIn("**Your age:** 22 years", result.answer_text)
         self.assertNotIn("Saved profile facts", result.answer_text)
         self.assertEqual(result.provider_name, "local_employee_memory")
