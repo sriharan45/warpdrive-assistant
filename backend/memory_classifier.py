@@ -284,7 +284,7 @@ def _normalize_remembered_profile_fact(message: str) -> str | None:
     value = " ".join(match.group("value").strip(" \t,;:.!?\"'").split())
     # Strip a trailing retention instruction, leaving only the profile value.
     value = re.sub(
-        r"\s+(?:and\s+)?(?:please\s+)?(?:remember(?:\s+that)?|save)(?:\s+this)?\s+permanently\s*$",
+        r"\s+(?:and\s+)?(?:please\s+)?(?:remember(?:\s+that)?|save)(?:\s+this)?\s+permanently\s*$|\s+permanently\s*$",
         "",
         value,
         flags=re.IGNORECASE,
