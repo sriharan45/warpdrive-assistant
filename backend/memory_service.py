@@ -45,7 +45,7 @@ _FIRST_PERSON_OR_PLAN_SIGNAL_RE = re.compile(
 )
 
 _PERSONAL_MEMORY_RECALL_RE = re.compile(
-    r"\b(?:who\s+am\s+i|what\s+(?:is|are)\s+my\s+(?:name|role|job|team|department|manager|preferences?)|"
+    r"\b(?:who\s+am\s+i|what\s+(?:is|are)\s+my\s+(?:name|age|date\s+of\s+birth|dob|birthday|role|job|team|department|manager|preferences?)|"
     r"what\s+do\s+you\s+(?:know|remember)\s+about\s+me|"
     r"what\s+did\s+i\s+(?:tell|say|mention)\s+you|"
     r"what\s+have\s+i\s+(?:told|said|mentioned)|"
@@ -108,6 +108,8 @@ _PROFILE_FACT_CATEGORY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("department", re.compile(r"\bdepartment\s+(?:is|:)", re.IGNORECASE)),
     ("manager", re.compile(r"\bmanager\s+(?:is|:)", re.IGNORECASE)),
     ("location", re.compile(r"\b(?:based|located|living)\s+in\b", re.IGNORECASE)),
+    ("age", re.compile(r"\b(?:my\s+)?age\s+(?:is|:)", re.IGNORECASE)),
+    ("date_of_birth", re.compile(r"\b(?:date\s+of\s+birth|dob|birthday)\s+(?:is|:)", re.IGNORECASE)),
 )
 
 

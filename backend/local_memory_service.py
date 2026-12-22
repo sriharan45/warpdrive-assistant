@@ -25,7 +25,7 @@ _TOKEN_RE = re.compile(r"[a-z0-9]+", re.IGNORECASE)
 _GENERAL_RECALL_RE = re.compile(
     r"\b(?:remember|recall|earlier|previous|what\s+did\s+i\s+(?:tell|say|mention)|"
     r"what\s+have\s+i\s+(?:told|said|mentioned)|know\s+about\s+me|"
-    r"what\s+(?:is|are)\s+my\s+(?:name|role|job|team|department|manager|preferences?))\b",
+    r"what\s+(?:is|are)\s+my\s+(?:name|age|date\s+of\s+birth|dob|birthday|role|job|team|department|manager|preferences?))\b",
     re.IGNORECASE,
 )
 _STOP_WORDS = frozenset({
@@ -137,10 +137,21 @@ class LocalTenantEmployeeMemoryService:
         overlap_counts = [len(query_tokens & _tokens(row.memory_content)) for row in rows]
         has_any_overlap = any(overlap_counts)
         scored: list[tuple[float, datetime, MemoryItem]] = []
+        include_core_profile = bool(
+            re.search(r"\b(?:name|age|date\s+of\s+birth|dob|birthday)\b", cleaned_query, re.IGNORECASE)
+        )
         for row, overlap in zip(rows, overlap_counts):
             if query_tokens and overlap:
                 score = min(1.0, 0.5 + 0.5 * overlap / len(query_tokens))
-            elif general_recall and not has_any_overlap:
+            elif general_recall and (
+                not has_any_overlap
+                or (
+                    include_core_profile
+                    and row.profile_key in {"name", "age", "date_of_birth", "role", "team", "department", "manager"}
+                )
+            ):
+                # Multi-field profile questions should retrieve the complete profile, even when
+                # the query names only some fields (for example, "my name and age" also returns DOB).
                 score = 0.4
             else:
                 continue

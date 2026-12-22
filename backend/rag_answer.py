@@ -870,6 +870,119 @@ def _empty_built_context(max_context_chars: int, reason: str) -> BuiltRAGContext
     )
 
 
+def _format_local_memory_recall(
+    question: str,
+    permanent_memories: list[MemoryItem],
+    temporary_memories: list[TemporaryMemoryItem],
+    *,
+    employee_display_name: str | None = None,
+) -> str:
+    """Turn stored memory records into a natural, question-focused employee answer."""
+    facts: dict[str, str] = {}
+    other_facts: list[str] = []
+
+    patterns = {
+        "name": re.compile(r"\bname\s+(?:is|:)\s*(.+)$", re.IGNORECASE),
+        "age": re.compile(r"\bage\s+(?:is|:)\s*(\d{1,3})(?:\s*(?:years?|yrs?)\s*(?:old)?)?", re.IGNORECASE),
+        "date_of_birth": re.compile(
+            r"\b(?:date\s+of\s+birth|dob|birthday)\s+(?:is|:)\s*(.+)$",
+            re.IGNORECASE,
+        ),
+        "role": re.compile(r"\b(?:role|job|position|title)\s+(?:is|as|:)\s*(.+)$|\bwork(?:s|ing)?\s+as\s+(?:(?:a|an)\s+)?(.+)$", re.IGNORECASE),
+        "team": re.compile(r"\bteam\s+(?:is|:)\s*(.+)$", re.IGNORECASE),
+        "department": re.compile(r"\bdepartment\s+(?:is|:)\s*(.+)$", re.IGNORECASE),
+        "manager": re.compile(r"\bmanager\s+(?:is|:)\s*(.+)$", re.IGNORECASE),
+    }
+
+    def clean_value(value: str) -> str:
+        cleaned = re.sub(
+            r"\s+(?:and\s+)?(?:please\s+)?(?:remember(?:\s+that)?|save)(?:\s+this)?\s+permanently\s*$",
+            "",
+            value,
+            flags=re.IGNORECASE,
+        )
+        return cleaned.strip(" \t,;:.!?")
+
+    for item in permanent_memories:
+        raw = " ".join((item.memory or "").split()).strip()
+        matched = False
+        for key, pattern in patterns.items():
+            match = pattern.search(raw)
+            if match:
+                value = clean_value(match.group(1) or (match.group(2) if match.lastindex and match.lastindex > 1 else ""))
+                if value:
+                    facts[key] = value
+                matched = True
+                break
+        if not matched and raw:
+            other_facts.append(clean_value(raw))
+
+    # The authenticated employee profile is the authoritative display name.
+    if employee_display_name and employee_display_name.strip() and not facts.get("name"):
+        facts["name"] = " ".join(employee_display_name.split())
+
+    requested: list[str] = []
+    if re.search(r"\bname\b", question, re.IGNORECASE):
+        requested.append("name")
+    if re.search(r"\b(?:date\s+of\s+birth|dob|birthday)\b", question, re.IGNORECASE):
+        requested.append("date_of_birth")
+    if re.search(r"\bage\b", question, re.IGNORECASE):
+        requested.append("age")
+    # A combined name-and-age profile question should return the complete core profile,
+    # including date of birth when it has been saved.
+    if "name" in requested and "age" in requested and "date_of_birth" not in requested:
+        requested.insert(requested.index("age"), "date_of_birth")
+    for key, words in (
+        ("role", r"\b(?:role|job|position|title)\b"),
+        ("team", r"\bteam\b"),
+        ("department", r"\bdepartment\b"),
+        ("manager", r"\bmanager\b"),
+    ):
+        if re.search(words, question, re.IGNORECASE):
+            requested.append(key)
+
+    broad_recall = not requested or (
+        bool(re.search(r"\b(?:know|remember|saved|previous|earlier)\b", question, re.IGNORECASE))
+        and not bool(
+            re.search(
+                r"\b(?:name|age|date\s+of\s+birth|dob|birthday|role|job|team|department|manager)\b",
+                question,
+                re.IGNORECASE,
+            )
+        )
+    )
+    keys = ["name", "date_of_birth", "age", "role", "team", "department", "manager"]
+    selected = keys if broad_recall else requested
+    labels = {
+        "name": "Your name",
+        "date_of_birth": "Your date of birth",
+        "age": "Your age",
+        "role": "Your role",
+        "team": "Your team",
+        "department": "Your department",
+        "manager": "Your manager",
+    }
+
+    answer_lines: list[str] = []
+    for key in selected:
+        value = facts.get(key)
+        if value:
+            if key == "age" and value.isdigit():
+                value = f"{value} years"
+            answer_lines.append(f"- **{labels[key]}:** {value}")
+        elif key == "date_of_birth" and key in requested:
+            answer_lines.append("- **Your date of birth:** I don't have this saved yet.")
+
+    if broad_recall:
+        answer_lines.extend(f"- {fact}" for fact in other_facts)
+        answer_lines.extend(f"- {item.memory_content}" for item in temporary_memories if item.memory_content)
+
+    if not answer_lines:
+        return "I don't have those details saved yet. Tell me what you'd like me to remember, and I'll save them to your personal memory."
+
+    return "Hey! Here's what I know about you:\n\n" + "\n".join(answer_lines)
+
+
 def run_rag_answer_pipeline(
     *,
     session: Session,
@@ -888,6 +1001,7 @@ def run_rag_answer_pipeline(
     temporary_memory_service: TemporaryMemoryService | None = None,
     tenant_session: Session | None = None,
     employee_id: str | None = None,
+    employee_display_name: str | None = None,
     memory_top_k: int = 5,
     temporary_memory_top_k: int = 5,
     memory_min_score: float = 0.35,
@@ -987,21 +1101,11 @@ def run_rag_answer_pipeline(
             except Exception:
                 local_temporary = []
 
-        answer_parts: list[str] = []
-        if local_permanent:
-            answer_parts.append(
-                "Saved profile facts:\n" + "\n".join(f"- {item.memory}" for item in local_permanent)
-            )
-        if local_temporary:
-            answer_parts.append(
-                "Active tasks and plans:\n"
-                + "\n".join(f"- {item.memory_content}" for item in local_temporary)
-            )
-        local_answer = (
-            "Here is what I have saved from your previous conversations:\n\n"
-            + "\n\n".join(answer_parts)
-            if answer_parts
-            else "I do not have a matching saved memory for that yet. You can tell me what you would like me to remember."
+        local_answer = _format_local_memory_recall(
+            question,
+            local_permanent,
+            local_temporary,
+            employee_display_name=employee_display_name,
         )
         return RAGAnswerResult(
             answer_text=local_answer,

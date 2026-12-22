@@ -315,6 +315,7 @@ def ask_question(
                     ),
                     tenant_session=active_tenant_session,
                     employee_id=str(current_user.id),
+                    employee_display_name=current_user.full_name,
                     memory_top_k=settings.memory_top_k,
                     temporary_memory_top_k=settings.temporary_memory_top_k,
                     memory_min_score=settings.memory_min_score,

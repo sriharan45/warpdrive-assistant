@@ -17,7 +17,7 @@ from backend.local_memory_service import LocalTenantEmployeeMemoryService
 from backend.llm_provider import LLMGenerationResult
 from backend.memory_classifier import MemoryClassifier
 from backend.memory_budget import memory_api_budget_available, record_memory_api_usage
-from backend.memory_service import MemoryItem
+from backend.memory_service import MemoryItem, is_personal_memory_recall_question
 from backend.models import UsageEvent, User
 from backend.rag_answer import run_rag_answer_pipeline
 from backend.tenant_migrations import (
@@ -162,6 +162,61 @@ class TestPhase38LocalEmployeeMemory(unittest.TestCase):
         self.assertEqual(result.classification, "PERMANENT")
         self.assertEqual(result.permanent_facts, ["I now work as a Principal Engineer."])
         self.assertFalse(result.llm_attempted)
+
+    def test_age_and_dob_commands_are_normalized_for_profile_recall(self) -> None:
+        classifier = MemoryClassifier()
+        age = classifier.classify(
+            "my age is 22 remember that permanently",
+            current_date_iso="2026-12-22",
+            use_llm=False,
+        )
+        self.assertEqual(age.classification, "PERMANENT")
+        self.assertEqual(age.permanent_facts, ["My age is 22."])
+
+        dob = classifier.classify(
+            "remember my date of birth as 4 August 2004 permanently",
+            current_date_iso="2026-12-22",
+            use_llm=False,
+        )
+        self.assertEqual(dob.classification, "PERMANENT")
+        self.assertEqual(dob.permanent_facts, ["My date of birth is 4 August 2004."])
+        self.assertTrue(is_personal_memory_recall_question("What is my age?"))
+        self.assertTrue(is_personal_memory_recall_question("What is my date of birth?"))
+
+        self.service_a.add_permanent_memory_explicit(
+            employee_id=str(self.employee_a),
+            content=age.permanent_facts[0],
+            current_date_iso="2026-12-22",
+        )
+        self.service_a.add_permanent_memory_explicit(
+            employee_id=str(self.employee_a),
+            content=dob.permanent_facts[0],
+            current_date_iso="2026-12-22",
+        )
+        combined_profile = self.service_a.search_memories(
+            employee_id=str(self.employee_a),
+            query="Hii, what is my name and age?",
+        )
+        self.assertEqual({item.memory for item in combined_profile}, set(dob.permanent_facts + age.permanent_facts))
+
+        result = run_rag_answer_pipeline(
+            session=None,
+            question="Hii, what is my name and age?",
+            embedding_provider=object(),
+            llm_provider=_ExternalAnswerModel(),
+            history=[],
+            memory_service=self.service_a,
+            temporary_memory_service=None,
+            employee_id=str(self.employee_a),
+            employee_display_name="Sriharan S A",
+            current_date_iso="2026-12-22",
+        )
+        self.assertIn("**Your name:** Sriharan S A", result.answer_text)
+        self.assertIn("**Your date of birth:** 4 August 2004", result.answer_text)
+        self.assertIn("**Your age:** 22 years", result.answer_text)
+        self.assertNotIn("Saved profile facts", result.answer_text)
+        self.assertEqual(result.provider_name, "local_employee_memory")
+        self.assertEqual(result.finish_reason, "local_memory_recall")
 
     def test_natural_remember_profile_command_is_saved_and_recalled_in_new_chat(self) -> None:
         classifier = MemoryClassifier()
@@ -401,7 +456,7 @@ class TestPhase38LocalEmployeeMemory(unittest.TestCase):
         self.assertEqual(result.model_name, "local_keyword_recall")
         self.assertEqual(result.finish_reason, "local_memory_recall")
         self.assertEqual(llm.requests, [])
-        self.assertIn("Saved profile facts:\n- I work as a Technical Specialist.", result.answer_text)
+        self.assertIn("**Your role:** Technical Specialist", result.answer_text)
         self.assertNotIn(r"\n", result.answer_text)
 
     def test_external_model_does_not_receive_stored_memory_context_by_default(self) -> None:
