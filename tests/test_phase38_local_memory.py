@@ -163,6 +163,53 @@ class TestPhase38LocalEmployeeMemory(unittest.TestCase):
         self.assertEqual(result.permanent_facts, ["I now work as a Principal Engineer."])
         self.assertFalse(result.llm_attempted)
 
+    def test_age_and_dob_commands_are_normalized_for_profile_recall(self) -> None:
+        classifier = MemoryClassifier()
+        age = classifier.classify(
+            "my age is 22 remember that permanently",
+            current_date_iso="2026-12-22",
+            use_llm=False,
+        )
+        self.assertEqual(age.classification, "PERMANENT")
+        self.assertEqual(age.permanent_facts, ["My age is 22."])
+
+        dob = classifier.classify(
+            "remember my date of birth as 4 August 2004 permanently",
+            current_date_iso="2026-12-22",
+            use_llm=False,
+        )
+        self.assertEqual(dob.classification, "PERMANENT")
+        self.assertEqual(dob.permanent_facts, ["My date of birth is 4 August 2004."])
+
+        self.service_a.add_permanent_memory_explicit(
+            employee_id=str(self.employee_a),
+            content=age.permanent_facts[0],
+            current_date_iso="2026-12-22",
+        )
+        self.service_a.add_permanent_memory_explicit(
+            employee_id=str(self.employee_a),
+            content=dob.permanent_facts[0],
+            current_date_iso="2026-12-22",
+        )
+        result = run_rag_answer_pipeline(
+            session=None,
+            question="Hey bro, what is my name, date of birth and age?",
+            embedding_provider=object(),
+            llm_provider=_ExternalAnswerModel(),
+            history=[],
+            memory_service=self.service_a,
+            temporary_memory_service=None,
+            employee_id=str(self.employee_a),
+            employee_display_name="Sriharan S A",
+            current_date_iso="2026-12-22",
+        )
+        self.assertIn("**Your name:** Sriharan S A", result.answer_text)
+        self.assertIn("**Your date of birth:** 4 August 2004", result.answer_text)
+        self.assertIn("**Your age:** 22 years", result.answer_text)
+        self.assertNotIn("Saved profile facts", result.answer_text)
+        self.assertEqual(result.provider_name, "local_employee_memory")
+        self.assertEqual(result.finish_reason, "local_memory_recall")
+
     def test_natural_remember_profile_command_is_saved_and_recalled_in_new_chat(self) -> None:
         classifier = MemoryClassifier()
         classified = classifier.classify(
