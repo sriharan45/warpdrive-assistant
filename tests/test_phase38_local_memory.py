@@ -163,6 +163,51 @@ class TestPhase38LocalEmployeeMemory(unittest.TestCase):
         self.assertEqual(result.permanent_facts, ["I now work as a Principal Engineer."])
         self.assertFalse(result.llm_attempted)
 
+    def test_natural_remember_profile_command_is_saved_and_recalled_in_new_chat(self) -> None:
+        classifier = MemoryClassifier()
+        classified = classifier.classify(
+            "From now on, remember my name as Sriharan",
+            current_date_iso="2026-12-22",
+            use_llm=False,
+        )
+        self.assertEqual(classified.classification, "PERMANENT")
+        self.assertEqual(classified.permanent_facts, ["My name is Sriharan."])
+        alternate = classifier.classify(
+            "remember my name as permanent, my name is sriharan",
+            current_date_iso="2026-12-22",
+            use_llm=False,
+        )
+        self.assertEqual(alternate.classification, "PERMANENT")
+        self.assertEqual(alternate.permanent_facts, ["My name is sriharan."])
+
+        self.service_a.add_user_memories(
+            employee_id=str(self.employee_a),
+            user_message=classified.permanent_facts[0],
+            current_date_iso="2026-12-22",
+            conversation_id=str(uuid.uuid4()),
+            skip_prefilter=True,
+        )
+
+        # An empty history represents a brand-new conversation. Recall must come from
+        # the same employee's tenant database, not from the previous chat transcript.
+        llm = _ExternalAnswerModel()
+        recalled = run_rag_answer_pipeline(
+            session=None,
+            question="What is my name?",
+            embedding_provider=object(),
+            llm_provider=llm,
+            history=[],
+            memory_service=self.service_a,
+            temporary_memory_service=None,
+            employee_id=str(self.employee_a),
+            current_date_iso="2026-12-22",
+        )
+        self.assertIn("Sriharan", recalled.answer_text)
+        self.assertEqual(recalled.provider_name, "local_employee_memory")
+        self.assertEqual(recalled.model_name, "local_keyword_recall")
+        self.assertEqual(recalled.finish_reason, "local_memory_recall")
+        self.assertEqual(llm.requests, [])
+
     def test_profile_facts_are_upserted_by_category(self) -> None:
         self.service_a.add_user_memories(
             employee_id=str(self.employee_a),

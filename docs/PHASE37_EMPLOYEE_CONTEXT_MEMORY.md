@@ -8,13 +8,13 @@ Provide employee-specific recall across conversations without using a hosted mem
 2. Short-term tasks, task status, work progress, plans, and events remain in the tenant-local `tenant_temporary_memories` table.
 3. Durable employee facts are stored in the new tenant-local `tenant_permanent_memories` table (tenant migration `0004_tenant_local_permanent_memory`). No Mem0, Gemini, embedding API, or network request is used for memory storage or search.
 4. Employee facts are matched using deterministic local keyword overlap and recency ranking. This is deliberately simpler than semantic vector search: exact words and small plural variations work best; broad recall questions can return recent facts.
-5. Profile categories such as name, role, team, department, manager, and location are upserted to avoid contradictory duplicate profile entries. General facts can have multiple rows.
+5. Profile categories such as name, role, team, department, manager, and location are upserted to avoid contradictory duplicate profile entries. General facts can have multiple rows. Natural commands such as `remember my name as Sriharan` are normalized into canonical profile facts before saving.
 6. Each tenant query is filtered by the authenticated employee UUID in that employee's own tenant database. There are no cross-database foreign keys or shared employee-memory tables.
 
 ## Retention and dates
 1. Temporary records expire no later than 30 days after creation. Explicit shorter durations remain respected; longer durations and far-future event dates never extend the 30-day maximum.
 2. Expired temporary rows are excluded from retrieval immediately and physically deleted on the employee's next memory read/cleanup. Old private conversation-note rows are also deleted after 30 days. No paid worker or external scheduler is introduced.
-3. Permanent profile facts do not currently expire automatically. Employees can inspect, edit, and delete their own memories through the authenticated memory APIs.
+3. Permanent profile facts do not currently expire automatically. Employees can inspect, add, and delete their own memories from the Employee portal's **My Memory** panel; the authenticated memory APIs remain employee-scoped.
 4. Relative event dates are anchored to the date of the message where they were stated. The assistant must label planned completion dates as employee-reported estimates, not confirmed completion.
 
 ## Local processing and external-model privacy
