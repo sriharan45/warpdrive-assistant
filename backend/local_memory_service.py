@@ -138,7 +138,7 @@ class LocalTenantEmployeeMemoryService:
         has_any_overlap = any(overlap_counts)
         scored: list[tuple[float, datetime, MemoryItem]] = []
         include_core_profile = bool(
-            re.search(r"\\b(?:name|age|date\\s+of\\s+birth|dob|birthday)\\b", cleaned_query, re.IGNORECASE)
+            re.search(r"\b(?:name|age|date\s+of\s+birth|dob|birthday)\b", cleaned_query, re.IGNORECASE)
         )
         for row, overlap in zip(rows, overlap_counts):
             if query_tokens and overlap:
