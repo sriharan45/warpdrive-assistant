@@ -17,7 +17,7 @@ from backend.local_memory_service import LocalTenantEmployeeMemoryService
 from backend.llm_provider import LLMGenerationResult
 from backend.memory_classifier import MemoryClassifier
 from backend.memory_budget import memory_api_budget_available, record_memory_api_usage
-from backend.memory_service import MemoryItem
+from backend.memory_service import MemoryItem, is_personal_memory_recall_question
 from backend.models import UsageEvent, User
 from backend.rag_answer import run_rag_answer_pipeline
 from backend.tenant_migrations import (
@@ -180,6 +180,8 @@ class TestPhase38LocalEmployeeMemory(unittest.TestCase):
         )
         self.assertEqual(dob.classification, "PERMANENT")
         self.assertEqual(dob.permanent_facts, ["My date of birth is 4 August 2004."])
+        self.assertTrue(is_personal_memory_recall_question("What is my age?"))
+        self.assertTrue(is_personal_memory_recall_question("What is my date of birth?"))
 
         self.service_a.add_permanent_memory_explicit(
             employee_id=str(self.employee_a),
