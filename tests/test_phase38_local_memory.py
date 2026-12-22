@@ -172,6 +172,13 @@ class TestPhase38LocalEmployeeMemory(unittest.TestCase):
         )
         self.assertEqual(classified.classification, "PERMANENT")
         self.assertEqual(classified.permanent_facts, ["My name is Sriharan."])
+        alternate = classifier.classify(
+            "remember my name as permanent, my name is sriharan",
+            current_date_iso="2026-12-22",
+            use_llm=False,
+        )
+        self.assertEqual(alternate.classification, "PERMANENT")
+        self.assertEqual(alternate.permanent_facts, ["My name is sriharan."])
 
         self.service_a.add_user_memories(
             employee_id=str(self.employee_a),
