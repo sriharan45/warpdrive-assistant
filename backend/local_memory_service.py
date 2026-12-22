@@ -140,7 +140,12 @@ class LocalTenantEmployeeMemoryService:
         for row, overlap in zip(rows, overlap_counts):
             if query_tokens and overlap:
                 score = min(1.0, 0.5 + 0.5 * overlap / len(query_tokens))
-            elif general_recall and not has_any_overlap:
+            elif general_recall and (
+                not has_any_overlap
+                or row.profile_key in {"name", "age", "date_of_birth", "role", "team", "department", "manager"}
+            ):
+                # Multi-field profile questions should retrieve the complete profile, even when
+                # the query names only some fields (for example, "my name and age" also returns DOB).
                 score = 0.4
             else:
                 continue
