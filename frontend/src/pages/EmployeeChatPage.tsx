@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   BookOpen,
+  Brain,
   Check,
   Copy,
   Edit3,
@@ -27,6 +28,7 @@ import { Badge, Button, Card, Dialog, Input, Skeleton, Textarea } from "@/compon
 import { CitationModal } from "@/features/chat/CitationModal";
 import { getFriendlyErrorMessage } from "@/services/apiClient";
 import { chatService } from "@/services/chatService";
+import { memoryService, type EmployeeMemoryCategory } from "@/services/memoryService";
 import type { ChatMessageOut, CitationOut, ConversationSummary, FeedbackRating } from "@/types/api";
 import { cn } from "@/utils/cn";
 import { formatDateTime, formatLatencyMs } from "@/utils/format";
@@ -57,10 +59,19 @@ export function EmployeeChatPage() {
   const [feedbackDraftMsgId, setFeedbackDraftMsgId] = useState<string | null>(null);
   const [feedbackRatingDraft, setFeedbackRatingDraft] = useState<FeedbackRating>("helpful");
   const [feedbackReason, setFeedbackReason] = useState("");
+  const [memoryDialogOpen, setMemoryDialogOpen] = useState(false);
+  const [memoryDraft, setMemoryDraft] = useState("");
+  const [memoryError, setMemoryError] = useState<string | null>(null);
 
   const conversationsQuery = useQuery({
     queryKey: ["employee-conversations"],
     queryFn: ({ signal }) => chatService.listConversations(50, 0, signal),
+  });
+
+  const memoriesQuery = useQuery({
+    queryKey: ["employee-memories"],
+    queryFn: ({ signal }) => memoryService.listMemories(signal),
+    enabled: memoryDialogOpen,
   });
 
   const activeConversationQuery = useQuery({
@@ -77,11 +88,32 @@ export function EmployeeChatPage() {
       setDraftQuestion("");
       setActiveConversationId(res.conversation_id);
       void queryClient.invalidateQueries({ queryKey: ["employee-conversations"] });
+      void queryClient.invalidateQueries({ queryKey: ["employee-memories"] });
       void queryClient.invalidateQueries({ queryKey: ["employee-conversation", res.conversation_id] });
     },
     onError: (err) => {
       setChatError(getFriendlyErrorMessage(err, "Unable to generate response."));
     },
+  });
+
+  const saveMemoryMutation = useMutation({
+    mutationFn: (content: string) => memoryService.createPermanentMemory(content),
+    onSuccess: () => {
+      setMemoryDraft("");
+      setMemoryError(null);
+      void queryClient.invalidateQueries({ queryKey: ["employee-memories"] });
+    },
+    onError: (err) => setMemoryError(getFriendlyErrorMessage(err, "Unable to save this memory.")),
+  });
+
+  const deleteMemoryMutation = useMutation({
+    mutationFn: (item: { id: string; category: EmployeeMemoryCategory }) =>
+      memoryService.deleteMemory(item.id, item.category),
+    onSuccess: () => {
+      setMemoryError(null);
+      void queryClient.invalidateQueries({ queryKey: ["employee-memories"] });
+    },
+    onError: (err) => setMemoryError(getFriendlyErrorMessage(err, "Unable to delete this memory.")),
   });
 
   const renameMutation = useMutation({
@@ -181,6 +213,19 @@ export function EmployeeChatPage() {
         >
           <MessageSquarePlus className="h-4 w-4" aria-hidden="true" />
           New chat
+        </Button>
+
+        <Button
+          variant="outline"
+          className="w-full justify-start"
+          onClick={() => {
+            setMemoryError(null);
+            setMemoryDialogOpen(true);
+            setMobileMenuOpen(false);
+          }}
+        >
+          <Brain className="h-4 w-4" aria-hidden="true" />
+          My Memory
         </Button>
 
         <div className="relative">
@@ -598,6 +643,115 @@ export function EmployeeChatPage() {
           </form>
         </div>
       </div>
+
+
+      {/* Employee Memory Manager */}
+      <Dialog
+        open={memoryDialogOpen}
+        onClose={() => setMemoryDialogOpen(false)}
+        title="My Memory"
+        description="Review and manage facts saved from your chats. Memories belong only to your employee account."
+        size="xl"
+      >
+        <div className="space-y-4">
+          <form
+            className="space-y-2 rounded-lg border border-border bg-muted/30 p-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const content = memoryDraft.trim();
+              if (content) saveMemoryMutation.mutate(content);
+            }}
+          >
+            <label className="text-sm font-medium text-foreground" htmlFor="employee-memory-input">
+              Save a permanent memory
+            </label>
+            <Input
+              id="employee-memory-input"
+              value={memoryDraft}
+              onChange={(e) => setMemoryDraft(e.target.value)}
+              placeholder="For example: My name is Sriharan."
+              maxLength={2000}
+              required
+            />
+            <div className="flex justify-end">
+              <Button type="submit" size="sm" disabled={saveMemoryMutation.isPending || !memoryDraft.trim()}>
+                {saveMemoryMutation.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                Save memory
+              </Button>
+            </div>
+          </form>
+
+          {memoryError && (
+            <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
+              {memoryError}
+            </div>
+          )}
+
+          {memoriesQuery.isLoading ? (
+            <div className="space-y-2">
+              <Skeleton className="h-16 w-full" />
+              <Skeleton className="h-16 w-full" />
+            </div>
+          ) : memoriesQuery.isError ? (
+            <div className="space-y-2 rounded-lg border border-border p-4 text-sm">
+              <p className="font-medium text-foreground">Memory is currently unavailable.</p>
+              <p className="text-muted-foreground">
+                The memory service may be disabled or your employee memory database may be unavailable.
+              </p>
+              <Button size="sm" variant="outline" onClick={() => void memoriesQuery.refetch()}>
+                Retry
+              </Button>
+            </div>
+          ) : (memoriesQuery.data?.memories.length ?? 0) === 0 ? (
+            <div className="rounded-lg border border-dashed border-border p-6 text-center">
+              <Brain className="mx-auto h-7 w-7 text-muted-foreground" aria-hidden="true" />
+              <p className="mt-2 text-sm font-medium text-foreground">No memories saved yet</p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                You can save one above or tell the assistant, “Remember my name as Sriharan.”
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <p className="text-sm font-medium text-foreground">Saved memories</p>
+                <span className="text-xs text-muted-foreground">
+                  {memoriesQuery.data?.total ?? 0} total
+                </span>
+              </div>
+              {memoriesQuery.data?.memories.map((item) => (
+                <Card key={item.id} className="flex items-start justify-between gap-3 p-3">
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge variant={item.category === "permanent" ? "success" : "neutral"}>
+                        {item.category === "permanent" ? "Permanent" : "Temporary"}
+                      </Badge>
+                      <span className="text-[11px] text-muted-foreground">
+                        {item.recorded_date || item.status}
+                      </span>
+                    </div>
+                    <p className="break-words text-sm text-foreground">{item.content}</p>
+                    {item.expires_at && (
+                      <p className="text-[11px] text-muted-foreground">
+                        Expires {formatDateTime(item.expires_at)}
+                      </p>
+                    )}
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="shrink-0 text-destructive hover:text-destructive"
+                    disabled={deleteMemoryMutation.isPending}
+                    onClick={() => deleteMemoryMutation.mutate({ id: item.id, category: item.category })}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    Delete
+                  </Button>
+                </Card>
+              ))}
+            </div>
+          )}
+        </div>
+      </Dialog>
 
       {/* Citation Inspector Dialog */}
       <CitationModal citation={inspectedCitation} onClose={() => setInspectedCitation(null)} />
