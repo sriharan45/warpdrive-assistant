@@ -268,6 +268,47 @@ def _is_safe_memory_text(text: str) -> bool:
     return True
 
 
+_REMEMBER_PROFILE_AS_RE = re.compile(
+    r"\\bremember(?:\\s+that)?\\s+my\\s+(?P<field>name|role|job|position|title|team|department|manager|location)\\s+(?:as|is|:)\\s+(?P<value>[^.!?\\n,]+)",
+    re.IGNORECASE,
+)
+
+
+def _normalize_remembered_profile_fact(message: str) -> str | None:
+    """Convert natural 'remember my X as Y' commands into canonical profile facts."""
+    match = _REMEMBER_PROFILE_AS_RE.search(message or "")
+    if match is None:
+        return None
+
+    field = match.group("field").casefold()
+    value = " ".join(match.group("value").strip(" \\t,;:.!?\\"'").split())
+    # People sometimes say "remember my name as permanent, my name is Sriharan".
+    # Treat "permanent" as the retention instruction, not as the actual name.
+    if field == "name" and value.casefold() in {"permanent", "forever", "always"}:
+        confirmation = re.search(r"\\bmy\\s+name\\s+is\\s+([^,.!?\\n]+)", message, re.IGNORECASE)
+        if confirmation:
+            value = " ".join(confirmation.group(1).strip().split())
+    if not value or value.casefold() in {"permanent", "forever", "always"}:
+        return None
+
+    canonical_fields = {
+        "name": ("My name is", "name"),
+        "role": ("My role is", "role"),
+        "job": ("My role is", "role"),
+        "position": ("My role is", "role"),
+        "title": ("My role is", "role"),
+        "team": ("My team is", "team"),
+        "department": ("My department is", "department"),
+        "manager": ("My manager is", "manager"),
+        "location": ("I am based in", "location"),
+    }
+    prefix, _profile_key = canonical_fields[field]
+    fact = f"{prefix} {value.rstrip(' .;')}".strip()
+    if not _is_safe_memory_text(fact):
+        return None
+    return fact + ("." if fact[-1] not in ".!?" else "")
+
+
 class MemoryClassifier:
     """Classifies employee turns into PERMANENT, TEMPORARY, or NONE using prefilter + Gemini JSON."""
 
@@ -320,10 +361,15 @@ class MemoryClassifier:
         # All automatically extracted temporary memories use the configured 30-day retention window.
         explicit_days = None
 
-        if _EXPLICIT_PERMANENT_RE.search(cleaned) or _PERMANENT_PROFILE_SIGNAL_RE.search(cleaned):
+        normalized_profile_fact = _normalize_remembered_profile_fact(cleaned)
+        if (
+            _EXPLICIT_PERMANENT_RE.search(cleaned)
+            or _PERMANENT_PROFILE_SIGNAL_RE.search(cleaned)
+            or normalized_profile_fact is not None
+        ):
             return ClassificationResult(
                 classification="PERMANENT",
-                permanent_facts=[cleaned],
+                permanent_facts=[normalized_profile_fact or cleaned],
                 used_llm=False,
             )
         if _TASK_CANCEL_RE.search(cleaned):
