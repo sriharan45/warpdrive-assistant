@@ -47,7 +47,7 @@ _PURE_QUESTION_START_RE = re.compile(
 )
 
 _EXPLICIT_PERMANENT_RE = re.compile(
-        r"\s+(?:and\s+)?(?:please\s+)?(?:remember(?:\s+that)?|save)(?:\s+this)?\s+permanently\s*$|\s+permanently\s*$",
+    r"\b(?:remember\s+(?:this\s+|that\s+|my\s+\w+\s+)?permanently|save\s+(?:this\s+)?permanently|"
     r"always\s+remember)\b",
     re.IGNORECASE,
 )
