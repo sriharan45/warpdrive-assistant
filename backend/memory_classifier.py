@@ -47,7 +47,7 @@ _PURE_QUESTION_START_RE = re.compile(
 )
 
 _EXPLICIT_PERMANENT_RE = re.compile(
-    r"\b(?:remember\s+(?:this\s+|that\s+|my\s+\w+\s+)?permanently|save\s+(?:this\s+)?permanently|"
+        r"\s+(?:and\s+)?(?:please\s+)?(?:remember(?:\s+that)?|save)(?:\s+this)?\s+permanently\s*$|\s+permanently\s*$",
     r"always\s+remember)\b",
     re.IGNORECASE,
 )
@@ -269,7 +269,7 @@ def _is_safe_memory_text(text: str) -> bool:
 
 
 _REMEMBER_PROFILE_AS_RE = re.compile(
-    r"\bremember(?:\s+that)?\s+my\s+(?P<field>name|role|job|position|title|team|department|manager|location|age|date\\s+of\\s+birth|dob|birthday)\s+(?:as|is|:)\s+(?P<value>[^.!?\n,]+)",
+    r"\b(?:(?:from\s+now\s+on,?\s*)?remember(?:\s+that)?\s+)?my\s+(?P<field>name|role|job|position|title|team|department|manager|location|age|date\s+of\s+birth|dob|birthday)\s+(?:as|is|:)\s+(?P<value>[^.!?\n,]+)",
     re.IGNORECASE,
 )
 
