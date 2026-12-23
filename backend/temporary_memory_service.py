@@ -306,9 +306,9 @@ class TemporaryMemoryService:
         q_tokens = _content_tokens(query)
         is_general_recall = bool(_GENERAL_TEMP_RECALL_RE.search(query or ""))
         is_task_recall = bool(re.search(
-            r"\\bwhat\\s+tasks?\\s+do\\s+i\\b|\\b(?:pending|current|open|upcoming)\\s+tasks?\\b|"
-            r"\\b(?:list|show)\\s+my\\s+(?:pending\\s+|current\\s+|open\\s+)?tasks?\\b|"
-            r"\\bwhat\\s+(?:is|are)\\s+left\\s+for\\s+me\\s+to\\s+do\\b",
+            r"\bwhat\s+tasks?\s+do\s+i\b|\b(?:pending|current|open|upcoming)\s+tasks?\b|"
+            r"\b(?:list|show)\s+my\s+(?:pending\s+|current\s+|open\s+)?tasks?\b|"
+            r"\bwhat\s+(?:is|are)\s+left\s+for\s+me\s+to\s+do\b",
             query or "",
             re.IGNORECASE,
         ))
