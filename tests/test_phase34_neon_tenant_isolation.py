@@ -617,7 +617,8 @@ class TestPhase34NeonTenantIsolation(unittest.TestCase):
         restarted_llm.handler = lambda req: "Your name is Alice Iso. [SOURCES: NONE]"
         ask_res = restarted_client.post("/api/chat/ask", headers=alice_h2, json={"question": "What is my name?"})
         self.assertEqual(ask_res.status_code, 200)
-        self.assertIn("Alice Iso", restarted_llm.calls[-1].memory_context)
+        self.assertIn("Alice Iso", ask_res.json()["answer"])
+        self.assertEqual(restarted_llm.calls, [])
         self.assertEqual(ask_res.json()["citations"], [])
 
         # Even after client restart, Bob asks the same question and gets zero memories (physically isolated)
