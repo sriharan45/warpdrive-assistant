@@ -47,7 +47,7 @@ _FIRST_PERSON_OR_PLAN_SIGNAL_RE = re.compile(
 
 _PERSONAL_MEMORY_RECALL_RE = re.compile(
     r"\b(?:who\s+am\s+i|what\s+(?:is|are)\s+my\s+(?:name|age|date\s+of\s+birth|dob|birthday|role|job|team|department|manager|employer|location|preferences?)|"
-    r"(?:what\s+do\s+you\s+(?:know|remember)|can\s+you\s+(?:say|tell)\s+me|tell\s+me)\s+about\s+(?:me|myself)|"
+    r"(?:what\s+do\s+you\s+(?:know|remember)\s+about\s+me|can\s+you\s+(?:say|tell)\s+about\s+me|can\s+you\s+tell\s+me\s+about\s+myself|tell\s+me\s+about\s+myself)|"
     r"what\s+did\s+i\s+(?:tell|say|mention)\s+you|"
     r"what\s+have\s+i\s+(?:told|said|mentioned)|"
     r"(?:what|which)\b.{0,80}\b(?:did|have)\s+i\s+(?:tell|say|mention)\s+you|"
