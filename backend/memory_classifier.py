@@ -20,7 +20,7 @@ from backend.temporary_memory_service import (
 
 logger = logging.getLogger(__name__)
 
-MemoryClassification = Literal["PERMANENT", "TEMPORARY", "MIXED", "NONE"]
+MemoryClassification = Literal["PERMANENT", "TEMPORARY", "NONE"]
 
 _GREETING_OR_FILLER_RE = re.compile(
     r"^\s*(?:hi+|hello+|hey+|howdy|good\s+(?:morning|afternoon|evening|day)|"
@@ -477,8 +477,6 @@ class MemoryClassifier:
                 for f in raw_facts
                 if isinstance(f, str) and _is_safe_memory_text(f)
             ]
-            if not facts and _is_safe_memory_text(cleaned_message):
-                facts = [cleaned_message]
             if not facts:
                 return ClassificationResult(classification="NONE", used_llm=True,
                 llm_attempted=True)
