@@ -190,7 +190,7 @@ class TestLeaveDecisionFirstResponse(unittest.TestCase):
         self.assertIn("met on a calendar-day basis", guidance)
         self.assertIn("submit the Scotty leave request today", guidance)
         self.assertIn("notify teammates and client today", guidance)
-        self.assertIn("NOT an approval", guidance)
+        self.assertIn("NOT evidence of approval", guidance)
         self.assertIn("approval workflow or approval timing", guidance)
         self.assertIn("Due date: 2026-12-25", guidance)
         self.assertIn("3 calendar days before", guidance)
