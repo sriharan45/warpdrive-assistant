@@ -551,6 +551,81 @@ describe("WarpDrive Assistant Frontend", () => {
     expect(getFriendlyErrorMessage(new ApiError("down", 0))).toMatch(/cold sleep/i);
   });
 
+  it("shows completed task status separately from the temporary memory category", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/auth/refresh")) {
+        return new Response(
+          JSON.stringify({ access_token: "emp-jwt", refresh_token: "r", token_type: "bearer", expires_in: 900 }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/api/auth/me")) {
+        return new Response(
+          JSON.stringify({
+            id: "u-emp",
+            email: "emp@warp.test",
+            full_name: "Bob Employee",
+            role: "employee",
+            is_active: true,
+            created_at: "2026-12-02T00:00:00Z",
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/api/chat/conversations?")) {
+        return new Response(JSON.stringify({ items: [], total: 0 }), { status: 200 });
+      }
+      if (url.includes("/api/memories?")) {
+        return new Response(
+          JSON.stringify({
+            memories: [
+              {
+                id: "task-completed-1",
+                category: "temporary",
+                content: "Complete the employee dashboard and finish its API integration.",
+                memory_type: "task",
+                status: "completed",
+                recorded_date: "2026-12-23",
+                event_at: "2026-12-25T12:00:00Z",
+                expires_at: "2027-01-22T05:29:20Z",
+                created_at: "2026-12-23T05:29:20Z",
+                updated_at: "2026-12-23T09:15:07Z",
+              },
+              {
+                id: "plan-active-1",
+                category: "temporary",
+                content: "Take leave on Monday 28 December 2026",
+                memory_type: "plan",
+                status: "active",
+                recorded_date: "2026-12-23",
+                event_at: "2026-12-28T12:00:00Z",
+                expires_at: "2027-01-22T06:16:55Z",
+                created_at: "2026-12-23T06:16:55Z",
+                updated_at: "2026-12-23T06:16:55Z",
+              },
+            ],
+            total: 2,
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    renderAppAt(["/employee/chat"]);
+    await user.click(await screen.findByRole("button", { name: /My Memory/i }));
+
+    await waitFor(() => expect(screen.getByText("Completed")).toBeInTheDocument());
+    expect(screen.getAllByText("Temporary")).toHaveLength(2);
+    expect(screen.getByText("Complete the employee dashboard and finish its API integration.")).toHaveClass(
+      "line-through",
+    );
+    expect(screen.getByText("Active")).toBeInTheDocument();
+    expect(screen.getByText("Take leave on Monday 28 December 2026")).toBeInTheDocument();
+  });
+
   it("supports responsive navigation drawers and employee conversation soft-delete modal", async () => {
     const user = userEvent.setup();
     let conversations = [

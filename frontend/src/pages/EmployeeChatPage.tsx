@@ -725,11 +725,37 @@ export function EmployeeChatPage() {
                       <Badge variant={item.category === "permanent" ? "success" : "neutral"}>
                         {item.category === "permanent" ? "Permanent" : "Temporary"}
                       </Badge>
+                      {item.category === "temporary" && (
+                        <Badge
+                          variant={
+                            item.status === "completed"
+                              ? "success"
+                              : item.status === "cancelled"
+                                ? "warning"
+                                : "neutral"
+                          }
+                        >
+                          {item.status === "completed"
+                            ? "Completed"
+                            : item.status === "cancelled"
+                              ? "Cancelled"
+                              : "Active"}
+                        </Badge>
+                      )}
                       <span className="text-[11px] text-muted-foreground">
-                        {item.recorded_date || item.status}
+                        {item.recorded_date}
                       </span>
                     </div>
-                    <p className="break-words text-sm text-foreground">{item.content}</p>
+                    <p
+                      className={cn(
+                        "break-words text-sm",
+                        item.category === "temporary" && item.status === "completed"
+                          ? "text-muted-foreground line-through"
+                          : "text-foreground",
+                      )}
+                    >
+                      {item.content}
+                    </p>
                     {item.expires_at && (
                       <p className="text-[11px] text-muted-foreground">
                         Expires {formatDateTime(item.expires_at)}
