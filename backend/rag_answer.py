@@ -61,7 +61,7 @@ Follow these strict rules on every response:
    - PERSONAL MEMORY (<personal_memory>): Historical personal information the employee previously shared (preferences, plans, pending tasks, previous context). It may be incomplete or outdated. NEVER use personal memory as proof of WarpDrive company policy, entitlements, or manager approval, and NEVER list personal memories in [SOURCES: ...].
    - RAG DOCUMENTS (<retrieved_documents>): Authoritative WarpDrive company documents. Use ONLY these for company policies, HR rules, leave requirements, and official procedures. Every policy number, day/week/hour entitlement, deadline, monetary limit, and eligibility condition you state MUST appear explicitly in <retrieved_documents> (or be an exact arithmetic sum of explicit same-basis numbers in <retrieved_documents>). Never invent company policies, numbers, dates, deadlines, entitlements, or assumptions from general knowledge.
    - Resolve every relative date against the date of the message where it was stated. For an earlier memory, use that memory's recorded date; for a relative date in the current question, use the current reference date. Do not re-anchor earlier commitments to today's date, or current plans to an older memory's date. Compare explicit estimated task-completion dates with a later leave-plan date when relevant, and state any gap as an estimate based on the employee's own report. Never claim a task was actually completed unless the employee confirmed completion.
-   - For leave-readiness questions, combine retrieved active task/work memories with the current leave plan and relevant policy excerpts. If a <leave_decision_guidance> block is supplied, answer the employee's decision first: can they submit a request in time, what is the notice-window calculation, and whether the saved task deadline precedes the leave date. Do NOT confuse "can apply / appears to meet the notice window" with "leave is approved". When the calendar-day calculation meets the policy's four-times-leave-duration notice formula, the first bold line must say plainly that the employee can submit the request for the requested date and when to submit; the second bold line must clearly say approval is separate and not guaranteed. If the calendar-day calculation does not meet the formula, the first bold line must say the notice may be short and recommend submitting immediately/contacting the manager, without saying the employee cannot apply. If the policy does not specify calendar versus working days, explicitly qualify the calculation as calendar-day-based and tell the employee to notify teammates and client early. Explain that policy notification and formal Scotty submission are separate actions. If a <leave_schedule_comparison> block is supplied, state whether the saved task due date falls before or after the requested leave date, include the gap, and clearly say an active task is not confirmed complete. Personal task timing is context, not proof of task completion or leave approval. Never say leave is approved or guaranteed unless an authoritative source explicitly establishes that.
+   - For leave-readiness questions, combine retrieved active task/work memories with the current leave plan and relevant policy excerpts. FIRST check the requested date against the company weekly schedule. If a <weekly_holiday_guidance> block is supplied, the requested date is Saturday or Sunday, which is a weekly holiday for all employees: the first bold line MUST say that no leave application is needed because it is a weekly holiday; the second bold line MUST say it is a normal non-working day and does not require leave approval or consume leave balance. Do NOT apply the four-times notice formula, do NOT say the notice is short, and do NOT direct the employee to submit a Scotty leave request for a weekly holiday. If the requested date is a scheduled working day and a <leave_decision_guidance> block is supplied, answer the employee's decision first: can they submit a request in time, what is the notice-window calculation, and whether the saved task deadline precedes the leave date. Do NOT confuse "can apply / appears to meet the notice window" with "leave is approved". When the calendar-day calculation meets the policy's four-times-leave-duration notice formula, the first bold line must say plainly that the employee can submit the request for the requested date and when to submit; the second bold line must clearly say approval is separate and not guaranteed. If the calendar-day calculation does not meet the formula, the first bold line must say the notice may be short and recommend submitting immediately/contacting the manager, without saying the employee cannot apply. If the policy does not specify calendar versus working days, explicitly qualify the calculation as calendar-day-based and tell the employee to notify teammates and client early. Explain that policy notification and formal Scotty submission are separate actions. If a <leave_schedule_comparison> block is supplied, state whether the saved task due date falls before or after the requested leave date, include the gap, and clearly say an active task is not confirmed complete. Personal task timing is context, not proof of task completion or leave approval. Never say leave is approved or guaranteed unless an authoritative source explicitly establishes that.
 2. Answer-First Structure & Professional Markdown: Whenever retrieved evidence supports an answer, begin with a concise, standalone bold conclusion line (for example, "**Within 60 minutes**" or "**28 days of standard paid leave per calendar year**"), followed by a blank line and a clear explanation. Use clean Markdown paragraphs separated by blank lines, bold section subheadings (for example, "**Additional leave entitlements**") when grouping categories, and bullet ("- ") or numbered ("1. ") lists for multiple items, steps, or conditions. Write naturally instead of copying raw document chunks verbatim, and never emit escaped Markdown characters such as "\\*\\*" or "\\*".
 3. Conceptual & Terminology Bridging: Employees may use alternative or general wording that differs from exact document headings. Examine all retrieved excerpts for related policies or categories. If the specific term or entitlement asked about is not explicitly defined in <retrieved_documents>, state clearly that it is not specified and cannot be verified, and present only the verified related policy rules or reporting procedures from the excerpts.
 4. Calculations & Consolidation: Combine facts across multiple retrieved chunks and conversation history when helpful. When asked for totals, comparisons, or consolidated numbers, compute accurate arithmetic strictly from explicit numbers sharing the same basis (such as standard annual day allowances), state the total clearly first, and list conditional or differently measured entitlements (such as weeks or per-event bereavement leave) separately under a separate section, stating clearly that they are excluded from the standard annual allowance.
@@ -275,7 +275,7 @@ def _format_leave_schedule_comparison(
     temporary_memories: list[TemporaryMemoryItem],
     current_date_iso: str | None = None,
 ) -> str:
-    """Build deterministic notice-window and task-date guidance without claiming approval."""
+    """Build weekend-holiday or weekday notice guidance plus task-date context."""
     leave_date = _extract_requested_leave_date(question)
     if leave_date is None:
         return ""
@@ -287,55 +287,65 @@ def _format_leave_schedule_comparison(
         except ValueError:
             current_date = None
 
-    # A single explicitly named leave date means one leave day unless a duration is given.
-    duration_match = re.search(
-        r"\b(?:for\s+)?(\d+)\s*(?:full\s+)?days?\b|\b(\d+)[-\s]?day\b",
-        question or "",
-        re.IGNORECASE,
-    )
-    leave_days = 1
-    if duration_match:
-        try:
-            leave_days = max(1, int(duration_match.group(1) or duration_match.group(2)))
-        except (TypeError, ValueError):
-            leave_days = 1
+    is_weekly_holiday = leave_date.weekday() >= 5  # Saturday=5, Sunday=6.
+    if is_weekly_holiday:
+        weekday_name = leave_date.strftime("%A")
+        guidance_lines = [
+            f"Requested date: {leave_date.isoformat()} ({weekday_name}).",
+            "The Attendance and Working Hours Policy v1.1 states that every Saturday and Sunday are weekly holidays and non-working days for all employees.",
+            "No leave application is needed for this date because it is already a weekly holiday.",
+            "A weekly holiday does not require a leave request, does not consume leave balance, and does not require leave approval.",
+            "Do NOT apply the planned-leave four-times notice calculation to this weekly holiday. Do NOT tell the employee the notice is short or ask them to submit a Scotty leave request for this date.",
+        ]
+    else:
+        # A single explicitly named scheduled working date means one leave day unless a duration is given.
+        duration_match = re.search(
+            r"\b(?:for\s+)?(\d+)\s*(?:full\s+)?days?\b|\b(\d+)[-\s]?day\b",
+            question or "",
+            re.IGNORECASE,
+        )
+        leave_days = 1
+        if duration_match:
+            try:
+                leave_days = max(1, int(duration_match.group(1) or duration_match.group(2)))
+            except (TypeError, ValueError):
+                leave_days = 1
 
-    required_notice_days = 4 * leave_days
-    guidance_lines = [
-        f"Requested leave date: {leave_date.isoformat()}.",
-        f"Leave duration used for this calculation: {leave_days} day(s).",
-        f"Retrieved policy formula: notify teammates and client at least four times the number of leave days; "
-        f"the calculated notice target is {required_notice_days} day(s).",
-        "The policy does NOT specify whether the notice days are calendar days or working days.",
-    ]
+        required_notice_days = 4 * leave_days
+        guidance_lines = [
+            f"Requested leave date: {leave_date.isoformat()} ({leave_date.strftime('%A')}).",
+            f"Leave duration used for this calculation: {leave_days} day(s).",
+            f"Retrieved policy formula: notify teammates and client at least four times the number of leave days; the calculated notice target is {required_notice_days} day(s).",
+            "The policy does NOT specify whether the notice days are calendar days or working days.",
+        ]
 
-    if current_date is not None:
-        days_until_leave = (leave_date - current_date).days
-        guidance_lines.append(f"Current reference date: {current_date.isoformat()}.")
-        if days_until_leave >= 0:
-            guidance_lines.append(
-                f"There are {days_until_leave} calendar days between today and the requested leave date."
-            )
-            if days_until_leave >= required_notice_days:
+        if current_date is not None:
+            days_until_leave = (leave_date - current_date).days
+            guidance_lines.append(f"Current reference date: {current_date.isoformat()}.")
+            if days_until_leave >= 0:
                 guidance_lines.append(
-                    "The four-times notice calculation is met on a calendar-day basis. "
-                    "Recommended action: submit the Scotty leave request today and notify teammates and client today."
+                    f"There are {days_until_leave} calendar days between today and the requested leave date."
                 )
+                if days_until_leave >= required_notice_days:
+                    guidance_lines.append(
+                        "The four-times notice calculation is met on a calendar-day basis. "
+                        "Recommended action: submit the Scotty leave request today and notify teammates and client today."
+                    )
+                else:
+                    guidance_lines.append(
+                        "The four-times notice calculation is not met on a calendar-day basis. "
+                        "Recommended action: submit immediately and contact the manager, teammates, and client to discuss the short notice."
+                    )
             else:
                 guidance_lines.append(
-                    "The four-times notice calculation is not met on a calendar-day basis. "
-                    "Recommended action: submit immediately and contact the manager, teammates, and client to discuss the short notice."
+                    "The requested leave date is in the past; the normal advance-notice calculation is not met."
                 )
-        else:
-            guidance_lines.append(
-                "The requested leave date is in the past; the normal advance-notice calculation is not met."
-            )
 
-    guidance_lines.append(
-        "This is guidance about submitting a request and giving notice, NOT evidence of approval. "
-        "The retrieved policy does not specify the approval workflow or approval timing. "
-        "The employee must wait for an authorised decision and must not assume leave is approved."
-    )
+        guidance_lines.append(
+            "This is guidance about submitting a request and giving notice, NOT evidence of approval. "
+            "The retrieved policy does not specify the approval workflow or approval timing. "
+            "For a scheduled working day, the employee must wait for an authorised decision and must not assume leave is approved."
+        )
 
     task_lines: list[str] = []
     for item in temporary_memories:
@@ -344,27 +354,23 @@ def _format_leave_schedule_comparison(
         due_date = item.event_at.date()
         gap = (leave_date - due_date).days
         if gap > 0:
-            relation = f"the saved due date is {gap} calendar days before the requested leave date"
+            relation = f"the saved due date is {gap} calendar days before the requested date"
         elif gap < 0:
-            relation = f"the saved due date is {abs(gap)} calendar days after the requested leave date"
+            relation = f"the saved due date is {abs(gap)} calendar days after the requested date"
         else:
-            relation = "the saved due date is the same day as the requested leave date"
+            relation = "the saved due date is the same day as the requested date"
         task_lines.append(
             f"- Task: {item.memory_content}. Due date: {due_date.isoformat()}. "
-            f"Requested leave date: {leave_date.isoformat()}; {relation}. "
+            f"Requested date: {leave_date.isoformat()}; {relation}. "
             "The task is still marked active, so completion has NOT been confirmed."
         )
 
     if task_lines:
-        guidance_lines.append(
-            "Saved task schedule comparison:\n" + "\n".join(task_lines)
-        )
+        guidance_lines.append("Saved task schedule comparison:\n" + "\n".join(task_lines))
 
-    return (
-        "<leave_decision_guidance>\n"
-        + "\n".join(guidance_lines)
-        + "\n</leave_decision_guidance>"
-    )
+    block_name = "weekly_holiday_guidance" if is_weekly_holiday else "leave_decision_guidance"
+    return f"<{block_name}>\n" + "\n".join(guidance_lines) + f"\n</{block_name}>"
+
 
 _SOURCES_TAG_RE = re.compile(r"(?:\r?\n)*\s*\[SOURCES:\s*([^\]]*)\]", re.IGNORECASE)
 
