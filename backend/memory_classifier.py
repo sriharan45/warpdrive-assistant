@@ -466,12 +466,19 @@ class MemoryClassifier:
             term in lower_cleaned
             for term in ("plan", "leave", "interview", "meeting", "exam", "appointment", "trip", "travel", "flight")
         )
+        is_health_event = any(
+            term in lower_cleaned
+            for term in (
+                "stomach upset", "fever", "cold", "flu", "headache", "migraine", "cough",
+                "sore throat", "body pain", "food poisoning", "diarrhea", "diarrhoea", "nausea",
+            )
+        )
         return ClassificationResult(
             classification="TEMPORARY",
             temporary_items=[
                 TemporaryCandidate(
                     content=cleaned,
-                    memory_type="plan" if is_plan else "task",
+                    memory_type="event" if is_health_event else ("plan" if is_plan else "task"),
                     action="create",
                     event_at=rule_event_dt,
                     duration_days=explicit_days,
