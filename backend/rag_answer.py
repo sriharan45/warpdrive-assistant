@@ -255,7 +255,7 @@ def _extract_requested_leave_date(question: str):
             return None
 
     text_match = re.search(
-        r"\b(\d{1,2})(?:st|nd|rd|th)?\\s+([A-Za-z]+)\\s+(20\d{2})\b",
+        r"\b(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]+)\s+(20\d{2})\b",
         question or "",
         re.IGNORECASE,
     )
@@ -302,7 +302,7 @@ def _format_leave_schedule_comparison(
         "Deterministic date comparison based only on dates saved by the employee:\n"
         + "\n".join(lines)
         + "\nDo not infer that the task is complete or that leave is approved. "
-        "Tell the employee to confirm task completion and follow the documented leave process.\\n"
+        "Tell the employee to confirm task completion and follow the documented leave process.\n"
         "</leave_schedule_comparison>"
     )
 
