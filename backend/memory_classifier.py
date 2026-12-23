@@ -65,7 +65,7 @@ _EXPLICIT_TEMP_HINT_RE = re.compile(
 _PERMANENT_PROFILE_SIGNAL_RE = re.compile(
     r"\b(?:my\s+name\s+is|i\s+am\s+called|call\s+me|"
     r"i\s+(?:(?:now|currently)\s+)?(?:work|working)\s+(?:as|at|for|with|in)|"
-    r"i\s+(?:(?:now|currently)\s+)?(?:live|living|reside|residing)\s+in|"
+    r"i\s+(?:(?:am\s+)?(?:now|currently)\s+)?(?:live|living|reside|residing)\s+in|"
     r"i\s+am\s+currently\s+based\s+in|i\s+am\s+employed\s+(?:at|by)|"
     r"my\s+(?:job\s+)?role\s+is|my\s+team\s+is|"
     r"i\s+(?:am|work)\s+(?:in|on)\s+(?:the\s+)?\w+\s+team|"
