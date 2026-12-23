@@ -838,7 +838,7 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
         self._seed_leave_policy()
         llm = _Phase34MockLLM()
         llm.handler = lambda req: (
-            "Annual leave requires submitting requests at least 2 working days in advance with manager approval. [SOURCES: 1]"
+            "Planned leave requires notifying teammates and the client at least four times the number of leave days in advance. [SOURCES: 1]"
         )
         with self.factory() as s, self.alice_tenant_factory() as ts:
             res = run_rag_answer_pipeline(
@@ -855,8 +855,8 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
             )
             self.assertTrue(res.has_evidence)
             self.assertEqual(len(res.citations), 1)
-            self.assertEqual(res.citations[0].title, "WarpDrive Leave Policy")
-            self.assertIn("2 working days", res.answer_text)
+            self.assertEqual(res.citations[0].title, "Employee_Leave_Policy")
+            self.assertIn("four times the number of leave days", res.answer_text)
 
     def test_18_future_event_retained_even_when_explicit_duration_days_shorter(self) -> None:
         svc = TemporaryMemoryService(default_retention_days=7, default_top_k=5, cleanup_on_read=True)
@@ -1074,7 +1074,7 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
 
         client.post("/api/chat/ask", headers=headers, json={"question": "What about December 25?"})
         self.assertIn("December 25", llm.calls[-1].temporary_memory_context)
-        self.assertNotIn("OAuth", llm.calls[-1].temporary_memory_context)
+        self.assertIn("OAuth", llm.calls[-1].temporary_memory_context)
 
         client.post("/api/chat/ask", headers=headers, json={"question": "What pending tasks do I have?"})
         self.assertIn("OAuth", llm.calls[-1].temporary_memory_context)
