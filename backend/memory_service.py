@@ -40,7 +40,8 @@ _FIRST_PERSON_OR_PLAN_SIGNAL_RE = re.compile(
     r"\b(?:i|i'm|im|i've|ive|i'll|ill|i'd|my|me|mine|we|our|planning|plan|need\s+to|"
     r"prefer|preferred|working\s+on|pending|deadline|tomorrow|tonight|friday|monday|"
     r"tuesday|wednesday|thursday|saturday|sunday|next\s+\w+|this\s+\w+|based\s+in|"
-    r"located\s+in|role\s+is|team\s+is|manager\s+is|traveling|travelling|taking\s+leave)\b",
+    r"located\s+in|living\s+in|residing\s+in|working\s+(?:at|for|with)|employed\s+(?:at|by)|"
+    r"role\s+is|team\s+is|manager\s+is|traveling|travelling|taking\s+leave)\b",
     re.IGNORECASE,
 )
 
