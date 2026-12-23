@@ -163,6 +163,95 @@ class TestPhase38LocalEmployeeMemory(unittest.TestCase):
         self.assertEqual(result.permanent_facts, ["I now work as a Principal Engineer."])
         self.assertFalse(result.llm_attempted)
 
+    def test_llm_classifies_greetings_profile_and_temporary_context(self) -> None:
+        calls: list[str] = []
+
+        def classify_json(_system_prompt: str, user_prompt: str) -> str:
+            calls.append(user_prompt)
+            if "I am currently living in Bangalore" in user_prompt:
+                return (
+                    '{"classification":"PERMANENT",'
+                    '"permanent_facts":["I am currently living in Bangalore.",'
+                    '"I work at WarpDrive Tech Works."],"temporary_items":[]}'
+                )
+            if "stomach upset" in user_prompt:
+                return (
+                    '{"classification":"TEMPORARY","permanent_facts":[],'
+                    '"temporary_items":[{"content":"I have a stomach upset today.",'
+                    '"memory_type":"event","action":"create","event_date":null,"duration_days":null}]}'
+                )
+            return '{"classification":"NONE","permanent_facts":[],"temporary_items":[]}'
+
+        classifier = MemoryClassifier(json_caller=classify_json)
+
+        greeting = classifier.classify(
+            "Hey bro, good morning!",
+            current_date_iso="2026-12-23",
+            use_llm=True,
+        )
+        self.assertEqual(greeting.classification, "NONE")
+        self.assertTrue(greeting.used_llm)
+        self.assertTrue(greeting.llm_attempted)
+
+        profile = classifier.classify(
+            "I am currently living in Bangalore, and working in WarpDrive Tech Works",
+            current_date_iso="2026-12-23",
+            use_llm=True,
+        )
+        self.assertEqual(profile.classification, "PERMANENT")
+        self.assertEqual(
+            profile.permanent_facts,
+            ["I am currently living in Bangalore.", "I work at WarpDrive Tech Works."],
+        )
+
+        for fact in profile.permanent_facts:
+            self.service_a.add_user_memories(
+                employee_id=str(self.employee_a),
+                user_message=fact,
+                current_date_iso="2026-12-23",
+                conversation_id=str(uuid.uuid4()),
+                infer=False,
+                skip_prefilter=True,
+            )
+
+        saved = self.service_a.search_memories(
+            employee_id=str(self.employee_a),
+            query="Hey bro, can you say about me?",
+            limit=15,
+        )
+        saved_text = {item.memory for item in saved}
+        self.assertEqual(saved_text, set(profile.permanent_facts))
+
+        recalled = run_rag_answer_pipeline(
+            session=None,
+            question="Hey bro, can you say about me?",
+            embedding_provider=object(),
+            llm_provider=_ExternalAnswerModel(),
+            history=[],
+            memory_service=self.service_a,
+            temporary_memory_service=None,
+            employee_id=str(self.employee_a),
+            employee_display_name="Sriharan S A",
+            current_date_iso="2026-12-23",
+        )
+        self.assertIn("**Your current location:** Bangalore", recalled.answer_text)
+        self.assertIn("**Your employer:** WarpDrive Tech Works", recalled.answer_text)
+        self.assertEqual(recalled.provider_name, "local_employee_memory")
+        self.assertEqual(len(calls), 2)
+
+        temporary = classifier.classify(
+            "I have a stomach upset today.",
+            current_date_iso="2026-12-23",
+            use_llm=True,
+        )
+        self.assertEqual(temporary.classification, "TEMPORARY")
+        self.assertEqual(len(temporary.temporary_items), 1)
+        self.assertEqual(temporary.temporary_items[0].memory_type, "event")
+        self.assertEqual(
+            temporary.temporary_items[0].content,
+            "I have a stomach upset today.",
+        )
+
     def test_age_and_dob_commands_are_normalized_for_profile_recall(self) -> None:
         classifier = MemoryClassifier()
         age = classifier.classify(
