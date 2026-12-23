@@ -404,7 +404,9 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
 
     def test_04_07_temporary_task_recall_completion_and_conflict_update(self) -> None:
         def _fake_classifier(_sys: str, user_prompt: str) -> str:
-            low = user_prompt.lower()
+            # Classify the current employee turn, not keywords copied from active-memory context.
+            current_message = user_prompt.split("Employee message:\\n", 1)[-1]
+            low = current_message.lower()
             if "principal engineer" in low:
                 return json.dumps(
                     {"classification": "PERMANENT", "permanent_facts": ["Employee works as a Principal Engineer"], "temporary_items": []}
