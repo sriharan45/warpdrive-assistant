@@ -147,7 +147,7 @@ class LocalTenantEmployeeMemoryService:
                 not has_any_overlap
                 or (
                     include_core_profile
-                    and row.profile_key in {"name", "age", "date_of_birth", "role", "team", "department", "manager"}
+                    and row.profile_key in {"name", "age", "date_of_birth", "role", "employer", "team", "department", "manager", "location"}
                 )
             ):
                 # Multi-field profile questions should retrieve the complete profile, even when
