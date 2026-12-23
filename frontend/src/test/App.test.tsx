@@ -618,7 +618,7 @@ describe("WarpDrive Assistant Frontend", () => {
     await user.click(await screen.findByRole("button", { name: /My Memory/i }));
 
     await waitFor(() => expect(screen.getByText("Completed")).toBeInTheDocument());
-    expect(screen.getByText("Temporary")).toBeInTheDocument();
+    expect(screen.getAllByText("Temporary")).toHaveLength(2);
     expect(screen.getByText("Complete the employee dashboard and finish its API integration.")).toHaveClass(
       "line-through",
     );
