@@ -928,6 +928,20 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
             },
         )
 
+        # A natural task-list question must read active temporary memories directly,
+        # rather than falling through to company-document RAG and returning NO_EVIDENCE.
+        llm_calls_before_task_recall = len(llm.calls)
+        r_tasks = client.post(
+            "/api/chat/ask",
+            headers=headers,
+            json={"question": "What tasks do I currently have pending?"},
+        )
+        self.assertEqual(r_tasks.status_code, 200)
+        self.assertIn("Here are your current pending tasks", r_tasks.json()["answer"])
+        self.assertIn("Debugging OAuth token rotation module", r_tasks.json()["answer"])
+        self.assertEqual(r_tasks.json()["citations"], [])
+        self.assertEqual(len(llm.calls), llm_calls_before_task_recall)
+
         # Direct service check: unrelated queries return [] instead of unrelated temporary memories
         temp_svc = TemporaryMemoryService(default_retention_days=7, default_top_k=5)
         with self.alice_tenant_factory() as s:
@@ -947,7 +961,7 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
             leave_context = temp_svc.search_relevant_memories(
                 s,
                 employee_id=self.emp_a.id,
-                query="Can I take leave tomorrow considering my pending work?",
+                query="Can I get leave on Monday and what is the procedure considering my pending work?",
             )
             self.assertIn(
                 "Debugging OAuth token rotation module",
@@ -960,10 +974,18 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
         r_leave = client.post(
             "/api/chat/ask",
             headers=headers,
-            json={"question": "Can I take leave tomorrow considering my pending work?"},
+            json={"question": "Can I get leave on Monday and what is the procedure considering my pending work?"},
         )
         self.assertEqual(r_leave.status_code, 200)
         self.assertIn("Debugging OAuth token rotation module", llm.calls[-1].temporary_memory_context)
+        self.assertIn(
+            "Annual leave requires submitting a request at least 2 working days in advance",
+            llm.calls[-1].context_text,
+        )
+        self.assertIn(
+            "obtaining explicit manager approval",
+            llm.calls[-1].context_text,
+        )
 
         # Unrelated policy question hitting RAG doc must NOT receive "Debugging OAuth" in temporary_memory_context
         llm.handler = lambda req: (
