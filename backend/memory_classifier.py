@@ -74,6 +74,7 @@ _PERMANENT_PROFILE_SIGNAL_RE = re.compile(
 )
 
 _TEMPORARY_INTENT_RE = re.compile(
+    r"\b(?:i|we)\s+(?:have|am\s+having|got|feel)\s+(?:a\s+)?(?:stomach\s+upset|fever|cold|flu|headache|migraine|cough|sore\s+throat|body\s+pain|food\s+poisoning|diarrhea|diarrhoea|nausea)\b|"
     r"\b(?:i|we)\s+(?:need|have|want|plan|intend|hope)\s+to\b|"
     r"\b(?:i|we)(?:\s+am|\s+are|'m|'re)\s+(?:currently\s+)?"
     r"(?:working|debugging|building|developing|preparing|studying|learning|implementing|testing|fixing|reviewing)\b|"
@@ -329,6 +330,34 @@ def _normalize_remembered_profile_fact(message: str) -> str | None:
     return fact + ("." if fact[-1] not in ".!?" else "")
 
 
+def _extract_rule_profile_facts(message: str) -> list[str]:
+    """Split obvious current residence and employer statements in the no-LLM fallback."""
+    facts: list[str] = []
+    location_match = re.search(
+        r"\b(?:i\s+(?:am\s+)?(?:currently\s+)?(?:living|residing|based|located)|i\s+(?:currently\s+)?live)\s+in\s+([^,.;!?]+)",
+        message,
+        re.IGNORECASE,
+    )
+    employer_match = re.search(
+        r"\b(?:and\s+)?(?:i\s+(?:am\s+)?(?:currently\s+)?(?:working|work)|working|work)\s+(?:at|for|with|in)\s+([^,.;!?]+)",
+        message,
+        re.IGNORECASE,
+    )
+    if location_match:
+        location = " ".join(location_match.group(1).strip().split())
+        if location:
+            fact = f"I am based in {location.rstrip('. ')}."
+            if _is_safe_memory_text(fact):
+                facts.append(fact)
+    if employer_match:
+        employer = " ".join(employer_match.group(1).strip().split())
+        if employer:
+            fact = f"I work at {employer.rstrip('. ')}."
+            if _is_safe_memory_text(fact):
+                facts.append(fact)
+    return facts
+
+
 class MemoryClassifier:
     """Classifies employee turns into PERMANENT, TEMPORARY, or NONE using prefilter + Gemini JSON."""
 
@@ -387,9 +416,11 @@ class MemoryClassifier:
             or _PERMANENT_PROFILE_SIGNAL_RE.search(cleaned)
             or normalized_profile_fact is not None
         ):
+            extracted_profile_facts = _extract_rule_profile_facts(cleaned)
+            permanent_facts = extracted_profile_facts or [normalized_profile_fact or cleaned]
             return ClassificationResult(
                 classification="PERMANENT",
-                permanent_facts=[normalized_profile_fact or cleaned],
+                permanent_facts=permanent_facts,
                 used_llm=False,
             )
         if _TASK_CANCEL_RE.search(cleaned):
