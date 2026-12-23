@@ -20,7 +20,7 @@ from backend.temporary_memory_service import (
 
 logger = logging.getLogger(__name__)
 
-MemoryClassification = Literal["PERMANENT", "TEMPORARY", "NONE"]
+MemoryClassification = Literal["PERMANENT", "TEMPORARY", "MIXED", "NONE"]
 
 _GREETING_OR_FILLER_RE = re.compile(
     r"^\s*(?:hi+|hello+|hey+|howdy|good\s+(?:morning|afternoon|evening|day)|"
@@ -63,8 +63,12 @@ _EXPLICIT_TEMP_HINT_RE = re.compile(
 )
 
 _PERMANENT_PROFILE_SIGNAL_RE = re.compile(
-    r"\b(?:my\s+name\s+is|i\s+am\s+called|call\s+me|i\s+(?:(?:now|currently)\s+)?work\s+as|my\s+(?:job\s+)?role\s+is|"
-    r"my\s+team\s+is|i\s+(?:am|work)\s+(?:in|on)\s+(?:the\s+)?\w+\s+team|"
+    r"\b(?:my\s+name\s+is|i\s+am\s+called|call\s+me|"
+    r"i\s+(?:(?:now|currently)\s+)?(?:work|working)\s+(?:as|at|for|with|in)|"
+    r"i\s+(?:(?:now|currently)\s+)?(?:live|living|reside|residing)\s+in|"
+    r"i\s+am\s+currently\s+based\s+in|i\s+am\s+employed\s+(?:at|by)|"
+    r"my\s+(?:job\s+)?role\s+is|my\s+team\s+is|"
+    r"i\s+(?:am|work)\s+(?:in|on)\s+(?:the\s+)?\w+\s+team|"
     r"i\s+(?:always\s+)?prefer|long[-\s]term\s+project|my\s+primary\s+language)\b",
     re.IGNORECASE,
 )
