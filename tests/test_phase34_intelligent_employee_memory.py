@@ -375,7 +375,7 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
         r2 = client1.post("/api/chat/ask", headers=headers1, json={"question": "What is my name?"})
         self.assertEqual(r2.status_code, 200)
         self.assertNotEqual(r1.json()["conversation_id"], r2.json()["conversation_id"])
-        self.assertIn("your name is sriharan", r2.json()["answer"].lower())
+        self.assertIn("**Your name:** Sriharan", r2.json()["answer"])
         self.assertEqual(r2.json()["citations"], [])
 
         # Test 3: Simulated backend restart (brand-new TestClient app sharing persistent Mem0 store + DB)
