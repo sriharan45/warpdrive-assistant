@@ -1072,6 +1072,10 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
             "completion has NOT been confirmed",
             llm.calls[-1].temporary_memory_context,
         )
+        self.assertIn("<leave_decision_guidance>", llm.calls[-1].temporary_memory_context)
+        self.assertIn("NOT evidence of approval", llm.calls[-1].temporary_memory_context)
+        self.assertIn("first bold line must say plainly", llm.calls[-1].system_prompt)
+        self.assertIn("second bold line must clearly say approval is separate", llm.calls[-1].system_prompt)
 
         # Unrelated policy question hitting RAG doc must NOT receive "Debugging OAuth" in temporary_memory_context
         llm.handler = lambda req: (
