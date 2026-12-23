@@ -256,6 +256,7 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
         json_caller=None,
         perm_service=None,
         temp_service=None,
+        memory_context_allow_external_llm: bool = False,
     ) -> tuple[TestClient, _Phase34MockLLM]:
         storage_dir = Path(self._tmpdir.name) / "uploads"
         storage_dir.mkdir(parents=True, exist_ok=True)
@@ -270,6 +271,7 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
             rag_min_similarity=0.0,
             memory_enabled=memory_enabled,
             memory_classifier_use_llm=json_caller is not None,
+            memory_context_allow_external_llm=memory_context_allow_external_llm,
             temporary_memory_default_days=7,
             temporary_memory_top_k=5,
             tenant_secret_encryption_key=self.tenant_enc_key,
@@ -877,9 +879,32 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
             contents = {item.memory_content for item in active_dec24}
             self.assertEqual(contents, {"Wrap up milestone by December 18"})
 
+    def test_chat_classifies_greeting_as_none_even_after_conversational_response(self) -> None:
+        classifier_calls: list[str] = []
+
+        def classify_json(_system_prompt: str, user_prompt: str) -> str:
+            classifier_calls.append(user_prompt)
+            return json.dumps(
+                {"classification": "NONE", "permanent_facts": [], "temporary_items": []}
+            )
+
+        client, _llm = self._build_client(json_caller=classify_json)
+        headers = self._login(client, "sriharan.p34@warpdrive.test", "SriharanStrong123")
+        response = client.post(
+            "/api/chat/ask",
+            headers=headers,
+            json={"question": "Hey bro, good morning!"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(classifier_calls), 1)
+        self.assertIn("Hey bro, good morning!", classifier_calls[0])
+        with self.alice_tenant_factory() as tenant:
+            self.assertEqual(tenant.query(TenantTemporaryMemory).count(), 0)
+            self.assertEqual(tenant.query(TenantPermanentMemory).count(), 0)
+
     def test_19_unrelated_temporary_memories_not_injected_into_unrelated_queries(self) -> None:
         self._seed_leave_policy()
-        client, llm = self._build_client()
+        client, llm = self._build_client(memory_context_allow_external_llm=True)
         headers = self._login(client, "sriharan.p34@warpdrive.test", "SriharanStrong123")
 
         client.post(
@@ -918,6 +943,16 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
                 {item.memory_content for item in leave_context},
                 "Leave-readiness retrieval must include active task memories even without shared keywords.",
             )
+
+        # A leave-readiness question should receive active task context even without token overlap.
+        llm.handler = lambda req: "I considered your saved work context. [SOURCES: NONE]"
+        r_leave = client.post(
+            "/api/chat/ask",
+            headers=headers,
+            json={"question": "Can I take leave tomorrow considering my pending work?"},
+        )
+        self.assertEqual(r_leave.status_code, 200)
+        self.assertIn("Debugging OAuth token rotation module", llm.calls[-1].temporary_memory_context)
 
         # Unrelated policy question hitting RAG doc must NOT receive "Debugging OAuth" in temporary_memory_context
         llm.handler = lambda req: (
