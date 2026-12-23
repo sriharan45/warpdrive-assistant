@@ -25,7 +25,7 @@ _TOKEN_RE = re.compile(r"[a-z0-9]+", re.IGNORECASE)
 _GENERAL_RECALL_RE = re.compile(
     r"\b(?:remember|recall|earlier|previous|what\s+did\s+i\s+(?:tell|say|mention)|"
     r"what\s+have\s+i\s+(?:told|said|mentioned)|(?:know|remember)\s+about\s+me|"
-    r"(?:can\s+you\s+(?:say|tell)\s+me|tell\s+me)\s+about\s+(?:me|myself)|"
+    r"can\s+you\s+(?:say|tell)\s+about\s+me|can\s+you\s+tell\s+me\s+about\s+myself|tell\s+me\s+about\s+myself|"
     r"what\s+(?:is|are)\s+my\s+(?:name|age|date\s+of\s+birth|dob|birthday|role|job|team|department|manager|preferences?))\b",
     re.IGNORECASE,
 )
