@@ -946,6 +946,7 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
                 "category": "temporary",
                 "content": "Debugging OAuth token rotation module",
                 "memory_type": "task",
+                "event_at": "2026-12-25T12:00:00Z",
             },
         )
 
@@ -982,7 +983,7 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
             leave_context = temp_svc.search_relevant_memories(
                 s,
                 employee_id=self.emp_a.id,
-                query="Can I get leave on Monday and what is the procedure considering my pending work?",
+                query="Can I take leave on Monday 28 December 2026 and what is the procedure considering my pending work?",
             )
             self.assertIn(
                 "Debugging OAuth token rotation module",
@@ -995,23 +996,47 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
         r_leave = client.post(
             "/api/chat/ask",
             headers=headers,
-            json={"question": "Can I get leave on Monday and what is the procedure considering my pending work?"},
+            json={"question": "Can I take leave on Monday 28 December 2026 and what is the procedure considering my pending work?"},
         )
         self.assertEqual(r_leave.status_code, 200)
         self.assertIn("Debugging OAuth token rotation module", llm.calls[-1].temporary_memory_context)
         self.assertIn(
-            "Annual leave requires submitting a request at least 2 working days in advance",
+            "four times the number of leave days in advance",
             llm.calls[-1].context_text,
         )
         self.assertIn(
-            "obtaining explicit manager approval",
+            "Scotty app",
             llm.calls[-1].context_text,
+        )
+        self.assertIn(
+            "Apply Leave",
+            llm.calls[-1].context_text,
+        )
+        self.assertIn(
+            "The formal approval workflow",
+            llm.calls[-1].context_text,
+        )
+        self.assertIn(
+            "2026-12-25",
+            llm.calls[-1].temporary_memory_context,
+        )
+        self.assertIn(
+            "2026-12-28",
+            llm.calls[-1].temporary_memory_context,
+        )
+        self.assertIn(
+            "3 calendar days before",
+            llm.calls[-1].temporary_memory_context,
+        )
+        self.assertIn(
+            "completion has NOT been confirmed",
+            llm.calls[-1].temporary_memory_context,
         )
 
         # Unrelated policy question hitting RAG doc must NOT receive "Debugging OAuth" in temporary_memory_context
         llm.handler = lambda req: (
-            "Full-time employees receive 10 paid sick days annually. [SOURCES: 1]"
-            if "sick" in req.question.lower() or "leave" in req.question.lower()
+            "[NO_EVIDENCE] The Employee Leave Policy does not specify an annual paid sick-day quota."
+            if "sick" in req.question.lower()
             else "[NO_EVIDENCE] Not found."
         )
         r_pol = client.post(
