@@ -48,6 +48,10 @@ _FIRST_PERSON_OR_PLAN_SIGNAL_RE = re.compile(
 _PERSONAL_MEMORY_RECALL_RE = re.compile(
     r"\b(?:who\s+am\s+i|what\s+(?:is|are)\s+my\s+(?:name|age|date\s+of\s+birth|dob|birthday|role|job|team|department|manager|employer|location|preferences?)|"
     r"(?:what\s+do\s+you\s+(?:know|remember)\s+about\s+me|can\s+you\s+(?:say|tell)\s+about\s+me|can\s+you\s+tell\s+me\s+about\s+myself|tell\s+me\s+about\s+myself)|"
+    r"what\s+tasks?\s+do\s+i\s+(?:currently\s+)?(?:have|need)\s+(?:pending|open|left)?|"
+    r"what\s+are\s+my\s+(?:(?:current|pending|open|upcoming)\s+)?(?:tasks?|to-?dos?|deadlines?)|"
+    r"(?:list|show)\s+my\s+(?:pending\s+|current\s+|open\s+)?(?:tasks?|to-?dos?)|"
+    r"what\s+(?:is|are)\s+left\s+for\s+me\s+to\s+do|"
     r"what\s+did\s+i\s+(?:tell|say|mention)\s+you|"
     r"what\s+have\s+i\s+(?:told|said|mentioned)|"
     r"(?:what|which)\b.{0,80}\b(?:did|have)\s+i\s+(?:tell|say|mention)\s+you|"
@@ -55,7 +59,7 @@ _PERSONAL_MEMORY_RECALL_RE = re.compile(
     re.IGNORECASE,
 )
 _PERSONAL_PLANNING_QUESTION_RE = re.compile(
-    r"\b(?:can|could|may|should|would)\s+i\s+(?:take|plan|schedule|have|report|request)\b"
+    r"\b(?:can|could|may|should|would)\s+i\s+(?:get|take|plan|schedule|have|report|request|apply\s+for)\b"
     r".{0,100}\b(?:leave|off|vacation|time\s+off|pto|sick\s+leave)\b|"
     r"\b(?:can|could|may|should|would)\s+i\s+apply\s+for\b.{0,100}\b(?:leave|pto|time\s+off)\b|"
     r"\b(?:my\s+)?(?:planned\s+)?leave\b.{0,100}\b(?:tasks?|plans?|schedule|finish|complete|pending)\b",

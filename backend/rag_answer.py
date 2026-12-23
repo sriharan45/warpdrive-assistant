@@ -870,6 +870,15 @@ def _empty_built_context(max_context_chars: int, reason: str) -> BuiltRAGContext
     )
 
 
+_TASK_MEMORY_RECALL_RE = re.compile(
+    r"\bwhat\s+tasks?\s+do\s+i\b|"
+    r"\bwhat\s+are\s+my\s+(?:(?:current|pending|open|upcoming)\s+)?(?:tasks?|to-?dos?|deadlines?)\b|"
+    r"\b(?:list|show)\s+my\s+(?:pending\s+|current\s+|open\s+)?(?:tasks?|to-?dos?)\b|"
+    r"\bwhat\s+(?:is|are)\s+left\s+for\s+me\s+to\s+do\b",
+    re.IGNORECASE,
+)
+
+
 def _format_local_memory_recall(
     question: str,
     permanent_memories: list[MemoryItem],
@@ -878,6 +887,21 @@ def _format_local_memory_recall(
     employee_display_name: str | None = None,
 ) -> str:
     """Turn stored memory records into a natural, question-focused employee answer."""
+    if _TASK_MEMORY_RECALL_RE.search(question or ""):
+        active_tasks = [
+            item for item in temporary_memories
+            if item.status == "active" and item.memory_type in {"task", "work_progress"}
+        ]
+        if not active_tasks:
+            return "You don't have any active tasks saved in your personal memory right now."
+        lines = []
+        for item in active_tasks:
+            line = f"- **{item.memory_type.replace('_', ' ').title()}:** {item.memory_content}"
+            if item.event_at is not None:
+                line += f" (Due: {item.event_at.strftime('%A, %d %B %Y')})"
+            lines.append(line)
+        return "Here are your current pending tasks:\n\n" + "\n".join(lines)
+
     facts: dict[str, str] = {}
     other_facts: list[str] = []
 

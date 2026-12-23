@@ -92,6 +92,10 @@ def _require_uuid(raw_id: str | uuid.UUID, field_name: str = "employee_id") -> u
 _GENERAL_TEMP_RECALL_RE = re.compile(
     r"\b(?:"
     r"(?:pending|open|my|upcoming|current|today(?:'s)?)\s+(?:tasks?|plans?|events?|deadlines?|todos?|to-dos?|work|projects?)|"
+    r"what\s+tasks?\s+do\s+i\s+(?:currently\s+)?(?:have|need)\s+(?:pending|open|left)?|"
+    r"what\s+are\s+my\s+(?:(?:current|pending|open|upcoming)\s+)?(?:tasks?|to-?dos?|deadlines?)|"
+    r"(?:list|show)\s+my\s+(?:pending\s+|current\s+|open\s+)?(?:tasks?|to-?dos?)|"
+    r"what\s+(?:is|are)\s+left\s+for\s+me\s+to\s+do|"
     r"to-?do\s+list|timesheet|work\s+progress|worked\s+on|schedule|"
     r"what\s+did\s+i\s+(?:say|mention|note|complete|finish|work\s+on|plan)|"
     r"remind\s+me\s+(?:of|about)?\s*(?:my\s+)?(?:tasks?|plans?|work|progress|notes?|schedule)|"
@@ -102,7 +106,7 @@ _GENERAL_TEMP_RECALL_RE = re.compile(
 
 _LEAVE_READINESS_RE = re.compile(
     r"\b(?:i\s+(?:am\s+)?(?:planning|plan|intend|want|hope|need|would\s+like)\b|"
-    r"can\s+i\s+take\b|my\s+(?:planned\s+)?leave\b)"
+    r"can\s+i\s+(?:get|take|request|apply\s+for)\b|my\s+(?:planned\s+)?leave\b)"
     r".{0,100}\b(?:leave|vacation|time\s+off|pto)\b|"
     r"\b(?:leave|vacation|time\s+off|pto)\b.{0,100}\b(?:my\s+tasks?|pending\s+work|workload|deadline)\b",
     re.IGNORECASE,
@@ -301,6 +305,13 @@ class TemporaryMemoryService:
 
         q_tokens = _content_tokens(query)
         is_general_recall = bool(_GENERAL_TEMP_RECALL_RE.search(query or ""))
+        is_task_recall = bool(re.search(
+            r"\bwhat\s+tasks?\s+do\s+i\b|\b(?:pending|current|open|upcoming)\s+tasks?\b|"
+            r"\b(?:list|show)\s+my\s+(?:pending\s+|current\s+|open\s+)?tasks?\b|"
+            r"\bwhat\s+(?:is|are)\s+left\s+for\s+me\s+to\s+do\b",
+            query or "",
+            re.IGNORECASE,
+        ))
         is_leave_readiness = bool(_LEAVE_READINESS_RE.search(query or ""))
         q_lower = (query or "").lower()
         max_overlap = max(
@@ -314,6 +325,11 @@ class TemporaryMemoryService:
         for idx, item in enumerate(candidates):
             overlap = len(q_tokens & _item_search_tokens(item)) if q_tokens else 0
             recency_rank = -idx
+            if is_task_recall and item.memory_type in {"task", "work_progress"}:
+                # A direct "what tasks are pending?" request must return the employee's
+                # active tasks even when none of the task words overlap the query.
+                scored.append((3, overlap, 0, float(recency_rank), item))
+                continue
             if is_leave_readiness and item.memory_type in {"task", "work_progress"}:
                 scored.append((1, overlap, 0, float(recency_rank), item))
                 continue
