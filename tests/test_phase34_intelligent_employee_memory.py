@@ -186,7 +186,7 @@ class TestLeaveDecisionFirstResponse(unittest.TestCase):
         self.assertIn("Saturday", saturday_guidance)
         self.assertIn("No leave application is needed", saturday_guidance)
         self.assertIn("does not consume leave balance", saturday_guidance)
-        self.assertIn("does NOT apply the planned-leave four-times notice calculation", saturday_guidance)
+        self.assertIn("Do NOT apply the planned-leave four-times notice calculation", saturday_guidance)
         self.assertNotIn("notice target is 4 day(s)", saturday_guidance)
         self.assertIn("completion has NOT been confirmed", saturday_guidance)
 
