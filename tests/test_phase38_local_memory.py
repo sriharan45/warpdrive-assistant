@@ -163,6 +163,37 @@ class TestPhase38LocalEmployeeMemory(unittest.TestCase):
         self.assertEqual(result.permanent_facts, ["I now work as a Principal Engineer."])
         self.assertFalse(result.llm_attempted)
 
+    def test_deterministic_fallback_splits_employer_location_and_symptoms(self) -> None:
+        classifier = MemoryClassifier()
+
+        profile = classifier.classify(
+            "I am currently living in Bangalore, and working in WarpDrive Tech Works",
+            current_date_iso="2026-12-23",
+            use_llm=False,
+        )
+        self.assertEqual(profile.classification, "PERMANENT")
+        self.assertEqual(
+            profile.permanent_facts,
+            ["I am based in Bangalore.", "I work at WarpDrive Tech Works."],
+        )
+
+        symptom = classifier.classify(
+            "I have a stomach upset today.",
+            current_date_iso="2026-12-23",
+            use_llm=False,
+        )
+        self.assertEqual(symptom.classification, "TEMPORARY")
+        self.assertEqual(len(symptom.temporary_items), 1)
+        self.assertEqual(symptom.temporary_items[0].memory_type, "task")
+        self.assertEqual(symptom.temporary_items[0].content, "I have a stomach upset today.")
+
+        greeting = classifier.classify(
+            "Hey bro, good morning!",
+            current_date_iso="2026-12-23",
+            use_llm=False,
+        )
+        self.assertEqual(greeting.classification, "NONE")
+
     def test_llm_classifies_greetings_profile_and_temporary_context(self) -> None:
         calls: list[str] = []
 
