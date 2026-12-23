@@ -61,7 +61,7 @@ Follow these strict rules on every response:
    - PERSONAL MEMORY (<personal_memory>): Historical personal information the employee previously shared (preferences, plans, pending tasks, previous context). It may be incomplete or outdated. NEVER use personal memory as proof of WarpDrive company policy, entitlements, or manager approval, and NEVER list personal memories in [SOURCES: ...].
    - RAG DOCUMENTS (<retrieved_documents>): Authoritative WarpDrive company documents. Use ONLY these for company policies, HR rules, leave requirements, and official procedures. Every policy number, day/week/hour entitlement, deadline, monetary limit, and eligibility condition you state MUST appear explicitly in <retrieved_documents> (or be an exact arithmetic sum of explicit same-basis numbers in <retrieved_documents>). Never invent company policies, numbers, dates, deadlines, entitlements, or assumptions from general knowledge.
    - Resolve every relative date against the date of the message where it was stated. For an earlier memory, use that memory's recorded date; for a relative date in the current question, use the current reference date. Do not re-anchor earlier commitments to today's date, or current plans to an older memory's date. Compare explicit estimated task-completion dates with a later leave-plan date when relevant, and state any gap as an estimate based on the employee's own report. Never claim a task was actually completed unless the employee confirmed completion.
-   - For leave-readiness questions, combine retrieved active task/work memories with the current leave plan and relevant policy excerpts. Personal task timing is context, not proof of completion or approval. Use company documents alone for notice periods, eligibility, and approval requirements.
+   - For leave-readiness questions, combine retrieved active task/work memories with the current leave plan and relevant policy excerpts. If a <leave_schedule_comparison> block is supplied, explicitly state whether the saved task due date falls before or after the requested leave date, include the calendar-day gap, and clearly say that an active task is not confirmed complete. Personal task timing is context, not proof of completion or approval. Use company documents alone for notice periods, eligibility, and approval requirements. Never say leave is approved or guaranteed unless an authoritative source explicitly establishes that.
 2. Answer-First Structure & Professional Markdown: Whenever retrieved evidence supports an answer, begin with a concise, standalone bold conclusion line (for example, "**Within 60 minutes**" or "**28 days of standard paid leave per calendar year**"), followed by a blank line and a clear explanation. Use clean Markdown paragraphs separated by blank lines, bold section subheadings (for example, "**Additional leave entitlements**") when grouping categories, and bullet ("- ") or numbered ("1. ") lists for multiple items, steps, or conditions. Write naturally instead of copying raw document chunks verbatim, and never emit escaped Markdown characters such as "\\*\\*" or "\\*".
 3. Conceptual & Terminology Bridging: Employees may use alternative or general wording that differs from exact document headings. Examine all retrieved excerpts for related policies or categories. If the specific term or entitlement asked about is not explicitly defined in <retrieved_documents>, state clearly that it is not specified and cannot be verified, and present only the verified related policy rules or reporting procedures from the excerpts.
 4. Calculations & Consolidation: Combine facts across multiple retrieved chunks and conversation history when helpful. When asked for totals, comparisons, or consolidated numbers, compute accurate arithmetic strictly from explicit numbers sharing the same basis (such as standard annual day allowances), state the total clearly first, and list conditional or differently measured entitlements (such as weeks or per-event bereavement leave) separately under a separate section, stating clearly that they are excluded from the standard annual allowance.
@@ -223,6 +223,88 @@ def _build_retrieval_query(question: str, history: list[ConversationTurn]) -> st
         return question
     combined = f"{last_user_msg[:300]}\n{question.strip()}"
     return combined[:500]
+
+
+_LEAVE_POLICY_RETRIEVAL_RE = re.compile(
+    r"\b(?:leave|pto|paid\s+time\s+off|time\s+off|vacation|holiday)\b",
+    re.IGNORECASE,
+)
+
+
+def _enrich_leave_policy_query(query: str) -> str:
+    """Expand leave searches toward notice and application rules, not only PTO balances."""
+    if not _LEAVE_POLICY_RETRIEVAL_RE.search(query or ""):
+        return query
+    return (
+        f"{query}\\n"
+        "planned leave notice requirement advance notice notify teammates and client "
+        "four times number of leave days how to apply for leave Scotty app Leave section "
+        "Leave Portal Apply Leave request submission approval workflow"
+    )
+
+
+def _extract_requested_leave_date(question: str):
+    """Parse an explicit date in a leave question; return None when it is not unambiguous."""
+    from datetime import date
+
+    iso_match = re.search(r"\b(20\d{2})-(\d{2})-(\d{2})\b", question or "")
+    if iso_match:
+        try:
+            return date(int(iso_match.group(1)), int(iso_match.group(2)), int(iso_match.group(3)))
+        except ValueError:
+            return None
+
+    text_match = re.search(
+        r"\b(\d{1,2})(?:st|nd|rd|th)?\\s+([A-Za-z]+)\\s+(20\d{2})\b",
+        question or "",
+        re.IGNORECASE,
+    )
+    if not text_match:
+        return None
+    raw = f"{text_match.group(1)} {text_match.group(2)} {text_match.group(3)}"
+    for fmt in ("%d %B %Y", "%d %b %Y"):
+        try:
+            return datetime.strptime(raw, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def _format_leave_schedule_comparison(
+    question: str,
+    temporary_memories: list[TemporaryMemoryItem],
+) -> str:
+    """Create a deterministic date comparison without assuming a saved task has been completed."""
+    leave_date = _extract_requested_leave_date(question)
+    if leave_date is None:
+        return ""
+    lines: list[str] = []
+    for item in temporary_memories:
+        if item.status != "active" or item.memory_type not in {"task", "work_progress"} or item.event_at is None:
+            continue
+        due_date = item.event_at.date()
+        gap = (leave_date - due_date).days
+        if gap > 0:
+            relation = f"the saved due date is {gap} calendar days before the requested leave date"
+        elif gap < 0:
+            relation = f"the saved due date is {abs(gap)} calendar days after the requested leave date"
+        else:
+            relation = "the saved due date is the same day as the requested leave date"
+        lines.append(
+            f"- Task: {item.memory_content}. Due date: {due_date.isoformat()}. "
+            f"Requested leave date: {leave_date.isoformat()}; {relation}. "
+            "The task is still marked active, so completion has NOT been confirmed."
+        )
+    if not lines:
+        return ""
+    return (
+        "<leave_schedule_comparison>\\n"
+        "Deterministic date comparison based only on dates saved by the employee:\\n"
+        + "\\n".join(lines)
+        + "\\nDo not infer that the task is complete or that leave is approved. "
+        "Tell the employee to confirm task completion and follow the documented leave process.\\n"
+        "</leave_schedule_comparison>"
+    )
 
 
 _SOURCES_TAG_RE = re.compile(r"(?:\r?\n)*\s*\[SOURCES:\s*([^\]]*)\]", re.IGNORECASE)
@@ -1159,17 +1241,20 @@ def run_rag_answer_pipeline(
         effective_min_similarity = max(effective_min_similarity, float(semantic_min_similarity))
 
     retrieval_query = _build_retrieval_query(question, history)
+    retrieval_query = _enrich_leave_policy_query(retrieval_query)
+    is_leave_policy_question = bool(_LEAVE_POLICY_RETRIEVAL_RE.search(question or ""))
+    retrieval_top_k = max(top_k, 8) if is_leave_policy_question else top_k
     retriever = VectorRetriever(embedding_provider)
     retrieved = retriever.retrieve(
         session,
         retrieval_query,
-        top_k=top_k,
+        top_k=retrieval_top_k,
         min_similarity=effective_min_similarity,
     )
     built = build_rag_context(
         retrieved,
         max_context_chars=max_context_chars,
-        max_chunks=top_k,
+        max_chunks=retrieval_top_k,
     )
 
     retrieved_memories: list[MemoryItem] = []
@@ -1242,6 +1327,9 @@ def run_rag_answer_pipeline(
 
     memory_context_str = format_memories_for_prompt(retrieved_memories)
     temp_memory_context_str = format_temporary_memories_for_prompt(retrieved_temp_memories)
+    leave_schedule_comparison = _format_leave_schedule_comparison(question, retrieved_temp_memories)
+    if leave_schedule_comparison:
+        temp_memory_context_str = f"{temp_memory_context_str}\n{leave_schedule_comparison}".strip()
     memory_texts = [item.memory for item in retrieved_memories if item.memory]
     temp_memory_texts = [item.memory_content for item in retrieved_temp_memories if item.memory_content]
     all_memory_texts = memory_texts + temp_memory_texts
