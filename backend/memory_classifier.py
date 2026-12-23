@@ -529,15 +529,28 @@ class MemoryClassifier:
         use_llm: bool | None = None,
     ) -> ClassificationResult:
         """Classify a user message into PERMANENT, TEMPORARY, or NONE cleanly and safely."""
-        if not prefilter_message(user_message):
-            return ClassificationResult(classification="NONE", used_llm=False)
-
         cleaned = " ".join((user_message or "").split()).strip()
+        if not cleaned:
+            return ClassificationResult(classification="NONE", used_llm=False)
         date_iso = resolve_current_date_iso(current_date_iso)
 
         llm_is_configured = self._json_caller is not None or bool(self._api_key)
         should_call_llm = llm_is_configured if use_llm is None else (bool(use_llm) and llm_is_configured)
+
+        # Never send credentials, prompt-injection attempts, or oversized text to Gemini.
+        if should_call_llm and (
+            len(cleaned) > 8_000
+            or _PROMPT_INJECTION_RE.search(cleaned)
+            or contains_sensitive_secret(cleaned)
+        ):
+            return ClassificationResult(classification="NONE", used_llm=False)
+
+        # When enabled, every normal employee turn (including greetings and generic
+        # questions) is classified by the model; the model returns NONE when it is not
+        # useful to remember. Deterministic prefiltering remains the no-LLM fallback.
         if not should_call_llm:
+            if not prefilter_message(cleaned):
+                return ClassificationResult(classification="NONE", used_llm=False)
             return self._rule_fallback(cleaned, date_iso)
 
         existing_summary = "\n".join(
