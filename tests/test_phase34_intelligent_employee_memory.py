@@ -28,10 +28,10 @@ from backend.llm_provider import LLMGenerationRequest, LLMGenerationResult, _bui
 from backend.memory_classifier import MemoryClassifier, prefilter_message
 from backend.memory_service import Mem0EmployeeMemoryService, contains_sensitive_secret
 from backend.models import Document, DocumentChunk, EmployeeTenantDatabase, MessageCitation, UsageEvent, User
-from backend.rag_answer import NO_EVIDENCE_RESPONSE, run_rag_answer_pipeline
+from backend.rag_answer import NO_EVIDENCE_RESPONSE, RAG_SYSTEM_PROMPT, _format_leave_schedule_comparison, run_rag_answer_pipeline
 from backend.security import hash_password
 from backend.storage import build_safe_storage_key
-from backend.temporary_memory_service import TemporaryMemoryService
+from backend.temporary_memory_service import TemporaryMemoryItem, TemporaryMemoryService
 from backend.tenant_crypto import encrypt_tenant_uri
 from backend.tenant_migrations import LATEST_TENANT_SCHEMA_VERSION, apply_tenant_migrations
 from backend.tenant_models import TenantBase, TenantPermanentMemory, TenantTemporaryMemory
@@ -159,6 +159,46 @@ class _FailingPermService:
 
     def add_user_memories(self, **kwargs):
         raise RuntimeError("Simulated Mem0 outage")
+
+
+class TestLeaveDecisionFirstResponse(unittest.TestCase):
+    def test_leave_decision_guidance_distinguishes_apply_notice_and_approval(self) -> None:
+        due = datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)
+        task = TemporaryMemoryItem(
+            id=str(uuid.uuid4()),
+            employee_id=str(uuid.uuid4()),
+            memory_content="Complete the employee dashboard and finish its API integration.",
+            memory_type="task",
+            source_conversation_id=None,
+            created_at=datetime(2026, 12, 23, tzinfo=timezone.utc),
+            updated_at=datetime(2026, 12, 23, tzinfo=timezone.utc),
+            expires_at=datetime(2027, 1, 22, tzinfo=timezone.utc),
+            event_at=due,
+            status="active",
+            metadata={},
+        )
+        guidance = _format_leave_schedule_comparison(
+            "Can I take leave on Monday 28 December 2026?",
+            [task],
+            current_date_iso="2026-12-23",
+        )
+        self.assertIn("Requested leave date: 2026-12-28", guidance)
+        self.assertIn("Leave duration used for this calculation: 1 day(s)", guidance)
+        self.assertIn("calculated notice target is 4 day(s)", guidance)
+        self.assertIn("Current reference date: 2026-12-23", guidance)
+        self.assertIn("There are 5 calendar days", guidance)
+        self.assertIn("met on a calendar-day basis", guidance)
+        self.assertIn("submit the Scotty leave request today", guidance)
+        self.assertIn("notify teammates and client today", guidance)
+        self.assertIn("NOT an approval", guidance)
+        self.assertIn("approval workflow or approval timing", guidance)
+        self.assertIn("Due date: 2026-12-25", guidance)
+        self.assertIn("3 calendar days before", guidance)
+        self.assertIn("completion has NOT been confirmed", guidance)
+
+        self.assertIn("first bold line must say plainly", RAG_SYSTEM_PROMPT)
+        self.assertIn("second bold line must clearly say approval is separate", RAG_SYSTEM_PROMPT)
+        self.assertIn("calendar-day-based", RAG_SYSTEM_PROMPT)
 
 
 class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
