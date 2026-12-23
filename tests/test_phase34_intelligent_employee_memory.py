@@ -907,6 +907,18 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
                     f"Expected no temporary memories for unrelated query {unrelated_q!r}",
                 )
 
+        with self.alice_tenant_factory() as s:
+            leave_context = temp_svc.search_relevant_memories(
+                s,
+                employee_id=self.emp_a.id,
+                query="Can I take leave tomorrow considering my pending work?",
+            )
+            self.assertIn(
+                "Debugging OAuth token rotation module",
+                {item.memory_content for item in leave_context},
+                "Leave-readiness retrieval must include active task memories even without shared keywords.",
+            )
+
         # Unrelated policy question hitting RAG doc must NOT receive "Debugging OAuth" in temporary_memory_context
         llm.handler = lambda req: (
             "Full-time employees receive 10 paid sick days annually. [SOURCES: 1]"
