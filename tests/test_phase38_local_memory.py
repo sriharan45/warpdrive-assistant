@@ -184,7 +184,7 @@ class TestPhase38LocalEmployeeMemory(unittest.TestCase):
         )
         self.assertEqual(symptom.classification, "TEMPORARY")
         self.assertEqual(len(symptom.temporary_items), 1)
-        self.assertEqual(symptom.temporary_items[0].memory_type, "task")
+        self.assertEqual(symptom.temporary_items[0].memory_type, "event")
         self.assertEqual(symptom.temporary_items[0].content, "I have a stomach upset today.")
 
         greeting = classifier.classify(
