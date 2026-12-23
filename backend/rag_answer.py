@@ -1057,12 +1057,11 @@ def run_rag_answer_pipeline(
         not bool(getattr(llm_provider, "is_external", True)) or memory_context_allow_external_llm
     )
 
-    # Direct personal-memory recall is answered locally when external-model sharing is disabled.
-    # This branch intentionally runs before vector retrieval so the question and memory never
-    # need to be sent to Gemini embeddings or Gemini generation for simple recall requests.
+    # Direct profile-recall questions are answered from the authenticated employee's
+    # own Neon tenant before company-document retrieval. This prevents unrelated policy PDFs
+    # from contaminating "about me" answers and avoids sending a simple profile lookup to Gemini.
     if (
-        not external_model_context_allowed
-        and is_personal_memory_recall_question(question)
+        is_personal_memory_recall_question(question)
         and employee_id
         and (memory_service is not None or temporary_memory_service is not None)
     ):
@@ -1082,7 +1081,11 @@ def run_rag_answer_pipeline(
                 local_permanent = memory_service.search_memories(
                     employee_id=str(employee_id),
                     query=question,
-                    limit=memory_top_k,
+                    limit=(
+                        max(memory_top_k, 15)
+                        if re.search(r"\babout\s+(?:me|myself)\b|\bmy\s+profile\b", question, re.IGNORECASE)
+                        else memory_top_k
+                    ),
                     min_score=memory_min_score,
                 )
                 if session is not None:
