@@ -309,35 +309,56 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
         return {"Authorization": f"Bearer {res.json()['access_token']}"}
 
     def _seed_leave_policy(self) -> None:
+        """Seed the real policy facts needed for planned-leave retrieval tests."""
+        chunks = [
+            (
+                0,
+                1,
+                "Planned leave: Employees should notify their teammates and the client at least "
+                "four times the number of leave days in advance. For a planned two-day leave, "
+                "notification should be sent at least eight days in advance.",
+            ),
+            (
+                1,
+                2,
+                "Leave requests are submitted through the Scotty app, using its Leave section or "
+                "Leave Portal. Step 1: Open the Scotty app. Step 2: Navigate to the Leave section "
+                "or Leave Portal. Step 3: Choose Apply Leave. Step 4: Select the applicable leave "
+                "type and enter the required details. Step 5: Submit the request through the portal.",
+            ),
+            (
+                2,
+                2,
+                "The four-times notice calculation is not specified as calendar days or working days. "
+                "The formal approval workflow and the person who approves each leave type are not specified.",
+            ),
+        ]
         with self.factory() as s:
             checksum = "e" * 64
-            text = (
-                "WarpDrive Leave Policy: Annual leave requires submitting a request at least 2 working days in advance "
-                "and obtaining explicit manager approval. Full-time employees receive 10 paid sick days annually."
-            )
             doc = Document(
-                title="WarpDrive Leave Policy",
-                original_filename="leave_policy.txt",
-                storage_key=build_safe_storage_key(uuid.uuid4(), checksum, "txt"),
-                file_type="txt",
-                file_size=len(text),
+                title="Employee_Leave_Policy",
+                original_filename="Employee_Leave_Policy.pdf",
+                storage_key=build_safe_storage_key(uuid.uuid4(), checksum, "pdf"),
+                file_type="pdf",
+                file_size=sum(len(content) for _, _, content in chunks),
                 checksum=checksum,
                 status="indexed",
                 uploaded_by=self.admin_id,
             )
             s.add(doc)
             s.flush()
-            vec = self.embedder.embed_texts([text], task_type="document").vectors[0]
-            s.add(
-                DocumentChunk(
-                    document_id=doc.id,
-                    chunk_index=0,
-                    content=text,
-                    embedding=vec,
-                    token_count=len(text.split()),
-                    metadata_json={"page_number": 1},
+            for chunk_index, page_number, content in chunks:
+                vec = self.embedder.embed_texts([content], task_type="document").vectors[0]
+                s.add(
+                    DocumentChunk(
+                        document_id=doc.id,
+                        chunk_index=chunk_index,
+                        content=content,
+                        embedding=vec,
+                        token_count=len(content.split()),
+                        metadata_json={"page_number": page_number},
+                    )
                 )
-            )
             s.commit()
 
     def test_01_02_03_17_current_turn_permanent_name_recall_and_restart_persistence(self) -> None:
