@@ -309,35 +309,56 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
         return {"Authorization": f"Bearer {res.json()['access_token']}"}
 
     def _seed_leave_policy(self) -> None:
+        """Seed the real policy facts needed for planned-leave retrieval tests."""
+        chunks = [
+            (
+                0,
+                1,
+                "Planned leave: Employees should notify their teammates and the client at least "
+                "four times the number of leave days in advance. For a planned two-day leave, "
+                "notification should be sent at least eight days in advance.",
+            ),
+            (
+                1,
+                2,
+                "Leave requests are submitted through the Scotty app, using its Leave section or "
+                "Leave Portal. Step 1: Open the Scotty app. Step 2: Navigate to the Leave section "
+                "or Leave Portal. Step 3: Choose Apply Leave. Step 4: Select the applicable leave "
+                "type and enter the required details. Step 5: Submit the request through the portal.",
+            ),
+            (
+                2,
+                2,
+                "The four-times notice calculation is not specified as calendar days or working days. "
+                "The formal approval workflow and the person who approves each leave type are not specified.",
+            ),
+        ]
         with self.factory() as s:
             checksum = "e" * 64
-            text = (
-                "WarpDrive Leave Policy: Annual leave requires submitting a request at least 2 working days in advance "
-                "and obtaining explicit manager approval. Full-time employees receive 10 paid sick days annually."
-            )
             doc = Document(
-                title="WarpDrive Leave Policy",
-                original_filename="leave_policy.txt",
-                storage_key=build_safe_storage_key(uuid.uuid4(), checksum, "txt"),
-                file_type="txt",
-                file_size=len(text),
+                title="Employee_Leave_Policy",
+                original_filename="Employee_Leave_Policy.pdf",
+                storage_key=build_safe_storage_key(uuid.uuid4(), checksum, "pdf"),
+                file_type="pdf",
+                file_size=sum(len(content) for _, _, content in chunks),
                 checksum=checksum,
                 status="indexed",
                 uploaded_by=self.admin_id,
             )
             s.add(doc)
             s.flush()
-            vec = self.embedder.embed_texts([text], task_type="document").vectors[0]
-            s.add(
-                DocumentChunk(
-                    document_id=doc.id,
-                    chunk_index=0,
-                    content=text,
-                    embedding=vec,
-                    token_count=len(text.split()),
-                    metadata_json={"page_number": 1},
+            for chunk_index, page_number, content in chunks:
+                vec = self.embedder.embed_texts([content], task_type="document").vectors[0]
+                s.add(
+                    DocumentChunk(
+                        document_id=doc.id,
+                        chunk_index=chunk_index,
+                        content=content,
+                        embedding=vec,
+                        token_count=len(content.split()),
+                        metadata_json={"page_number": page_number},
+                    )
                 )
-            )
             s.commit()
 
     def test_01_02_03_17_current_turn_permanent_name_recall_and_restart_persistence(self) -> None:
@@ -817,7 +838,7 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
         self._seed_leave_policy()
         llm = _Phase34MockLLM()
         llm.handler = lambda req: (
-            "Annual leave requires submitting requests at least 2 working days in advance with manager approval. [SOURCES: 1]"
+            "Planned leave requires notifying teammates and the client at least four times the number of leave days in advance. [SOURCES: 1]"
         )
         with self.factory() as s, self.alice_tenant_factory() as ts:
             res = run_rag_answer_pipeline(
@@ -834,8 +855,8 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
             )
             self.assertTrue(res.has_evidence)
             self.assertEqual(len(res.citations), 1)
-            self.assertEqual(res.citations[0].title, "WarpDrive Leave Policy")
-            self.assertIn("2 working days", res.answer_text)
+            self.assertEqual(res.citations[0].title, "Employee_Leave_Policy")
+            self.assertIn("four times the number of leave days", res.answer_text)
 
     def test_18_future_event_retained_even_when_explicit_duration_days_shorter(self) -> None:
         svc = TemporaryMemoryService(default_retention_days=7, default_top_k=5, cleanup_on_read=True)
@@ -925,6 +946,7 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
                 "category": "temporary",
                 "content": "Debugging OAuth token rotation module",
                 "memory_type": "task",
+                "event_at": "2026-12-25T12:00:00Z",
             },
         )
 
@@ -961,7 +983,7 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
             leave_context = temp_svc.search_relevant_memories(
                 s,
                 employee_id=self.emp_a.id,
-                query="Can I get leave on Monday and what is the procedure considering my pending work?",
+                query="Can I take leave on Monday 28 December 2026 and what is the procedure considering my pending work?",
             )
             self.assertIn(
                 "Debugging OAuth token rotation module",
@@ -974,23 +996,47 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
         r_leave = client.post(
             "/api/chat/ask",
             headers=headers,
-            json={"question": "Can I get leave on Monday and what is the procedure considering my pending work?"},
+            json={"question": "Can I take leave on Monday 28 December 2026 and what is the procedure considering my pending work?"},
         )
         self.assertEqual(r_leave.status_code, 200)
         self.assertIn("Debugging OAuth token rotation module", llm.calls[-1].temporary_memory_context)
         self.assertIn(
-            "Annual leave requires submitting a request at least 2 working days in advance",
+            "four times the number of leave days in advance",
             llm.calls[-1].context_text,
         )
         self.assertIn(
-            "obtaining explicit manager approval",
+            "Scotty app",
             llm.calls[-1].context_text,
+        )
+        self.assertIn(
+            "Apply Leave",
+            llm.calls[-1].context_text,
+        )
+        self.assertIn(
+            "The formal approval workflow",
+            llm.calls[-1].context_text,
+        )
+        self.assertIn(
+            "2026-12-25",
+            llm.calls[-1].temporary_memory_context,
+        )
+        self.assertIn(
+            "2026-12-28",
+            llm.calls[-1].temporary_memory_context,
+        )
+        self.assertIn(
+            "3 calendar days before",
+            llm.calls[-1].temporary_memory_context,
+        )
+        self.assertIn(
+            "completion has NOT been confirmed",
+            llm.calls[-1].temporary_memory_context,
         )
 
         # Unrelated policy question hitting RAG doc must NOT receive "Debugging OAuth" in temporary_memory_context
         llm.handler = lambda req: (
-            "Full-time employees receive 10 paid sick days annually. [SOURCES: 1]"
-            if "sick" in req.question.lower() or "leave" in req.question.lower()
+            "[NO_EVIDENCE] The Employee Leave Policy does not specify an annual paid sick-day quota."
+            if "sick" in req.question.lower()
             else "[NO_EVIDENCE] Not found."
         )
         r_pol = client.post(
@@ -1028,7 +1074,7 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
 
         client.post("/api/chat/ask", headers=headers, json={"question": "What about December 25?"})
         self.assertIn("December 25", llm.calls[-1].temporary_memory_context)
-        self.assertNotIn("OAuth", llm.calls[-1].temporary_memory_context)
+        self.assertIn("OAuth", llm.calls[-1].temporary_memory_context)
 
         client.post("/api/chat/ask", headers=headers, json={"question": "What pending tasks do I have?"})
         self.assertIn("OAuth", llm.calls[-1].temporary_memory_context)
