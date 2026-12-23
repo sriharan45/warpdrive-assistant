@@ -177,6 +177,28 @@ class TestLeaveDecisionFirstResponse(unittest.TestCase):
             status="active",
             metadata={},
         )
+        saturday_guidance = _format_leave_schedule_comparison(
+            "Can I take leave on Saturday 26 December 2026?",
+            [task],
+            current_date_iso="2026-12-23",
+        )
+        self.assertIn("<weekly_holiday_guidance>", saturday_guidance)
+        self.assertIn("Saturday", saturday_guidance)
+        self.assertIn("No leave application is needed", saturday_guidance)
+        self.assertIn("does not consume leave balance", saturday_guidance)
+        self.assertIn("Do NOT apply the planned-leave four-times notice calculation", saturday_guidance)
+        self.assertNotIn("notice target is 4 day(s)", saturday_guidance)
+        self.assertIn("completion has NOT been confirmed", saturday_guidance)
+
+        sunday_guidance = _format_leave_schedule_comparison(
+            "Can I take leave on Sunday 27 December 2026?",
+            [task],
+            current_date_iso="2026-12-23",
+        )
+        self.assertIn("<weekly_holiday_guidance>", sunday_guidance)
+        self.assertIn("Sunday", sunday_guidance)
+        self.assertIn("No leave application is needed", sunday_guidance)
+
         guidance = _format_leave_schedule_comparison(
             "Can I take leave on Monday 28 December 2026?",
             [task],
@@ -196,6 +218,8 @@ class TestLeaveDecisionFirstResponse(unittest.TestCase):
         self.assertIn("3 calendar days before", guidance)
         self.assertIn("completion has NOT been confirmed", guidance)
 
+        self.assertIn("first bold line MUST say that no leave application is needed", RAG_SYSTEM_PROMPT)
+        self.assertIn("Do NOT apply the four-times notice formula", RAG_SYSTEM_PROMPT)
         self.assertIn("first bold line must say plainly", RAG_SYSTEM_PROMPT)
         self.assertIn("second bold line must clearly say approval is separate", RAG_SYSTEM_PROMPT)
         self.assertIn("calendar-day-based", RAG_SYSTEM_PROMPT)
