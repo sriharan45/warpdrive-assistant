@@ -892,6 +892,8 @@ def _format_local_memory_recall(
         "team": re.compile(r"\bteam\s+(?:is|:)\s*(.+)$", re.IGNORECASE),
         "department": re.compile(r"\bdepartment\s+(?:is|:)\s*(.+)$", re.IGNORECASE),
         "manager": re.compile(r"\bmanager\s+(?:is|:)\s*(.+)$", re.IGNORECASE),
+        "employer": re.compile(r"\b(?:work(?:s|ing)?\s+(?:at|for|with|in)|employed\s+(?:at|by))\s+(.+)$", re.IGNORECASE),
+        "location": re.compile(r"\b(?:living|based|located|residing|live)\s+in\s+(.+)$", re.IGNORECASE),
     }
 
     def clean_value(value: str) -> str:
@@ -933,6 +935,8 @@ def _format_local_memory_recall(
         ("team", r"\bteam\b"),
         ("department", r"\bdepartment\b"),
         ("manager", r"\bmanager\b"),
+        ("employer", r"\b(?:employer|company|workplace)\b"),
+        ("location", r"\b(?:location|city|where\s+do\s+i\s+(?:live|stay))\b"),
     ):
         if re.search(words, question, re.IGNORECASE):
             requested.append(key)
@@ -947,7 +951,7 @@ def _format_local_memory_recall(
             )
         )
     )
-    keys = ["name", "date_of_birth", "age", "role", "team", "department", "manager"]
+    keys = ["name", "date_of_birth", "age", "role", "employer", "location", "team", "department", "manager"]
     selected = keys if broad_recall else requested
     labels = {
         "name": "Your name",
@@ -957,6 +961,8 @@ def _format_local_memory_recall(
         "team": "Your team",
         "department": "Your department",
         "manager": "Your manager",
+        "employer": "Your employer",
+        "location": "Your current location",
     }
 
     answer_lines: list[str] = []
@@ -1051,12 +1057,11 @@ def run_rag_answer_pipeline(
         not bool(getattr(llm_provider, "is_external", True)) or memory_context_allow_external_llm
     )
 
-    # Direct personal-memory recall is answered locally when external-model sharing is disabled.
-    # This branch intentionally runs before vector retrieval so the question and memory never
-    # need to be sent to Gemini embeddings or Gemini generation for simple recall requests.
+    # Direct profile-recall questions are answered from the authenticated employee's
+    # own Neon tenant before company-document retrieval. This prevents unrelated policy PDFs
+    # from contaminating "about me" answers and avoids sending a simple profile lookup to Gemini.
     if (
-        not external_model_context_allowed
-        and is_personal_memory_recall_question(question)
+        is_personal_memory_recall_question(question)
         and employee_id
         and (memory_service is not None or temporary_memory_service is not None)
     ):
@@ -1076,7 +1081,11 @@ def run_rag_answer_pipeline(
                 local_permanent = memory_service.search_memories(
                     employee_id=str(employee_id),
                     query=question,
-                    limit=memory_top_k,
+                    limit=(
+                        max(memory_top_k, 15)
+                        if re.search(r"\babout\s+(?:me|myself)\b|\bmy\s+profile\b", question, re.IGNORECASE)
+                        else memory_top_k
+                    ),
                     min_score=memory_min_score,
                 )
                 if session is not None:

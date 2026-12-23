@@ -40,13 +40,14 @@ _FIRST_PERSON_OR_PLAN_SIGNAL_RE = re.compile(
     r"\b(?:i|i'm|im|i've|ive|i'll|ill|i'd|my|me|mine|we|our|planning|plan|need\s+to|"
     r"prefer|preferred|working\s+on|pending|deadline|tomorrow|tonight|friday|monday|"
     r"tuesday|wednesday|thursday|saturday|sunday|next\s+\w+|this\s+\w+|based\s+in|"
-    r"located\s+in|role\s+is|team\s+is|manager\s+is|traveling|travelling|taking\s+leave)\b",
+    r"located\s+in|living\s+in|residing\s+in|working\s+(?:at|for|with)|employed\s+(?:at|by)|"
+    r"role\s+is|team\s+is|manager\s+is|traveling|travelling|taking\s+leave)\b",
     re.IGNORECASE,
 )
 
 _PERSONAL_MEMORY_RECALL_RE = re.compile(
-    r"\b(?:who\s+am\s+i|what\s+(?:is|are)\s+my\s+(?:name|age|date\s+of\s+birth|dob|birthday|role|job|team|department|manager|preferences?)|"
-    r"what\s+do\s+you\s+(?:know|remember)\s+about\s+me|"
+    r"\b(?:who\s+am\s+i|what\s+(?:is|are)\s+my\s+(?:name|age|date\s+of\s+birth|dob|birthday|role|job|team|department|manager|employer|location|preferences?)|"
+    r"(?:what\s+do\s+you\s+(?:know|remember)\s+about\s+me|can\s+you\s+(?:say|tell)\s+about\s+me|can\s+you\s+tell\s+me\s+about\s+myself|tell\s+me\s+about\s+myself)|"
     r"what\s+did\s+i\s+(?:tell|say|mention)\s+you|"
     r"what\s+have\s+i\s+(?:told|said|mentioned)|"
     r"(?:what|which)\b.{0,80}\b(?:did|have)\s+i\s+(?:tell|say|mention)\s+you|"
@@ -104,10 +105,11 @@ _SENSITIVE_SECRET_RE = re.compile(
 _PROFILE_FACT_CATEGORY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("name", re.compile(r"\bname\s+(?:is|:)", re.IGNORECASE)),
     ("role", re.compile(r"\b(?:role|job|position|title)\s+(?:is|as)\b|\bwork(?:s|ing)?\s+as\b", re.IGNORECASE)),
+    ("employer", re.compile(r"\b(?:work(?:s|ing)?\s+(?:at|for|with|in)|employed\s+(?:at|by))\b", re.IGNORECASE)),
     ("team", re.compile(r"\bteam\s+(?:is|:)", re.IGNORECASE)),
     ("department", re.compile(r"\bdepartment\s+(?:is|:)", re.IGNORECASE)),
     ("manager", re.compile(r"\bmanager\s+(?:is|:)", re.IGNORECASE)),
-    ("location", re.compile(r"\b(?:based|located|living)\s+in\b", re.IGNORECASE)),
+    ("location", re.compile(r"\b(?:based|located|living|residing|live)\s+in\b", re.IGNORECASE)),
     ("age", re.compile(r"\b(?:my\s+)?age\s+(?:is|:)", re.IGNORECASE)),
     ("date_of_birth", re.compile(r"\b(?:date\s+of\s+birth|dob|birthday)\s+(?:is|:)", re.IGNORECASE)),
 )

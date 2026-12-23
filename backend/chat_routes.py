@@ -475,7 +475,7 @@ def ask_question(
         if (
             settings.memory_enabled
             and (memory_service is not None or temp_memory_service is not None)
-            and rag_res.finish_reason not in {"security_refusal", "conversational"}
+            and rag_res.finish_reason != "security_refusal"
         ):
             try:
                 with tenant_clients.session_factory() as tenant_write_session:
@@ -491,8 +491,19 @@ def ask_question(
                         # open at once caused a database-is-locked failure in the acceptance
                         # harness; committing here also shortens the write transaction on Postgres.
                         tenant_write_session.commit()
-                        # Phase 38: permanent and temporary memory extraction must never call Gemini.
-                        classifier_can_call_llm = False
+                        # When enabled, classify every ordinary employee turn with Gemini.
+                        # The classifier sends only the current message and bounded active-task
+                        # summaries; credentials, injection attempts and oversized text are blocked
+                        # inside MemoryClassifier before any network request.
+                        classifier_can_call_llm = (
+                            settings.memory_classifier_use_llm
+                            and memory_api_budget_available(
+                                session,
+                                employee_id=current_user.id,
+                                per_employee_limit=settings.memory_api_daily_calls_per_employee_limit,
+                                global_daily_limit=settings.memory_api_daily_calls_global_limit,
+                            )
+                        )
                         cls_res = memory_classifier.classify(
                             body.question,
                             current_date_iso=current_date_iso,

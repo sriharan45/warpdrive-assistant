@@ -254,15 +254,15 @@ def create_lifespan(
                 cleanup_on_read=resolved_settings.temporary_memory_cleanup_on_read,
             )
             app.state.memory_classifier = MemoryClassifier(
-                # Phase 38: memory extraction is always deterministic and local.
-                # MEMORY_CLASSIFIER_USE_LLM is retained for config compatibility but ignored.
-                gemini_api_key=None,
+                gemini_api_key=(
+                    resolved_settings.gemini_api_key if resolved_settings.memory_classifier_use_llm else None
+                ),
                 gemini_model=(resolved_settings.memory_model or resolved_settings.gemini_model),
                 timeout_seconds=resolved_settings.gemini_timeout_seconds,
             )
-            if resolved_settings.memory_classifier_use_llm:
+            if resolved_settings.memory_classifier_use_llm and not resolved_settings.gemini_api_key:
                 logger.warning(
-                    "MEMORY_CLASSIFIER_USE_LLM is ignored: Phase 38 forces local deterministic extraction."
+                    "MEMORY_CLASSIFIER_USE_LLM is enabled but GEMINI_API_KEY is missing; deterministic fallback will be used."
                 )
             logger.info(
                 "Initialized local-only per-employee tenant memory router (max_cached_clients=%s).",
