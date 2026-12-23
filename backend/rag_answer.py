@@ -236,7 +236,7 @@ def _enrich_leave_policy_query(query: str) -> str:
     if not _LEAVE_POLICY_RETRIEVAL_RE.search(query or ""):
         return query
     return (
-        f"{query}\\n"
+        f"{query}\n"
         "planned leave notice requirement advance notice notify teammates and client "
         "four times number of leave days how to apply for leave Scotty app Leave section "
         "Leave Portal Apply Leave request submission approval workflow"
@@ -298,10 +298,10 @@ def _format_leave_schedule_comparison(
     if not lines:
         return ""
     return (
-        "<leave_schedule_comparison>\\n"
-        "Deterministic date comparison based only on dates saved by the employee:\\n"
-        + "\\n".join(lines)
-        + "\\nDo not infer that the task is complete or that leave is approved. "
+        "<leave_schedule_comparison>\n"
+        "Deterministic date comparison based only on dates saved by the employee:\n"
+        + "\n".join(lines)
+        + "\nDo not infer that the task is complete or that leave is approved. "
         "Tell the employee to confirm task completion and follow the documented leave process.\\n"
         "</leave_schedule_comparison>"
     )
