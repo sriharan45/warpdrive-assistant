@@ -3,11 +3,25 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
-import { AuthProvider } from "@/app/AuthContext";
+import { AuthProvider, useAuth } from "@/app/AuthContext";
 import { ThemeProvider } from "@/app/ThemeContext";
 import { AppRoutes } from "@/App";
 import { MarkdownMessage } from "@/components/MarkdownMessage";
-import { ApiError, getFriendlyErrorMessage, setAccessToken } from "@/services/apiClient";
+import { ApiError, apiRequest, getFriendlyErrorMessage, setAccessToken } from "@/services/apiClient";
+
+
+function SecuritySessionActions() {
+  const { user, logout } = useAuth();
+  return (
+    <div>
+      <span>{user ? "Authenticated test employee" : "Signed out"}</span>
+      <button onClick={() => void apiRequest("/api/security-cache-test").catch(() => undefined)}>
+        Trigger expired request
+      </button>
+      <button onClick={() => void logout()}>Sign out test session</button>
+    </div>
+  );
+}
 
 function renderAppAt(initialEntries: string[]) {
   const qc = new QueryClient({
@@ -1142,5 +1156,60 @@ describe("WarpDrive Assistant Frontend", () => {
       URL.createObjectURL = origCreateObjectUrl;
       URL.revokeObjectURL = origRevokeObjectUrl;
     }
+  });
+
+  it("clears private query data on logout and session expiry", async () => {
+    const user = userEvent.setup();
+    let refreshCalls = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/auth/refresh")) {
+        refreshCalls += 1;
+        if (refreshCalls === 1) {
+          return new Response(
+            JSON.stringify({ access_token: "employee-test-jwt", token_type: "bearer", expires_in: 900 }),
+            { status: 200 },
+          );
+        }
+        return new Response(null, { status: 401 });
+      }
+      if (url.endsWith("/api/auth/me")) {
+        return new Response(
+          JSON.stringify({
+            id: "employee-cache-test",
+            email: "cache-test@warp.test",
+            full_name: "Cache Test Employee",
+            role: "employee",
+            is_active: true,
+            created_at: "2026-12-02T00:00:00Z",
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/api/security-cache-test")) return new Response(null, { status: 401 });
+      if (url.endsWith("/api/auth/logout")) {
+        return new Response(JSON.stringify({ logged_out: true }), { status: 200 });
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(["employee-private-data"], { employee_name: "Cache Test Employee" });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <AuthProvider>
+          <SecuritySessionActions />
+        </AuthProvider>
+      </QueryClientProvider>,
+    );
+
+    await screen.findByText("Authenticated test employee");
+    await user.click(screen.getByRole("button", { name: /Trigger expired request/i }));
+    await waitFor(() => expect(screen.getByText("Signed out")).toBeInTheDocument());
+    expect(queryClient.getQueryData(["employee-private-data"])).toBeUndefined();
+
+    queryClient.setQueryData(["employee-private-data"], { employee_name: "Stale employee data" });
+    await user.click(screen.getByRole("button", { name: /Sign out test session/i }));
+    await waitFor(() => expect(queryClient.getQueryData(["employee-private-data"])).toBeUndefined());
   });
 });

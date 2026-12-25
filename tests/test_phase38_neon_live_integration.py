@@ -83,6 +83,7 @@ def test_phase38_real_neon_two_employee_tenant_memory_integration() -> None:
     temporary_counts: dict[str, int] = {}
     saved_ids: dict[str, str] = {}
 
+    operation_stage = "initializing isolated test tenants"
     try:
         control_session.add_all(
             [
@@ -145,7 +146,9 @@ def test_phase38_real_neon_two_employee_tenant_memory_integration() -> None:
         manager = TenantClientManager(settings=settings)
         managers.append(manager)
 
+        operation_stage = "connecting to the first isolated Neon tenant"
         alice_clients = manager.resolve_for_employee(control_session, employee_id=alice_id)
+        operation_stage = "connecting to the second isolated Neon tenant"
         bob_clients = manager.resolve_for_employee(control_session, employee_id=bob_id)
 
         assert alice_clients.uri_fingerprint != bob_clients.uri_fingerprint, (
@@ -154,6 +157,7 @@ def test_phase38_real_neon_two_employee_tenant_memory_integration() -> None:
         assert alice_clients.memory_service is not None
         assert bob_clients.memory_service is not None
 
+        operation_stage = "validating isolated tenant schemas"
         alice_factory = alice_clients.session_factory
         bob_factory = bob_clients.session_factory
         _assert_latest_schema(alice_factory)
@@ -161,6 +165,7 @@ def test_phase38_real_neon_two_employee_tenant_memory_integration() -> None:
         temporary_counts["alice"] = _count_temporary_rows(alice_factory)
         temporary_counts["bob"] = _count_temporary_rows(bob_factory)
 
+        operation_stage = "writing synthetic employee-memory canaries"
         alice_memory = alice_clients.memory_service.add_permanent_memory_explicit(
             employee_id=str(alice_id),
             content=alice_fact,
@@ -174,6 +179,7 @@ def test_phase38_real_neon_two_employee_tenant_memory_integration() -> None:
         saved_ids["alice"] = alice_memory.id
         saved_ids["bob"] = bob_memory.id
 
+        operation_stage = "checking employee memory isolation"
         alice_results = alice_clients.memory_service.search_memories(
             employee_id=str(alice_id),
             query=alice_fact,
@@ -201,6 +207,7 @@ def test_phase38_real_neon_two_employee_tenant_memory_integration() -> None:
             employee_id=str(bob_id)
         ))
 
+        operation_stage = "restarting tenant clients and checking memory durability"
         # Dispose tenant clients and prove the facts are durable after a fresh router instance.
         manager.close_all()
         restarted_manager = TenantClientManager(settings=settings)
@@ -218,6 +225,12 @@ def test_phase38_real_neon_two_employee_tenant_memory_integration() -> None:
             memory_id=bob_memory.id,
         ) is not None
 
+    except Exception as exc:
+        pytest.fail(
+            f"Live Neon integration failed during {operation_stage} ({type(exc).__name__}); "
+            "database connection details are redacted.",
+            pytrace=False,
+        )
     finally:
         # Close app-managed pools first. The fallback cleanup only targets the random
         # synthetic employee UUIDs created by this invocation.
@@ -238,6 +251,7 @@ def test_phase38_real_neon_two_employee_tenant_memory_integration() -> None:
                     pool_pre_ping=True,
                     pool_size=1,
                     max_overflow=0,
+                    hide_parameters=True,
                 )
                 with cleanup_engine.begin() as connection:
                     if saved_ids:
@@ -249,6 +263,9 @@ def test_phase38_real_neon_two_employee_tenant_memory_integration() -> None:
                                 ),
                             )
                         )
+            except Exception:
+                # Never emit a database driver's connection parameters into public Actions logs.
+                pass
             finally:
                 if cleanup_engine is not None:
                     cleanup_engine.dispose()
@@ -260,8 +277,14 @@ def test_phase38_real_neon_two_employee_tenant_memory_integration() -> None:
     for label, url in (("alice", alice_url), ("bob", bob_url)):
         if not url:
             continue
-        verify_engine = create_engine(normalize_database_url(url), future=True, pool_pre_ping=True)
+        verify_engine = None
         try:
+            verify_engine = create_engine(
+                normalize_database_url(url),
+                future=True,
+                pool_pre_ping=True,
+                hide_parameters=True,
+            )
             verify_factory = sessionmaker(bind=verify_engine, class_=Session, expire_on_commit=False)
             with verify_factory() as verify_session:
                 residual = int(
@@ -280,5 +303,12 @@ def test_phase38_real_neon_two_employee_tenant_memory_integration() -> None:
             assert actual_temporary_rows == expected_temporary_rows, (
                 f"{label} sandbox temporary-memory rows changed during the integration test."
             )
+        except Exception as exc:
+            pytest.fail(
+                f"Neon sandbox post-cleanup verification failed for tenant {label} "
+                f"({type(exc).__name__}); database connection details are redacted.",
+                pytrace=False,
+            )
         finally:
-            verify_engine.dispose()
+            if verify_engine is not None:
+                verify_engine.dispose()

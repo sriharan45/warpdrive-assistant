@@ -33,6 +33,21 @@ def _build_test_app():
         methods=["GET"],
         include_in_schema=False,
     )
+
+    def private_api_response():
+        from fastapi.responses import JSONResponse
+
+        return JSONResponse(
+            {"private": "employee-data"},
+            headers={"Cache-Control": "public, max-age=3600"},
+        )
+
+    app.add_api_route(
+        "/api/_phase39_test/private-response",
+        private_api_response,
+        methods=["GET"],
+        include_in_schema=False,
+    )
     return app
 
 
@@ -73,3 +88,14 @@ def test_unhandled_error_is_sanitized_correlated_and_cors_enabled(caplog) -> Non
     assert path_secret not in caplog.text
     assert "/_phase39_test/unhandled-error/{token}" in caplog.text
     assert response.headers["x-request-id"] in caplog.text
+
+
+def test_api_responses_override_cache_headers_with_no_store() -> None:
+    app = _build_test_app()
+
+    with TestClient(app) as client:
+        response = client.get("/api/_phase39_test/private-response")
+
+    assert response.status_code == 200
+    assert response.json() == {"private": "employee-data"}
+    assert response.headers["cache-control"] == "no-store"
