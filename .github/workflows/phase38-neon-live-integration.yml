@@ -1,13 +1,8 @@
 name: Phase 38 live Neon sandbox integration
 
 on:
-  pull_request:
-    branches: [master]
-    paths:
-      - "backend/**"
-      - "tests/test_phase38_neon_live_integration.py"
-      - ".github/workflows/phase38-neon-live-integration.yml"
-      - "requirements.txt"
+  # Live Neon credentials must never be made available to pull-request jobs.
+  # Run this integration suite manually after confirming the sandbox secrets are current.
   workflow_dispatch:
 
 permissions:
@@ -18,9 +13,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      PHASE38_NEON_ALICE_DATABASE_URL: ${{ secrets.PHASE38_NEON_ALICE_DATABASE_URL }}
-      PHASE38_NEON_BOB_DATABASE_URL: ${{ secrets.PHASE38_NEON_BOB_DATABASE_URL }}
-      PHASE38_NEON_TEST_ENCRYPTION_KEY: ${{ secrets.PHASE38_NEON_TEST_ENCRYPTION_KEY }}
+      PHASE38_NEON_ALICE_DATABASE_URL: ${{ github.event_name == 'workflow_dispatch' && secrets.PHASE38_NEON_ALICE_DATABASE_URL || '' }}
+      PHASE38_NEON_BOB_DATABASE_URL: ${{ github.event_name == 'workflow_dispatch' && secrets.PHASE38_NEON_BOB_DATABASE_URL || '' }}
+      PHASE38_NEON_TEST_ENCRYPTION_KEY: ${{ github.event_name == 'workflow_dispatch' && secrets.PHASE38_NEON_TEST_ENCRYPTION_KEY || '' }}
       TINYLM_DISABLE_DOTENV: "1"
       PYTHONPATH: .
     steps:
