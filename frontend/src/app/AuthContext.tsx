@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { registerSessionExpiredHandler, setAccessToken } from "@/services/apiClient";
 import { authService } from "@/services/authService";
 import type { UserSummary } from "@/types/api";
@@ -18,13 +19,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<UserSummary | null>(null);
   const [isLoadingSession, setIsLoadingSession] = useState(true);
   const [sessionExpiredNotice, setSessionExpiredNotice] = useState<string | null>(null);
+  const queryClient = useQueryClient();
+
+  const clearClientSession = useCallback((notice: string | null) => {
+    setAccessToken(null);
+    queryClient.clear();
+    setUser(null);
+    setSessionExpiredNotice(notice);
+  }, [queryClient]);
 
   useEffect(() => {
     let mounted = true;
     registerSessionExpiredHandler(() => {
       if (!mounted) return;
-      setUser(null);
-      setSessionExpiredNotice("Your session expired. Please sign in again to continue.");
+      clearClientSession("Your session expired. Please sign in again to continue.");
     });
 
     authService
@@ -44,18 +52,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       mounted = false;
       registerSessionExpiredHandler(null);
     };
-  }, []);
+  }, [clearClientSession]);
 
   const setAuthenticatedUser = useCallback((u: UserSummary) => {
+    queryClient.clear();
     setSessionExpiredNotice(null);
     setUser(u);
-  }, []);
+  }, [queryClient]);
 
   const logout = useCallback(async () => {
-    await authService.logout();
-    setAccessToken(null);
-    setUser(null);
-  }, []);
+    try {
+      await authService.logout();
+    } finally {
+      clearClientSession(null);
+    }
+  }, [clearClientSession]);
 
   const clearSessionNotice = useCallback(() => setSessionExpiredNotice(null), []);
 

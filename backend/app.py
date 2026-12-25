@@ -62,12 +62,19 @@ class RequestContextMiddleware:
             if message.get("type") == "http.response.start":
                 response_status = int(message.get("status", 500))
                 response_started = True
+                request_path = str(scope.get("path") or "")
+                is_api_response = request_path == "/api" or request_path.startswith("/api/")
                 headers = [
                     (name, value)
                     for name, value in message.get("headers", [])
                     if name.lower() != b"x-request-id"
+                    and not (is_api_response and name.lower() == b"cache-control")
                 ]
                 headers.append((b"x-request-id", request_id.encode("ascii")))
+                if is_api_response:
+                    # Authenticated and other API responses may contain private employee or company data.
+                    # Prevent browsers and intermediary HTTP caches from storing any API response.
+                    headers.append((b"cache-control", b"no-store"))
                 message = {**message, "headers": headers}
             await send(message)
 
