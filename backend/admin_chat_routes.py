@@ -217,22 +217,20 @@ def admin_list_conversations(
         tenant_total = int(
             t_sess.scalar(select(func.count()).select_from(TenantConversation).where(*filters)) or 0
         )
-        rows = t_sess.scalars(
-            select(TenantConversation)
+        message_count_query = (
+            select(func.count(TenantMessage.id))
+            .where(TenantMessage.conversation_id == TenantConversation.id)
+            .correlate(TenantConversation)
+            .scalar_subquery()
+        )
+        rows = t_sess.execute(
+            select(TenantConversation, message_count_query.label("message_count"))
             .where(*filters)
             .order_by(TenantConversation.updated_at.desc(), TenantConversation.id.desc())
             .limit(limit + offset)
         ).all()
         items: list[AdminConversationSummary] = []
-        for conv in rows:
-            msg_count = int(
-                t_sess.scalar(
-                    select(func.count())
-                    .select_from(TenantMessage)
-                    .where(TenantMessage.conversation_id == conv.id)
-                )
-                or 0
-            )
+        for conv, message_count in rows:
             items.append(
                 AdminConversationSummary(
                     id=conv.id,
@@ -240,7 +238,7 @@ def admin_list_conversations(
                     employee_email=emp.email,
                     employee_name=emp.full_name,
                     title=conv.title,
-                    message_count=msg_count,
+                    message_count=int(message_count or 0),
                     created_at=conv.created_at,
                     updated_at=conv.updated_at,
                     deleted_at=conv.deleted_at,
