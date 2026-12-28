@@ -2,7 +2,7 @@
 # Phase 2: CPU-only PyTorch setup
 # Phase 3: Hugging Face datasets for memory-efficient streaming
 --extra-index-url https://download.pytorch.org/whl/cpu
-torch==2.15.0+cpu
+torch==2.16.0+cpu
 datasets>=5.0.0,<6.0.0
 
 # Phase 18: FastAPI backend and TestClient HTTP dependencies
