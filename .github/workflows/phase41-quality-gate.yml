@@ -75,6 +75,12 @@ jobs:
         run: |
           python -m pytest -q tests/test_phase23_rag_chat.py::TestPhase23EmployeeAndAdminChatAPI::test_02_admin_conversation_message_counts_are_aggregated_without_n_plus_one
 
+      - name: Run Phase 64 request-body chunk replay memory regression
+        env:
+          PYTHONPATH: .
+        run: |
+          python -m pytest -q tests/test_backend.py::TestBackendLifecycleAndMockedAPI::test_08_request_body_replay_preserves_chunked_messages
+
       - name: Install frontend dependencies
         working-directory: frontend
         run: npm ci
