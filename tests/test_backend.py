@@ -387,6 +387,7 @@ class TestBackendLifecycleAndMockedAPI(unittest.TestCase):
             self.assertEqual(cfg.allowed_origins, ("http://localhost:4173", "https://app.example.com"))
 
 
+
 class TestBackendRealModelIntegration(unittest.TestCase):
     """Real BPE-512 model integration tests executed against a single shared TestClient."""
 
