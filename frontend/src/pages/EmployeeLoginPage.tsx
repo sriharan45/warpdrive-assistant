@@ -76,6 +76,10 @@ export function EmployeeLoginPage() {
     setServerError(null);
     try {
       const res = await authService.login(checkedEmail, values.password);
+      if (res.mfa_required || !res.user) {
+        setServerError("This account requires Administrator Login verification.");
+        return;
+      }
       setAuthenticatedUser(res.user);
       navigate(res.user.role === "admin" ? "/admin/overview" : "/employee/chat", { replace: true });
     } catch (err) {
@@ -92,6 +96,10 @@ export function EmployeeLoginPage() {
         full_name: values.full_name,
         password: values.password,
       });
+      if (!res.user) {
+        setServerError("Unable to activate account.");
+        return;
+      }
       setAuthenticatedUser(res.user);
       navigate("/employee/chat", { replace: true });
     } catch (err) {

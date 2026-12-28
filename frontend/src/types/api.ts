@@ -11,10 +11,72 @@ export interface UserSummary {
 }
 
 export interface LoginResponse {
+  access_token: string | null;
+  token_type: "bearer" | null;
+  expires_in: number;
+  user: UserSummary | null;
+  tenant_provisioning_status?: string | null;
+  mfa_required?: boolean;
+  mfa_challenge_token?: string | null;
+}
+
+export interface MfaStatusResponse {
+  mfa_enabled: boolean;
+  enrolled_at: string | null;
+  recovery_codes_remaining: number;
+}
+
+export interface MfaSetupResponse {
+  secret: string;
+  otpauth_uri: string;
+}
+
+export interface MfaConfirmResponse {
+  mfa_enabled: boolean;
+  recovery_codes: string[];
+  session_invalidated: boolean;
   access_token: string;
   token_type: "bearer";
   expires_in: number;
   user: UserSummary;
+}
+
+export interface MfaDisableResponse {
+  mfa_enabled: boolean;
+  session_invalidated: boolean;
+  access_token: string;
+  token_type: "bearer";
+  expires_in: number;
+  user: UserSummary;
+}
+
+export interface MfaRecoveryRegenerateResponse {
+  recovery_codes: string[];
+  session_invalidated: boolean;
+  access_token: string;
+  token_type: "bearer";
+  expires_in: number;
+  user: UserSummary;
+}
+
+export interface DataDeletionCountsOut {
+  dry_run: boolean;
+  already_deleted: boolean;
+  employee_id: string;
+  conversations: number;
+  messages: number;
+  citations: number;
+  feedback: number;
+  permanent_memories: number;
+  temporary_memories: number;
+  private_notes: number;
+  usage_events: number;
+  refresh_tokens: number;
+  invitations: number;
+  tenant_provisioning_jobs: number;
+  tenant_mappings: number;
+  neon_project_id: string | null;
+  neon_project_deleted: boolean;
 }
 
 export interface RefreshResponse {

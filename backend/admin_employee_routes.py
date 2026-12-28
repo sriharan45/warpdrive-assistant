@@ -16,11 +16,14 @@ from backend.auth_schemas import (
     AdminEmployeeApproveRequest,
     AdminEmployeeApproveResponse,
     AdminEmployeeListResponse,
+    AdminEmployeeOffboardRequest,
     AdminEmployeeRecord,
+    DataDeletionCountsOut,
     EmployeeLifecycleStatusLiteral,
 )
 from backend.config import BackendSettings
 from backend.database import get_db_session
+from backend.deletion_service import offboard_employee_permanently
 from backend.models import Invitation, RefreshToken, User, utcnow
 from backend.tenant_provisioning_service import TenantProvisioningService
 from backend.security import (
@@ -385,3 +388,40 @@ def reactivate_employee(
     )
     session.commit()
     return _user_to_employee_record(emp)
+
+
+@admin_employee_router.post("/{user_id}/offboard", response_model=DataDeletionCountsOut)
+def offboard_employee(
+    user_id: uuid.UUID,
+    request: Request,
+    body: AdminEmployeeOffboardRequest | None = None,
+    admin_user: User = Depends(require_admin),
+    session: Session = Depends(get_db_session),
+) -> DataDeletionCountsOut:
+    """Preview (dry_run=true default) or execute idempotent permanent employee offboarding & data purge."""
+    payload = body or AdminEmployeeOffboardRequest()
+    settings: BackendSettings = request.app.state.settings
+    tenant_manager = getattr(request.app.state, "tenant_client_manager", None)
+    prov_service = getattr(request.app.state, "tenant_provisioning_service", None)
+    neon_client = (
+        (getattr(prov_service, "_neon_client", None) or getattr(prov_service, "neon_client", None))
+        if prov_service is not None
+        else None
+    )
+
+    try:
+        summary = offboard_employee_permanently(
+            session,
+            employee_id=user_id,
+            admin_user=admin_user,
+            settings=settings,
+            tenant_manager=tenant_manager,
+            neon_client=neon_client,
+            dry_run=payload.dry_run,
+            delete_neon_project=payload.delete_neon_project,
+            anonymize_audit_metadata=payload.anonymize_audit_metadata,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    return DataDeletionCountsOut(**summary.to_dict())

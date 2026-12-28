@@ -28,13 +28,14 @@ def create_db_engine(database_url: str, echo: bool = False) -> Engine:
     normalized = normalize_database_url(database_url)
 
     if normalized.startswith("sqlite"):
-        connect_args: dict[str, Any] = {"check_same_thread": False}
+        connect_args: dict[str, Any] = {"check_same_thread": False, "timeout": 15.0}
         engine = create_engine(normalized, echo=echo, future=True, connect_args=connect_args)
 
         @event.listens_for(engine, "connect")
         def _enable_sqlite_foreign_keys(dbapi_conn: Any, _connection_record: Any) -> None:
             cursor = dbapi_conn.cursor()
             cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.execute("PRAGMA busy_timeout=5000")
             cursor.close()
 
         return engine

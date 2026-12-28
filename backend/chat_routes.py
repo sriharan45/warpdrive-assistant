@@ -13,6 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from backend.auth_dependencies import get_current_user
+from backend.auth_schemas import DataDeletionCountsOut
 from backend.chat_schemas import (
     ChatAskRequest,
     ChatAskResponse,
@@ -29,6 +30,7 @@ from backend.chat_schemas import (
 )
 from backend.config import BackendSettings
 from backend.database import get_db_session
+from backend.deletion_service import purge_employee_self_service_data
 from backend.embeddings import EmbeddingProvider
 from backend.llm_provider import (
     ConversationTurn,
@@ -907,3 +909,28 @@ def get_message_citations(
                 message_id=msg.id,
                 citations=[to_citation_out(c) for c in msg.citations],
             )
+
+
+@chat_router.delete("/me/data", response_model=DataDeletionCountsOut)
+def delete_my_personal_data(
+    request: Request,
+    dry_run: bool = Query(default=True),
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_db_session),
+) -> DataDeletionCountsOut:
+    """Employee self-service dry-run preview or idempotent permanent purge of tenant chats & memories."""
+    if current_user.role != "employee":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Self-service tenant data purge is restricted to employee accounts.",
+        )
+    settings: BackendSettings = request.app.state.settings
+    tenant_manager = getattr(request.app.state, "tenant_client_manager", None)
+    summary = purge_employee_self_service_data(
+        session,
+        employee=current_user,
+        settings=settings,
+        tenant_manager=tenant_manager,
+        dry_run=dry_run,
+    )
+    return DataDeletionCountsOut(**summary.to_dict())
