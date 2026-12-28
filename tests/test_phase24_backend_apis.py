@@ -13,7 +13,7 @@ import uuid
 from alembic import command as alembic_command
 from alembic.config import Config as AlembicConfig
 from fastapi.testclient import TestClient
-from sqlalchemy import inspect, select
+from sqlalchemy import event, inspect, select
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
@@ -358,6 +358,140 @@ class TestPhase24BackendAPIs(unittest.TestCase):
         self.assertNotIn("top-secret-gemini-api-key-never-leak", raw_txt)
         self.assertNotIn("phase24-super-secret-jwt-key", raw_txt)
         self.assertTrue(r_set.json()["gemini_configured"])
+
+    def test_03_analytics_uses_grouped_sql_and_preserves_30_day_response(self) -> None:
+        admin_tok = self._login("admin@warpdrive.test", "AdminStrongPass123")
+        h_admin = {"Authorization": f"Bearer {admin_tok}"}
+        now = utcnow()
+
+        with self.app.state.db_session_factory() as s:
+            emp = User(
+                email="analytics.emp@warpdrive.test",
+                password_hash=hash_password("AnalyticsEmployee123"),
+                full_name="Analytics Employee",
+                role="employee",
+                is_active=True,
+            )
+            s.add(emp)
+            s.flush()
+
+            conv = Conversation(employee_id=emp.id, title="Analytics load test")
+            s.add(conv)
+            s.flush()
+            msg = Message(
+                conversation_id=conv.id,
+                role="assistant",
+                content="Synthetic analytics event",
+                provider="gemini",
+                model_name="gemini-test",
+                latency_ms=100,
+            )
+            s.add(msg)
+            s.flush()
+
+            statuses = ("success", "no_evidence", "error")
+            ratings = ("helpful", "unhelpful")
+            for offset in range(36):
+                s.add(
+                    UsageEvent(
+                        employee_id=emp.id,
+                        conversation_id=conv.id,
+                        message_id=msg.id,
+                        provider="gemini",
+                        model_name="gemini-test",
+                        input_tokens=offset + 1,
+                        output_tokens=10,
+                        latency_ms=100 + offset,
+                        status=statuses[offset % len(statuses)],
+                        feedback_rating=ratings[offset % len(ratings)],
+                        created_at=now - timedelta(days=offset),
+                    )
+                )
+
+            for file_type, status_value, checksum in (
+                ("pdf", "indexed", "a" * 64),
+                ("docx", "failed", "b" * 64),
+                ("pdf", "uploaded", "c" * 64),
+                ("txt", "deleted", "d" * 64),
+            ):
+                s.add(
+                    Document(
+                        title=f"Synthetic {file_type} {status_value}",
+                        original_filename=f"{status_value}.{file_type}",
+                        storage_key=f"documents/{checksum}",
+                        file_type=file_type,
+                        file_size=128,
+                        checksum=checksum,
+                        status=status_value,
+                        uploaded_by=self.admin_id,
+                    )
+                )
+            s.commit()
+
+        statements: list[str] = []
+
+        def capture_sql(_conn, _cursor, statement, _parameters, _context, _executemany) -> None:
+            statements.append(statement.lower().replace('"', ""))
+
+        engine = self.app.state.db_engine
+        event.listen(engine, "before_cursor_execute", capture_sql)
+        try:
+            response = self.client.get("/api/admin/analytics", headers=h_admin)
+        finally:
+            event.remove(engine, "before_cursor_execute", capture_sql)
+
+        self.assertEqual(response.status_code, 200, response.text)
+        payload = response.json()
+
+        daily = payload["questions_per_day"]
+        self.assertEqual(len(daily), 30)
+        self.assertEqual(
+            [point["date"] for point in daily],
+            sorted(point["date"] for point in daily),
+        )
+        self.assertEqual(
+            daily[0]["date"],
+            (now.date() - timedelta(days=29)).isoformat(),
+        )
+        self.assertTrue(all(point["questions"] == 1 for point in daily))
+        self.assertEqual(daily[-1]["questions"], 1)
+
+        self.assertEqual(payload["feedback_summary"], {
+            "helpful": 18,
+            "unhelpful": 18,
+            "total": 36,
+        })
+        provider = payload["provider_usage"][0]
+        self.assertEqual(provider["provider"], "gemini")
+        self.assertEqual(provider["model_name"], "gemini-test")
+        self.assertEqual(provider["requests"], 36)
+        self.assertEqual(provider["success_count"], 12)
+        self.assertEqual(provider["no_evidence_count"], 12)
+        self.assertEqual(provider["error_count"], 12)
+        self.assertEqual(provider["avg_latency_ms"], 117.5)
+        self.assertEqual(provider["total_input_tokens"], 666)
+        self.assertEqual(provider["total_output_tokens"], 360)
+
+        documents = payload["document_summary"]
+        self.assertEqual(documents["indexed"], 1)
+        self.assertEqual(documents["failed"], 1)
+        self.assertEqual(documents["uploaded"], 1)
+        self.assertEqual(documents["deleted"], 1)
+        self.assertEqual(documents["by_file_type"], {"pdf": 2, "docx": 1, "txt": 0})
+
+        usage_queries = [sql for sql in statements if "from usage_events" in sql]
+        document_queries = [sql for sql in statements if "from documents" in sql]
+        self.assertTrue(any("group by" in sql for sql in usage_queries))
+        self.assertTrue(any("group by" in sql for sql in document_queries))
+        self.assertFalse(
+            any("select usage_events.id as usage_events_id" in sql for sql in usage_queries),
+            "Analytics must not materialize complete UsageEvent ORM rows.",
+        )
+        self.assertFalse(
+            any("select documents.id as documents_id" in sql for sql in document_queries),
+            "Analytics must not materialize complete Document ORM rows.",
+        )
+
 
 
 if __name__ == "__main__":
