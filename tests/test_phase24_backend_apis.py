@@ -433,7 +433,7 @@ class TestPhase24BackendAPIs(unittest.TestCase):
         def capture_sql(_conn, _cursor, statement, _parameters, _context, _executemany) -> None:
             statements.append(statement.lower().replace('"', ""))
 
-        engine = self.app.state.engine
+        engine = self.app.state.db_engine
         event.listen(engine, "before_cursor_execute", capture_sql)
         try:
             response = self.client.get("/api/admin/analytics", headers=h_admin)
