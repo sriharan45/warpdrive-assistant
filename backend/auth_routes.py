@@ -25,6 +25,14 @@ from backend.auth_schemas import (
     LoginRequest,
     LoginResponse,
     LogoutResponse,
+    MfaConfirmRequest,
+    MfaConfirmResponse,
+    MfaCredentialActionRequest,
+    MfaDisableResponse,
+    MfaRecoveryRegenerateResponse,
+    MfaSetupResponse,
+    MfaStatusResponse,
+    MfaVerifyRequest,
     RefreshRequest,
     RefreshResponse,
     UserSummary,
@@ -32,7 +40,19 @@ from backend.auth_schemas import (
 from backend.config import BackendSettings
 from backend.database import get_db_session
 from backend.email_service import InvitationDeliveryMessage, InvitationDeliveryProvider
-from backend.models import AuditLog, Invitation, RefreshToken, User, utcnow
+from backend.mfa import (
+    build_otpauth_uri,
+    create_mfa_challenge_token,
+    decode_mfa_challenge_token,
+    decrypt_mfa_secret,
+    encrypt_mfa_secret,
+    generate_recovery_codes,
+    generate_totp_secret,
+    hash_recovery_code,
+    resolve_mfa_encryption_material,
+    verify_totp_code,
+)
+from backend.models import AdminMfaRecoveryCode, AuditLog, Invitation, RefreshToken, User, utcnow
 from backend.tenant_provisioning_service import TenantProvisioningService
 from backend.security import (
     LoginRateLimiter,
@@ -225,6 +245,31 @@ def login(
 
     limiter.reset(rate_key)
     now = utcnow()
+    if user.role == "admin" and user.mfa_enabled:
+        challenge_token = create_mfa_challenge_token(
+            user_id=user.id,
+            token_version=user.token_version,
+            jwt_secret=jwt_secret,
+            expires_seconds=300,
+        )
+        _record_audit(
+            session,
+            action="auth.mfa_challenge_issued",
+            actor_user_id=user.id,
+            target_type="user",
+            target_id=str(user.id),
+            metadata={"role": user.role, "ip": ip},
+        )
+        session.commit()
+        return LoginResponse(
+            access_token=None,
+            token_type=None,
+            expires_in=0,
+            user=None,
+            mfa_required=True,
+            mfa_challenge_token=challenge_token,
+        )
+
     user.last_login_at = now
 
     raw_refresh, refresh_hash = generate_secure_token(32)
@@ -258,6 +303,446 @@ def login(
         access_token=access_token,
         expires_in=expires_in,
         user=UserSummary.model_validate(user),
+    )
+
+
+def _mfa_key_material(request: Request) -> str:
+    settings: BackendSettings = request.app.state.settings
+    try:
+        return resolve_mfa_encryption_material(
+            tenant_secret_encryption_key=settings.tenant_secret_encryption_key,
+            jwt_secret=settings.jwt_secret,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Admin MFA encryption key material is not configured.",
+        ) from exc
+
+
+def _verify_admin_second_factor(
+    session: Session,
+    *,
+    user: User,
+    code: str,
+    key_material: str,
+    allow_recovery_code: bool = True,
+) -> tuple[bool, str | None]:
+    """Verify TOTP code or one-time recovery code, consuming replay state cleanly."""
+    if not user.mfa_secret_encrypted:
+        return False, None
+    try:
+        secret = decrypt_mfa_secret(
+            user.mfa_secret_encrypted,
+            key_material=key_material,
+            user_id=user.id,
+        )
+    except ValueError:
+        return False, None
+
+    totp_ok, matched_step = verify_totp_code(
+        secret,
+        code,
+        last_used_step=user.mfa_last_totp_step,
+    )
+    if totp_ok and matched_step is not None:
+        user.mfa_last_totp_step = matched_step
+        return True, "totp"
+
+    if allow_recovery_code:
+        try:
+            presented_hash = hash_recovery_code(user.id, code)
+        except ValueError:
+            return False, None
+        candidates = session.scalars(
+            select(AdminMfaRecoveryCode).where(
+                AdminMfaRecoveryCode.user_id == user.id,
+                AdminMfaRecoveryCode.used_at.is_(None),
+            )
+        ).all()
+        for row in candidates:
+            if constant_time_equals(row.code_hash, presented_hash):
+                row.used_at = utcnow()
+                return True, "recovery_code"
+
+    return False, None
+
+
+def _replace_recovery_codes(session: Session, user_id: uuid.UUID) -> list[str]:
+    existing_rows = session.scalars(
+        select(AdminMfaRecoveryCode).where(AdminMfaRecoveryCode.user_id == user_id)
+    ).all()
+    for row in existing_rows:
+        session.delete(row)
+    session.flush()
+
+    plain_codes = generate_recovery_codes(8)
+    for raw_code in plain_codes:
+        session.add(
+            AdminMfaRecoveryCode(
+                user_id=user_id,
+                code_hash=hash_recovery_code(user_id, raw_code),
+            )
+        )
+    session.flush()
+    return plain_codes
+
+
+def _invalidate_prior_and_rotate_session(
+    request: Request,
+    response: Response,
+    session: Session,
+    user: User,
+) -> tuple[str, int]:
+    """Revoke all prior JWT/refresh sessions via token_version bump and issue a rotated session."""
+    settings: BackendSettings = request.app.state.settings
+    jwt_secret = _require_jwt_secret(request)
+    now = utcnow()
+
+    user.token_version = int(user.token_version) + 1
+    user.updated_at = now
+    session.execute(
+        update(RefreshToken)
+        .where(RefreshToken.user_id == user.id, RefreshToken.revoked_at.is_(None))
+        .values(revoked_at=now)
+    )
+    raw_refresh, refresh_hash = generate_secure_token(32)
+    session.add(
+        RefreshToken(
+            user_id=user.id,
+            token_hash=refresh_hash,
+            expires_at=now + timedelta(days=settings.refresh_token_expire_days),
+        )
+    )
+    access_token, expires_in = create_access_token(
+        user_id=user.id,
+        role=user.role,
+        token_version=user.token_version,
+        jwt_secret=jwt_secret,
+        expires_minutes=settings.access_token_expire_minutes,
+    )
+    _set_refresh_cookie(response, raw_refresh, settings)
+    return access_token, expires_in
+
+
+@auth_router.post("/mfa/verify", response_model=LoginResponse)
+def verify_mfa_login(
+    request: Request,
+    response: Response,
+    body: MfaVerifyRequest,
+    session: Session = Depends(get_db_session),
+) -> LoginResponse:
+    """Complete Step-2 Admin TOTP or one-time recovery code login verification."""
+    settings: BackendSettings = request.app.state.settings
+    jwt_secret = _require_jwt_secret(request)
+    key_material = _mfa_key_material(request)
+    limiter: LoginRateLimiter = request.app.state.login_rate_limiter
+    ip = _client_ip(request)
+
+    try:
+        claims = decode_mfa_challenge_token(body.challenge_token, jwt_secret=jwt_secret)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired MFA verification session. Please sign in again.",
+        ) from exc
+
+    user_id = uuid.UUID(str(claims["sub"]))
+    rate_key = f"mfa_verify|{ip}|{user_id}"
+    if limiter.is_blocked(rate_key):
+        _record_audit(
+            session,
+            action="auth.mfa_rate_limited",
+            actor_user_id=user_id,
+            target_type="user",
+            target_id=str(user_id),
+            metadata={"ip": ip},
+        )
+        session.commit()
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed MFA attempts. Please wait before retrying.",
+        )
+
+    user = session.scalar(select(User).where(User.id == user_id))
+    if (
+        user is None
+        or not user.is_active
+        or user.role != "admin"
+        or not user.mfa_enabled
+        or int(user.token_version) != int(claims["ver"])
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired MFA verification session.",
+        )
+
+    ok, method_used = _verify_admin_second_factor(
+        session,
+        user=user,
+        code=body.code,
+        key_material=key_material,
+        allow_recovery_code=True,
+    )
+    if not ok:
+        limiter.record_failure(rate_key)
+        _record_audit(
+            session,
+            action="auth.mfa_failed",
+            actor_user_id=user.id,
+            target_type="user",
+            target_id=str(user.id),
+            metadata={"ip": ip},
+        )
+        session.commit()
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid authenticator or recovery code.",
+        )
+
+    limiter.reset(rate_key)
+    now = utcnow()
+    user.last_login_at = now
+
+    raw_refresh, refresh_hash = generate_secure_token(32)
+    session.add(
+        RefreshToken(
+            user_id=user.id,
+            token_hash=refresh_hash,
+            expires_at=now + timedelta(days=settings.refresh_token_expire_days),
+        )
+    )
+    access_token, expires_in = create_access_token(
+        user_id=user.id,
+        role=user.role,
+        token_version=user.token_version,
+        jwt_secret=jwt_secret,
+        expires_minutes=settings.access_token_expire_minutes,
+    )
+    _record_audit(
+        session,
+        action="auth.mfa_login_success",
+        actor_user_id=user.id,
+        target_type="user",
+        target_id=str(user.id),
+        metadata={"method": method_used, "ip": ip},
+    )
+    session.commit()
+
+    _set_refresh_cookie(response, raw_refresh, settings)
+    return LoginResponse(
+        access_token=access_token,
+        expires_in=expires_in,
+        user=UserSummary.model_validate(user),
+    )
+
+
+@auth_router.get("/admin/mfa/status", response_model=MfaStatusResponse)
+def get_admin_mfa_status(
+    admin_user: User = Depends(require_admin),
+    session: Session = Depends(get_db_session),
+) -> MfaStatusResponse:
+    remaining = int(
+        session.query(AdminMfaRecoveryCode)
+        .filter(
+            AdminMfaRecoveryCode.user_id == admin_user.id,
+            AdminMfaRecoveryCode.used_at.is_(None),
+        )
+        .count()
+    )
+    return MfaStatusResponse(
+        mfa_enabled=bool(admin_user.mfa_enabled),
+        enrolled_at=admin_user.mfa_enrolled_at,
+        recovery_codes_remaining=remaining,
+    )
+
+
+@auth_router.post("/admin/mfa/setup", response_model=MfaSetupResponse)
+def setup_admin_mfa(
+    request: Request,
+    admin_user: User = Depends(require_admin),
+    session: Session = Depends(get_db_session),
+) -> MfaSetupResponse:
+    """Generate a pending encrypted TOTP secret for interactive Admin authenticator enrollment."""
+    key_material = _mfa_key_material(request)
+    raw_secret = generate_totp_secret()
+    admin_user.mfa_pending_secret_encrypted = encrypt_mfa_secret(
+        raw_secret,
+        key_material=key_material,
+        user_id=admin_user.id,
+    )
+    _record_audit(
+        session,
+        action="admin.mfa_setup_started",
+        actor_user_id=admin_user.id,
+        target_type="user",
+        target_id=str(admin_user.id),
+    )
+    session.commit()
+    return MfaSetupResponse(
+        secret=raw_secret,
+        otpauth_uri=build_otpauth_uri(raw_secret, account_email=admin_user.email),
+    )
+
+
+@auth_router.post("/admin/mfa/confirm", response_model=MfaConfirmResponse)
+def confirm_admin_mfa(
+    request: Request,
+    response: Response,
+    body: MfaConfirmRequest,
+    admin_user: User = Depends(require_admin),
+    session: Session = Depends(get_db_session),
+) -> MfaConfirmResponse:
+    """Verify current password + pending TOTP code, activate MFA, generate recovery codes, and rotate sessions."""
+    if not verify_password(body.current_password, admin_user.password_hash):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid current password.")
+    if not admin_user.mfa_pending_secret_encrypted:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No pending MFA setup found.")
+
+    key_material = _mfa_key_material(request)
+    pending_secret = decrypt_mfa_secret(
+        admin_user.mfa_pending_secret_encrypted,
+        key_material=key_material,
+        user_id=admin_user.id,
+    )
+    ok, matched_step = verify_totp_code(pending_secret, body.code)
+    if not ok or matched_step is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid authenticator verification code.")
+
+    now = utcnow()
+    admin_user.mfa_secret_encrypted = encrypt_mfa_secret(
+        pending_secret,
+        key_material=key_material,
+        user_id=admin_user.id,
+    )
+    admin_user.mfa_pending_secret_encrypted = None
+    admin_user.mfa_enabled = True
+    admin_user.mfa_enrolled_at = now
+    admin_user.mfa_last_totp_step = matched_step
+    recovery_codes = _replace_recovery_codes(session, admin_user.id)
+    access_token, expires_in = _invalidate_prior_and_rotate_session(request, response, session, admin_user)
+    _record_audit(
+        session,
+        action="admin.mfa_enabled",
+        actor_user_id=admin_user.id,
+        target_type="user",
+        target_id=str(admin_user.id),
+        metadata={"session_invalidated": True},
+    )
+    session.commit()
+
+    return MfaConfirmResponse(
+        mfa_enabled=True,
+        recovery_codes=recovery_codes,
+        session_invalidated=True,
+        access_token=access_token,
+        expires_in=expires_in,
+        user=UserSummary.model_validate(admin_user),
+    )
+
+
+@auth_router.post("/admin/mfa/recovery-codes/regenerate", response_model=MfaRecoveryRegenerateResponse)
+def regenerate_admin_recovery_codes(
+    request: Request,
+    response: Response,
+    body: MfaCredentialActionRequest,
+    admin_user: User = Depends(require_admin),
+    session: Session = Depends(get_db_session),
+) -> MfaRecoveryRegenerateResponse:
+    """Regenerate single-use Admin MFA recovery codes cleanly after password + TOTP verification."""
+    if not admin_user.mfa_enabled:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Admin MFA is not enabled.")
+    if not verify_password(body.current_password, admin_user.password_hash):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid current password.")
+
+    key_material = _mfa_key_material(request)
+    ok, _ = _verify_admin_second_factor(
+        session,
+        user=admin_user,
+        code=body.code,
+        key_material=key_material,
+        allow_recovery_code=False,
+    )
+    if not ok:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid authenticator code.")
+
+    recovery_codes = _replace_recovery_codes(session, admin_user.id)
+    access_token, expires_in = _invalidate_prior_and_rotate_session(request, response, session, admin_user)
+    _record_audit(
+        session,
+        action="admin.mfa_recovery_regenerated",
+        actor_user_id=admin_user.id,
+        target_type="user",
+        target_id=str(admin_user.id),
+        metadata={"session_invalidated": True},
+    )
+    session.commit()
+
+    return MfaRecoveryRegenerateResponse(
+        recovery_codes=recovery_codes,
+        session_invalidated=True,
+        access_token=access_token,
+        expires_in=expires_in,
+        user=UserSummary.model_validate(admin_user),
+    )
+
+
+@auth_router.post("/admin/mfa/disable", response_model=MfaDisableResponse)
+def disable_admin_mfa(
+    request: Request,
+    response: Response,
+    body: MfaCredentialActionRequest,
+    admin_user: User = Depends(require_admin),
+    session: Session = Depends(get_db_session),
+) -> MfaDisableResponse:
+    """Disable Admin MFA only after verifying BOTH current password and valid TOTP/recovery code."""
+    if not admin_user.mfa_enabled:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Admin MFA is already disabled.")
+    if not verify_password(body.current_password, admin_user.password_hash):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid current password.")
+
+    key_material = _mfa_key_material(request)
+    ok, method_used = _verify_admin_second_factor(
+        session,
+        user=admin_user,
+        code=body.code,
+        key_material=key_material,
+        allow_recovery_code=True,
+    )
+    if not ok:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid authenticator or recovery code.",
+        )
+
+    admin_user.mfa_enabled = False
+    admin_user.mfa_secret_encrypted = None
+    admin_user.mfa_pending_secret_encrypted = None
+    admin_user.mfa_enrolled_at = None
+    admin_user.mfa_last_totp_step = None
+    existing_codes = session.scalars(
+        select(AdminMfaRecoveryCode).where(AdminMfaRecoveryCode.user_id == admin_user.id)
+    ).all()
+    for row in existing_codes:
+        session.delete(row)
+
+    access_token, expires_in = _invalidate_prior_and_rotate_session(request, response, session, admin_user)
+    _record_audit(
+        session,
+        action="admin.mfa_disabled",
+        actor_user_id=admin_user.id,
+        target_type="user",
+        target_id=str(admin_user.id),
+        metadata={"method": method_used, "session_invalidated": True},
+    )
+    session.commit()
+
+    return MfaDisableResponse(
+        mfa_enabled=False,
+        session_invalidated=True,
+        access_token=access_token,
+        expires_in=expires_in,
+        user=UserSummary.model_validate(admin_user),
     )
 
 

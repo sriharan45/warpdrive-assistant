@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useState, type FormEvent } from "react";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Eye, EyeOff, Loader2, Shield } from "lucide-react";
+import { Eye, EyeOff, KeyRound, Loader2, Shield } from "lucide-react";
 import { useForm } from "react-hook-form";
 import { Link, Navigate, useNavigate } from "react-router-dom";
 import { z } from "zod";
@@ -23,6 +23,9 @@ export function AdminLoginPage() {
   const { user, setAuthenticatedUser, sessionExpiredNotice, clearSessionNotice } = useAuth();
   const [showPassword, setShowPassword] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
+  const [mfaChallengeToken, setMfaChallengeToken] = useState<string | null>(null);
+  const [mfaCode, setMfaCode] = useState("");
+  const [mfaSubmitting, setMfaSubmitting] = useState(false);
 
   const {
     register,
@@ -41,7 +44,12 @@ export function AdminLoginPage() {
     clearSessionNotice();
     try {
       const res = await authService.login(values.email, values.password);
-      if (res.user.role !== "admin") {
+      if (res.mfa_required && res.mfa_challenge_token) {
+        setMfaChallengeToken(res.mfa_challenge_token);
+        setMfaCode("");
+        return;
+      }
+      if (!res.user || res.user.role !== "admin") {
         await authService.logout();
         setServerError(
           "This account does not have administrator privileges. Please use the Employee Login portal.",
@@ -55,6 +63,28 @@ export function AdminLoginPage() {
     }
   };
 
+  const onVerifyMfa = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!mfaChallengeToken || !mfaCode.trim()) return;
+    setServerError(null);
+    setMfaSubmitting(true);
+    try {
+      const res = await authService.verifyMfa(mfaChallengeToken, mfaCode.trim());
+      if (!res.user || res.user.role !== "admin") {
+        await authService.logout();
+        setServerError("This account does not have administrator privileges.");
+        setMfaChallengeToken(null);
+        return;
+      }
+      setAuthenticatedUser(res.user);
+      navigate("/admin/overview", { replace: true });
+    } catch (err) {
+      setServerError(getFriendlyErrorMessage(err, "Invalid authenticator or recovery code."));
+    } finally {
+      setMfaSubmitting(false);
+    }
+  };
+
   return (
     <div className="flex min-h-screen flex-col bg-background">
       <LoginHeader alternateLoginTo="/login/employee" alternateLoginLabel="Employee Login" />
@@ -63,11 +93,21 @@ export function AdminLoginPage() {
         <Card className="w-full max-w-md p-6 sm:p-8">
           <div className="mb-6 flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-primary/15 text-primary">
-              <Shield className="h-5 w-5" aria-hidden="true" />
+              {mfaChallengeToken ? (
+                <KeyRound className="h-5 w-5" aria-hidden="true" />
+              ) : (
+                <Shield className="h-5 w-5" aria-hidden="true" />
+              )}
             </div>
             <div>
-              <h1 className="text-xl font-bold text-foreground">Administrator Login</h1>
-              <p className="text-xs text-muted-foreground">Manage documents, employees, feedback, and usage.</p>
+              <h1 className="text-xl font-bold text-foreground">
+                {mfaChallengeToken ? "Administrator MFA Verification" : "Administrator Login"}
+              </h1>
+              <p className="text-xs text-muted-foreground">
+                {mfaChallengeToken
+                  ? "Enter your 6-digit authenticator code or one-time recovery code."
+                  : "Manage documents, employees, feedback, and usage."}
+              </p>
             </div>
           </div>
 
@@ -79,47 +119,82 @@ export function AdminLoginPage() {
             />
           )}
 
-          <form onSubmit={handleSubmit(onSubmit)} className="space-y-4" noValidate>
-            <div className="space-y-1.5">
-              <Label htmlFor="admin-email">Email address</Label>
-              <Input
-                id="admin-email"
-                type="email"
-                autoComplete="email"
-                placeholder="admin@company.com"
-                {...register("email")}
-              />
-              {errors.email && <p className="text-xs text-destructive">{errors.email.message}</p>}
-            </div>
-
-            <div className="space-y-1.5">
-              <Label htmlFor="admin-password">Password</Label>
-              <div className="relative">
+          {mfaChallengeToken ? (
+            <form onSubmit={onVerifyMfa} className="space-y-4" noValidate>
+              <div className="space-y-1.5">
+                <Label htmlFor="admin-mfa-code">Authenticator or Recovery Code</Label>
                 <Input
-                  id="admin-password"
-                  type={showPassword ? "text" : "password"}
-                  autoComplete="current-password"
-                  placeholder="Enter administrator password"
-                  className="pr-10"
-                  {...register("password")}
+                  id="admin-mfa-code"
+                  type="text"
+                  autoComplete="one-time-code"
+                  placeholder="123456 or XXXX-XXXX"
+                  value={mfaCode}
+                  onChange={(e) => setMfaCode(e.target.value)}
+                  required
                 />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword((prev) => !prev)}
-                  aria-label={showPassword ? "Hide password" : "Show password"}
-                  className="absolute inset-y-0 right-0 flex items-center px-3 text-muted-foreground hover:text-foreground"
-                >
-                  {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                </button>
               </div>
-              {errors.password && <p className="text-xs text-destructive">{errors.password.message}</p>}
-            </div>
 
-            <Button type="submit" className="w-full" disabled={isSubmitting}>
-              {isSubmitting && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
-              Sign In to Admin Console
-            </Button>
-          </form>
+              <Button type="submit" className="w-full" disabled={mfaSubmitting || !mfaCode.trim()}>
+                {mfaSubmitting && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+                Verify MFA Code
+              </Button>
+
+              <Button
+                type="button"
+                variant="outline"
+                className="w-full"
+                onClick={() => {
+                  setMfaChallengeToken(null);
+                  setMfaCode("");
+                  setServerError(null);
+                }}
+              >
+                Back to Password Login
+              </Button>
+            </form>
+          ) : (
+            <form onSubmit={handleSubmit(onSubmit)} className="space-y-4" noValidate>
+              <div className="space-y-1.5">
+                <Label htmlFor="admin-email">Email address</Label>
+                <Input
+                  id="admin-email"
+                  type="email"
+                  autoComplete="email"
+                  placeholder="admin@company.com"
+                  {...register("email")}
+                />
+                {errors.email && <p className="text-xs text-destructive">{errors.email.message}</p>}
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="admin-password">Password</Label>
+                <div className="relative">
+                  <Input
+                    id="admin-password"
+                    type={showPassword ? "text" : "password"}
+                    autoComplete="current-password"
+                    placeholder="Enter administrator password"
+                    className="pr-10"
+                    {...register("password")}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? "Hide password" : "Show password"}
+                    className="absolute inset-y-0 right-0 flex items-center px-3 text-muted-foreground hover:text-foreground"
+                  >
+                    {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+                {errors.password && <p className="text-xs text-destructive">{errors.password.message}</p>}
+              </div>
+
+              <Button type="submit" className="w-full" disabled={isSubmitting}>
+                {isSubmitting && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+                Sign In to Admin Console
+              </Button>
+            </form>
+          )}
 
           <p className="mt-6 text-center text-xs text-muted-foreground">
             Looking for company policy answers?{" "}

@@ -1,14 +1,18 @@
 import { useState } from "react";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Ban, Check, Copy, Loader2, RefreshCw, Search, UserPlus, Users } from "lucide-react";
+import { Ban, Check, Copy, Loader2, RefreshCw, Search, Trash2, UserPlus, Users } from "lucide-react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 import { EmptyState, ErrorBanner } from "@/components/StateFeedback";
 import { Badge, Button, Card, Dialog, Input, Label, Skeleton } from "@/components/ui";
 import { adminService } from "@/services/adminService";
 import { getFriendlyErrorMessage } from "@/services/apiClient";
-import type { AdminEmployeeApproveResponse, EmployeeLifecycleStatus } from "@/types/api";
+import type {
+  AdminEmployeeApproveResponse,
+  DataDeletionCountsOut,
+  EmployeeLifecycleStatus,
+} from "@/types/api";
 import { formatDateTime } from "@/utils/format";
 
 const approveSchema = z.object({
@@ -38,6 +42,11 @@ export function AdminEmployeesPage() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [issuedApproval, setIssuedApproval] = useState<AdminEmployeeApproveResponse | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [offboardTarget, setOffboardTarget] = useState<{
+    userId: string;
+    email: string;
+    preview: DataDeletionCountsOut;
+  } | null>(null);
 
   const form = useForm<z.infer<typeof approveSchema>>({
     resolver: zodResolver(approveSchema),
@@ -101,6 +110,32 @@ export function AdminEmployeesPage() {
     mutationFn: (userId: string) => adminService.reactivateEmployee(userId),
     onSuccess: () => {
       setActionError(null);
+      void queryClient.invalidateQueries({ queryKey: ["admin-employees"] });
+      void queryClient.invalidateQueries({ queryKey: ["admin-overview"] });
+    },
+    onError: (err) => setActionError(getFriendlyErrorMessage(err)),
+  });
+
+  const offboardPreviewMutation = useMutation({
+    mutationFn: ({ userId }: { userId: string; email: string }) =>
+      adminService.offboardEmployee(userId, { dry_run: true }),
+    onSuccess: (preview, vars) => {
+      setActionError(null);
+      setOffboardTarget({ userId: vars.userId, email: vars.email, preview });
+    },
+    onError: (err) => setActionError(getFriendlyErrorMessage(err)),
+  });
+
+  const offboardConfirmMutation = useMutation({
+    mutationFn: (userId: string) =>
+      adminService.offboardEmployee(userId, {
+        dry_run: false,
+        delete_neon_project: true,
+        anonymize_audit_metadata: true,
+      }),
+    onSuccess: () => {
+      setActionError(null);
+      setOffboardTarget(null);
       void queryClient.invalidateQueries({ queryKey: ["admin-employees"] });
       void queryClient.invalidateQueries({ queryKey: ["admin-overview"] });
     },
@@ -286,6 +321,19 @@ export function AdminEmployeesPage() {
                           Reactivate
                         </Button>
                       )}
+                      {(emp.status === "active" || emp.status === "suspended") && emp.user_id && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={offboardPreviewMutation.isPending}
+                          onClick={() =>
+                            offboardPreviewMutation.mutate({ userId: emp.user_id!, email: emp.email })
+                          }
+                        >
+                          <Trash2 className="h-3.5 w-3.5 text-destructive" aria-hidden="true" />
+                          Offboard
+                        </Button>
+                      )}
                     </div>
                   </td>
                 </tr>
@@ -294,6 +342,42 @@ export function AdminEmployeesPage() {
           </table>
         </Card>
       )}
+
+      {/* Permanent Employee Offboarding Dry-Run Preview Modal */}
+      <Dialog
+        open={offboardTarget !== null}
+        onClose={() => setOffboardTarget(null)}
+        title="Confirm Permanent Employee Offboarding"
+        description={offboardTarget?.email}
+      >
+        {offboardTarget && (
+          <div className="space-y-4 text-sm">
+            <p className="text-muted-foreground">
+              Dry-run preview of records to be permanently deleted across the employee&apos;s tenant database and control plane:
+            </p>
+            <ul className="space-y-1 rounded-lg border border-border bg-muted/30 p-3 text-xs">
+              <li>Conversations: {offboardTarget.preview.conversations}</li>
+              <li>Messages / Citations / Feedback: {offboardTarget.preview.messages} / {offboardTarget.preview.citations} / {offboardTarget.preview.feedback}</li>
+              <li>Permanent / Temporary / Notes: {offboardTarget.preview.permanent_memories} / {offboardTarget.preview.temporary_memories} / {offboardTarget.preview.private_notes}</li>
+              <li>Tenant DB Mapping / Neon Project: {offboardTarget.preview.neon_project_id || "None"}</li>
+            </ul>
+            <div className="flex justify-end gap-2">
+              <Button size="sm" variant="outline" onClick={() => setOffboardTarget(null)}>
+                Cancel
+              </Button>
+              <Button
+                size="sm"
+                variant="destructive"
+                disabled={offboardConfirmMutation.isPending}
+                onClick={() => offboardConfirmMutation.mutate(offboardTarget.userId)}
+              >
+                {offboardConfirmMutation.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                Permanently Delete &amp; Offboard
+              </Button>
+            </div>
+          </div>
+        )}
+      </Dialog>
 
       {/* One-Time Activation Code Reveal Modal */}
       <Dialog

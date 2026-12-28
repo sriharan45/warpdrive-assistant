@@ -24,6 +24,7 @@ from backend.config import BackendSettings, load_backend_settings
 from backend.document_routes import document_router
 from backend.lifespan import create_lifespan
 from backend.memory_routes import memory_router
+from backend.rate_limit import RateLimitUnavailableError
 from backend.routes import router
 from backend.schemas import ErrorResponse
 
@@ -137,6 +138,36 @@ async def _send_json_error(send: Send, status_code: int, detail: str, error_code
         }
     )
     await send({"type": "http.response.body", "body": body, "more_body": False})
+
+
+class ApiNoStoreCacheMiddleware:
+    """Ensure every HTTP response under `/api` (including CORS preflights) enforces Cache-Control: no-store."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        request_path = str(scope.get("path") or "")
+        if request_path != "/api" and not request_path.startswith("/api/"):
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_no_store(message: Message) -> None:
+            if message.get("type") == "http.response.start":
+                headers = [
+                    (name, value)
+                    for name, value in message.get("headers", [])
+                    if name.lower() != b"cache-control"
+                ]
+                headers.append((b"cache-control", b"no-store"))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_with_no_store)
 
 
 class RequestSizeLimitMiddleware:
@@ -275,6 +306,7 @@ def create_app(
         allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Content-Type", "Authorization", "X-Requested-With"],
     )
+    app.add_middleware(ApiNoStoreCacheMiddleware)
 
     @app.exception_handler(RequestValidationError)
     async def validation_exception_handler(_request: Request, exc: RequestValidationError) -> JSONResponse:
@@ -295,6 +327,15 @@ def create_app(
             error_code=_status_to_error_code(exc.status_code),
         ).model_dump()
         return JSONResponse(status_code=exc.status_code, content=payload, headers=exc.headers)
+
+    @app.exception_handler(RateLimitUnavailableError)
+    async def rate_limit_unavailable_handler(_request: Request, exc: RateLimitUnavailableError) -> JSONResponse:
+        logger.warning("Rate limiter unavailable: %s", type(exc).__name__)
+        payload = ErrorResponse(
+            detail="Security rate-limiting service is temporarily unavailable. Please retry shortly.",
+            error_code="service_unavailable",
+        ).model_dump()
+        return JSONResponse(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, content=payload)
 
     @app.exception_handler(Exception)
     async def unhandled_exception_handler(_request: Request, exc: Exception) -> JSONResponse:

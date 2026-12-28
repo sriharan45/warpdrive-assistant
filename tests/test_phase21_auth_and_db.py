@@ -113,6 +113,8 @@ class TestDatabaseAndAlembicMigrations(unittest.TestCase):
                         "document_blobs",
                         "employee_tenant_databases",
                         "tenant_provisioning_jobs",
+                        "admin_mfa_recovery_codes",
+                        "security_rate_limit_events",
                     },
                 )
 

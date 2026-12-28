@@ -10,6 +10,7 @@ import type {
   AdminOverviewResponse,
   AdminSafeSettingsResponse,
   AdminUsageResponse,
+  DataDeletionCountsOut,
   DocumentDeleteResponse,
   DocumentExtractedTextResponse,
   DocumentListResponse,
@@ -128,6 +129,24 @@ export const adminService = {
   reactivateEmployee(userId: string): Promise<AdminEmployeeRecord> {
     return apiRequest<AdminEmployeeRecord>(`/api/admin/employees/${userId}/reactivate`, {
       method: "POST",
+    });
+  },
+
+  offboardEmployee(
+    userId: string,
+    options: {
+      dry_run?: boolean;
+      delete_neon_project?: boolean;
+      anonymize_audit_metadata?: boolean;
+    } = {},
+  ): Promise<DataDeletionCountsOut> {
+    return apiRequest<DataDeletionCountsOut>(`/api/admin/employees/${userId}/offboard`, {
+      method: "POST",
+      body: {
+        dry_run: options.dry_run ?? true,
+        delete_neon_project: options.delete_neon_project ?? false,
+        anonymize_audit_metadata: options.anonymize_audit_metadata ?? true,
+      },
     });
   },
 

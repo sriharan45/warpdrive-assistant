@@ -530,3 +530,36 @@ class NeonManagementClient:
                 connection_uri=uri,
                 already_existed=False,
             )
+
+    def delete_project(self, project_id: str) -> bool:
+        """Permanently delete a dedicated employee Neon project idempotently (treats 404 as already removed)."""
+        cleaned = str(project_id or "").strip()
+        if not cleaned:
+            raise ValueError("Neon project_id cannot be empty.")
+        with self._build_http_client() as client:
+            try:
+                response = client.request("DELETE", f"/projects/{cleaned}")
+            except httpx.TimeoutException as exc:
+                raise NeonAPIError(
+                    f"Neon API timeout on DELETE /projects/{cleaned}.",
+                    retryable=True,
+                    project_id=cleaned,
+                ) from exc
+            except httpx.HTTPError as exc:
+                raise NeonAPIError(
+                    f"Neon API transport error: {type(exc).__name__}",
+                    retryable=True,
+                    project_id=cleaned,
+                ) from exc
+
+            if response.status_code == 404:
+                return False
+            if response.status_code >= 400:
+                retryable = response.status_code == 429 or response.status_code >= 500
+                raise NeonAPIError(
+                    f"Neon API HTTP {response.status_code} on DELETE /projects/{cleaned}.",
+                    status_code=response.status_code,
+                    retryable=retryable,
+                    project_id=cleaned,
+                )
+            return True

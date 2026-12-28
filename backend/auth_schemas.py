@@ -40,15 +40,17 @@ class LoginRequest(BaseModel):
 
 
 class LoginResponse(BaseModel):
-    """Authenticated session response; refresh token is delivered only in an HttpOnly cookie."""
+    """Authenticated session response (or Step-1 Admin MFA challenge); refresh token uses HttpOnly cookie."""
 
     model_config = ConfigDict(extra="forbid")
 
-    access_token: str
-    token_type: Literal["bearer"] = "bearer"
-    expires_in: int
-    user: UserSummary
+    access_token: str | None = None
+    token_type: Literal["bearer"] | None = "bearer"
+    expires_in: int = 0
+    user: UserSummary | None = None
     tenant_provisioning_status: str | None = None
+    mfa_required: bool = False
+    mfa_challenge_token: str | None = None
 
 
 class RefreshRequest(BaseModel):
@@ -271,3 +273,119 @@ class AdminEmployeeApproveResponse(BaseModel):
     activation_code: str
     expires_at: datetime
     notice: str
+
+
+class MfaVerifyRequest(BaseModel):
+    """Step-2 Admin login verification using TOTP or one-time recovery code."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    challenge_token: StrictStr = Field(..., min_length=16, max_length=2048)
+    code: StrictStr = Field(..., min_length=4, max_length=32)
+
+
+class MfaStatusResponse(BaseModel):
+    """Admin MFA enrollment state and remaining recovery codes count (never exposes secrets)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mfa_enabled: bool
+    enrolled_at: datetime | None = None
+    recovery_codes_remaining: int
+
+
+class MfaSetupResponse(BaseModel):
+    """One-time Admin TOTP provisioning secret and otpauth URI pending confirmation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    secret: str
+    otpauth_uri: str
+
+
+class MfaConfirmRequest(BaseModel):
+    """Confirm pending Admin TOTP secret using current password and authenticator code."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    current_password: StrictStr = Field(..., min_length=1, max_length=128)
+    code: StrictStr = Field(..., min_length=6, max_length=16)
+
+
+class MfaConfirmResponse(BaseModel):
+    """Returns MFA confirmation, newly rotated session token, and single-display recovery codes."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mfa_enabled: bool
+    recovery_codes: list[str]
+    session_invalidated: bool
+    access_token: str
+    token_type: Literal["bearer"] = "bearer"
+    expires_in: int
+    user: UserSummary
+
+
+class MfaCredentialActionRequest(BaseModel):
+    """Verify current password AND valid TOTP/recovery code before changing MFA settings."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    current_password: StrictStr = Field(..., min_length=1, max_length=128)
+    code: StrictStr = Field(..., min_length=4, max_length=32)
+
+
+class MfaDisableResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mfa_enabled: bool
+    session_invalidated: bool
+    access_token: str
+    token_type: Literal["bearer"] = "bearer"
+    expires_in: int
+    user: UserSummary
+
+
+class MfaRecoveryRegenerateResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    recovery_codes: list[str]
+    session_invalidated: bool
+    access_token: str
+    token_type: Literal["bearer"] = "bearer"
+    expires_in: int
+    user: UserSummary
+
+
+class DataDeletionCountsOut(BaseModel):
+    """Summary counts for dry-run or permanent employee data deletion across control and tenant DBs."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    dry_run: bool
+    already_deleted: bool = False
+    employee_id: uuid.UUID
+    conversations: int = 0
+    messages: int = 0
+    citations: int = 0
+    feedback: int = 0
+    permanent_memories: int = 0
+    temporary_memories: int = 0
+    private_notes: int = 0
+    usage_events: int = 0
+    refresh_tokens: int = 0
+    invitations: int = 0
+    tenant_provisioning_jobs: int = 0
+    tenant_mappings: int = 0
+    neon_project_id: str | None = None
+    neon_project_deleted: bool = False
+
+
+class AdminEmployeeOffboardRequest(BaseModel):
+    """Admin permanent offboarding & deletion controls (defaults safely to dry-run preview)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    dry_run: bool = True
+    delete_neon_project: bool = False
+    anonymize_audit_metadata: bool = True

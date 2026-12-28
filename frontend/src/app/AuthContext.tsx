@@ -63,6 +63,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const logout = useCallback(async () => {
     try {
       await authService.logout();
+    } catch {
+      // Clear local credentials and cached data even when backend logout fails.
     } finally {
       clearClientSession(null);
     }

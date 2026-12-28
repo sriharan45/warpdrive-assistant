@@ -17,7 +17,7 @@ from backend.embeddings import create_embedding_provider
 from backend.llm_provider import create_llm_provider
 from backend.memory_classifier import MemoryClassifier
 from backend.neon_client import NeonManagementClient
-from backend.security import LoginRateLimiter, SlidingWindowRateLimiter
+from backend.rate_limit import DistributedLoginRateLimiter, DistributedSlidingWindowLimiter
 from backend.storage import CloudflareR2Storage, LocalDocumentStorage, NeonDocumentStorage
 from backend.temporary_memory_service import TemporaryMemoryService
 from backend.tenant_provisioning_service import TenantProvisioningDispatcher, TenantProvisioningService
@@ -87,17 +87,25 @@ def create_lifespan(
         app.state.db_engine = None
         app.state.db_session_factory = None
         app.state.db_error = None
-        app.state.login_rate_limiter = LoginRateLimiter(
+        app.state.login_rate_limiter = DistributedLoginRateLimiter(
             max_attempts=resolved_settings.login_max_attempts,
             window_seconds=resolved_settings.login_window_seconds,
+            session_factory_provider=lambda: getattr(app.state, "db_session_factory", None),
         )
-        app.state.chat_rate_limiter = SlidingWindowRateLimiter(
+        app.state.chat_rate_limiter = DistributedSlidingWindowLimiter(
             max_requests=resolved_settings.chat_rate_limit_max_requests,
             window_seconds=resolved_settings.chat_rate_limit_window_seconds,
+            session_factory_provider=lambda: getattr(app.state, "db_session_factory", None),
         )
-        app.state.employee_check_rate_limiter = SlidingWindowRateLimiter(
+        app.state.employee_check_rate_limiter = DistributedSlidingWindowLimiter(
             max_requests=30,
             window_seconds=60,
+            session_factory_provider=lambda: getattr(app.state, "db_session_factory", None),
+        )
+        app.state.memory_rate_limiter = DistributedSlidingWindowLimiter(
+            max_requests=60,
+            window_seconds=60,
+            session_factory_provider=lambda: getattr(app.state, "db_session_factory", None),
         )
         app.state.invitation_delivery = DevelopmentInvitationDelivery(
             expose_url=resolved_settings.expose_dev_invite_url

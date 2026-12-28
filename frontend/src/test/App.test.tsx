@@ -486,6 +486,12 @@ describe("WarpDrive Assistant Frontend", () => {
           { status: 200 },
         );
       }
+      if (url.endsWith("/api/auth/admin/mfa/status")) {
+        return new Response(
+          JSON.stringify({ mfa_enabled: false, enrolled_at: null, recovery_codes_remaining: 0 }),
+          { status: 200 },
+        );
+      }
       if (url.includes("/api/admin/settings")) {
         return new Response(
           JSON.stringify({
@@ -1400,5 +1406,290 @@ describe("WarpDrive Assistant Frontend", () => {
     await waitFor(() => expect(screen.getByText("No memories saved yet")).toBeInTheDocument());
     expect(memoryFetchCount).toBe(2);
     expect(screen.getByLabelText(/Save a permanent memory/i)).toBeInTheDocument();
+  });
+
+  it("isolates React Query cache across account switch and failed logout", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/auth/refresh")) {
+        return new Response(
+          JSON.stringify({ access_token: "emp-a-jwt", token_type: "bearer", expires_in: 900 }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/api/auth/me")) {
+        return new Response(
+          JSON.stringify({
+            id: "emp-a",
+            email: "a@warp.test",
+            full_name: "Employee A",
+            role: "employee",
+            is_active: true,
+            created_at: "2026-12-02T00:00:00Z",
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/api/auth/logout")) {
+        return new Response(null, { status: 500 });
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(["employee-conversations"], { items: [{ id: "conv-a" }], total: 1 });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <AuthProvider>
+          <SecuritySessionActions />
+        </AuthProvider>
+      </QueryClientProvider>,
+    );
+
+    await screen.findByText("Authenticated test employee");
+    await user.click(screen.getByRole("button", { name: /Sign out test session/i }));
+    await waitFor(() => expect(screen.getByText("Signed out")).toBeInTheDocument());
+    expect(queryClient.getQueryData(["employee-conversations"])).toBeUndefined();
+  });
+
+  it("supports two-step Admin MFA login challenge and Admin Settings enrollment + offboarding preview", async () => {
+    const user = userEvent.setup();
+    let mfaEnabled = false;
+    let offboardDryRunSeen = false;
+    let offboardConfirmed = false;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      const bodyObj = init?.body ? JSON.parse(String(init.body)) : {};
+      if (url.endsWith("/api/auth/refresh")) {
+        return new Response(null, { status: 401 });
+      }
+      if (url.endsWith("/api/auth/login")) {
+        return new Response(
+          JSON.stringify({
+            access_token: null,
+            token_type: null,
+            expires_in: 0,
+            user: null,
+            mfa_required: true,
+            mfa_challenge_token: "challenge-token-1234567890",
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/api/auth/mfa/verify")) {
+        return new Response(
+          JSON.stringify({
+            access_token: "admin-mfa-jwt",
+            token_type: "bearer",
+            expires_in: 900,
+            mfa_required: false,
+            user: {
+              id: "adm-1",
+              email: "admin@warp.test",
+              full_name: "Alice Admin",
+              role: "admin",
+              is_active: true,
+              created_at: "2026-12-02T00:00:00Z",
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/api/admin/overview")) {
+        return new Response(
+          JSON.stringify({
+            total_employees: 1,
+            active_employees: 1,
+            suspended_employees: 0,
+            pending_activation_employees: 0,
+            total_documents: 1,
+            indexed_documents: 1,
+            failed_documents: 0,
+            total_questions: 1,
+            helpful_feedback_count: 1,
+            unhelpful_feedback_count: 0,
+            recent_activity: [],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/api/auth/admin/mfa/status")) {
+        return new Response(
+          JSON.stringify({
+            mfa_enabled: mfaEnabled,
+            enrolled_at: mfaEnabled ? "2026-12-28T08:00:00Z" : null,
+            recovery_codes_remaining: mfaEnabled ? 8 : 0,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/api/auth/admin/mfa/setup")) {
+        return new Response(
+          JSON.stringify({
+            secret: "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP",
+            otpauth_uri: "otpauth://totp/WarpDrive%20Assistant:admin%40warp.test?secret=JBSWY3DPEHPK3PXP",
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/api/auth/admin/mfa/confirm")) {
+        mfaEnabled = true;
+        return new Response(
+          JSON.stringify({
+            mfa_enabled: true,
+            recovery_codes: ["ABCD-EFGH", "IJKL-MNOP"],
+            session_invalidated: true,
+            access_token: "admin-mfa-rotated-jwt",
+            token_type: "bearer",
+            expires_in: 900,
+            user: {
+              id: "adm-1",
+              email: "admin@warp.test",
+              full_name: "Alice Admin",
+              role: "admin",
+              is_active: true,
+              created_at: "2026-12-02T00:00:00Z",
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/api/admin/settings")) {
+        return new Response(
+          JSON.stringify({
+            llm_provider: "gemini",
+            gemini_model: "gemini-3.5-flash-lite",
+            gemini_configured: true,
+            llm_ready: true,
+            embedding_provider: "deterministic",
+            embedding_model: "blake2b-ngram-hash-768",
+            embedding_dimension: 768,
+            document_storage_provider: "neon_db",
+            r2_configured: false,
+            max_upload_file_bytes: 15728640,
+            chunk_size: 500,
+            chunk_overlap: 100,
+            rag_top_k: 5,
+            rag_min_similarity: 0.15,
+            rag_max_context_chars: 4000,
+            max_output_tokens: 768,
+            gemini_timeout_seconds: 20,
+            chat_max_question_chars: 2000,
+            chat_rate_limit_max_requests: 20,
+            chat_rate_limit_window_seconds: 60,
+            tinylm_loaded: false,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/api/admin/employees?")) {
+        return new Response(
+          JSON.stringify({
+            items: offboardConfirmed
+              ? []
+              : [
+                  {
+                    id: "user:u-off-1",
+                    user_id: "u-off-1",
+                    invitation_id: null,
+                    email: "offboard@warp.invalid",
+                    full_name: "Offboard Synthetic",
+                    status: "active",
+                    is_active: true,
+                    has_activation_code: false,
+                    expires_at: null,
+                    created_at: "2026-12-02T00:00:00Z",
+                    last_login_at: null,
+                  },
+                ],
+            total: offboardConfirmed ? 0 : 1,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/api/admin/employees/u-off-1/offboard")) {
+        if (bodyObj.dry_run) {
+          offboardDryRunSeen = true;
+          return new Response(
+            JSON.stringify({
+              dry_run: true,
+              already_deleted: false,
+              employee_id: "u-off-1",
+              conversations: 2,
+              messages: 4,
+              citations: 1,
+              feedback: 1,
+              permanent_memories: 1,
+              temporary_memories: 1,
+              private_notes: 0,
+              usage_events: 2,
+              refresh_tokens: 1,
+              invitations: 1,
+              tenant_provisioning_jobs: 1,
+              tenant_mappings: 1,
+              neon_project_id: "proj-synth-offboard",
+              neon_project_deleted: false,
+            }),
+            { status: 200 },
+          );
+        }
+        offboardConfirmed = true;
+        return new Response(
+          JSON.stringify({
+            dry_run: false,
+            already_deleted: false,
+            employee_id: "u-off-1",
+            conversations: 2,
+            messages: 4,
+            citations: 1,
+            feedback: 1,
+            permanent_memories: 1,
+            temporary_memories: 1,
+            private_notes: 0,
+            usage_events: 2,
+            refresh_tokens: 1,
+            invitations: 1,
+            tenant_provisioning_jobs: 1,
+            tenant_mappings: 1,
+            neon_project_id: "proj-synth-offboard",
+            neon_project_deleted: true,
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    renderAppAt(["/login/admin"]);
+    await user.type(screen.getByLabelText(/Email address/i), "admin@warp.test");
+    await user.type(screen.getByLabelText(/^Password$/i), "AdminStrong123");
+    await user.click(screen.getByRole("button", { name: /Sign In to Admin Console/i }));
+
+    await waitFor(() =>
+      expect(screen.getByText(/Administrator MFA Verification/i)).toBeInTheDocument(),
+    );
+    await user.type(screen.getByLabelText(/Authenticator or Recovery Code/i), "123456");
+    await user.click(screen.getByRole("button", { name: /Verify MFA Code/i }));
+    await waitFor(() => expect(screen.getByText(/Workspace Overview/i)).toBeInTheDocument());
+
+    await user.click(screen.getByRole("link", { name: /^Settings$/i }));
+    await user.click(await screen.findByRole("button", { name: /Enroll Authenticator MFA/i }));
+    await waitFor(() =>
+      expect(screen.getByText("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP")).toBeInTheDocument(),
+    );
+    await user.type(screen.getByLabelText(/Current Password/i), "AdminStrong123");
+    await user.type(screen.getByLabelText(/6-Digit Authenticator Code/i), "654321");
+    await user.click(screen.getByRole("button", { name: /Verify & Enable MFA/i }));
+    await waitFor(() => expect(screen.getByText("ABCD-EFGH")).toBeInTheDocument());
+    await user.click(screen.getByRole("button", { name: /I Have Saved These Codes/i }));
+
+    await user.click(screen.getByRole("link", { name: /^Employees$/i }));
+    await user.click(await screen.findByRole("button", { name: /^Offboard$/i }));
+    await waitFor(() => expect(screen.getByText(/proj-synth-offboard/i)).toBeInTheDocument());
+    expect(offboardDryRunSeen).toBe(true);
+    await user.click(screen.getByRole("button", { name: /Permanently Delete & Offboard/i }));
+    await waitFor(() => expect(offboardConfirmed).toBe(true));
   });
 });

@@ -680,14 +680,15 @@ def reindex_document(
 def delete_document(
     request: Request,
     document_id: uuid.UUID,
+    permanent: bool = Query(default=False),
     admin_user: User = Depends(require_admin),
     session: Session = Depends(get_db_session),
 ) -> DocumentDeleteResponse:
-    """Mark document deleted, delete all associated chunks, and remove stored raw file."""
+    """Mark document deleted (or permanently purge row/chunks/blob when permanent=true)."""
     storage = _get_storage_or_503(request)
 
     doc = session.scalar(select(Document).where(Document.id == document_id))
-    if doc is None or doc.status == "deleted":
+    if doc is None or (doc.status == "deleted" and not permanent):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
 
     removed_result = session.execute(delete(DocumentChunk).where(DocumentChunk.document_id == doc.id))
@@ -716,10 +717,14 @@ def delete_document(
             detail="Failed to delete stored document binary.",
         ) from exc
 
+    doc_id = doc.id
+    if permanent:
+        session.delete(doc)
+
     session.commit()
 
     return DocumentDeleteResponse(
         deleted=True,
-        id=doc.id,
+        id=doc_id,
         chunks_removed=chunks_removed,
     )

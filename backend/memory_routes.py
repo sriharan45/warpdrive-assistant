@@ -46,6 +46,18 @@ def _require_memory_enabled(request: Request) -> BackendSettings:
     return settings
 
 
+def _enforce_memory_rate_limit(request: Request, user_id: uuid.UUID) -> None:
+    limiter = getattr(request.app.state, "memory_rate_limiter", None)
+    if limiter is not None:
+        allowed, retry_after = limiter.allow_request(f"memory:{user_id}")
+        if not allowed:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many memory requests. Please wait before retrying.",
+                headers={"Retry-After": str(retry_after)},
+            )
+
+
 @contextmanager
 def _lease_tenant_clients(
     request: Request,
@@ -135,6 +147,7 @@ def list_my_memories(
 ) -> MemoryListResponse:
     """List the authenticated employee's own permanent and temporary memories from their tenant DB."""
     settings = _require_memory_enabled(request)
+    _enforce_memory_rate_limit(request, current_user.id)
     with _lease_tenant_clients(request, session, current_user.id) as tenant:
         records: list[MemoryRecordOut] = []
 
@@ -181,6 +194,7 @@ def create_my_memory(
 ) -> MemoryRecordOut:
     """Explicitly save a permanent or temporary memory strictly inside the employee's tenant DB."""
     settings = _require_memory_enabled(request)
+    _enforce_memory_rate_limit(request, current_user.id)
     with _lease_tenant_clients(request, session, current_user.id) as tenant:
         if body.category == "temporary":
             temp_svc = _get_temp_service(request, settings)
@@ -368,6 +382,7 @@ def delete_my_memory(
 ) -> MemoryDeleteResponse:
     """Delete a temporary or permanent memory strictly inside the employee's tenant DB."""
     settings = _require_memory_enabled(request)
+    _enforce_memory_rate_limit(request, current_user.id)
     with _lease_tenant_clients(request, session, current_user.id) as tenant:
         temp_svc = _get_temp_service(request, settings)
 

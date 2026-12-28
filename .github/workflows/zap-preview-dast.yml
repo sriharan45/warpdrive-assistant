@@ -1,0 +1,50 @@
+name: OWASP ZAP Preview DAST Baseline
+
+on:
+  workflow_dispatch:
+    inputs:
+      preview_target_url:
+        description: "Isolated Render Preview URL ONLY (never Production)"
+        required: true
+        default: "https://warpdrive-assistant-preview.onrender.com"
+
+permissions:
+  contents: read
+
+jobs:
+  zap-preview-baseline:
+    name: owasp-zap-preview-baseline
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Guard against targeting Production URL
+        run: |
+          TARGET="${{ github.event.inputs.preview_target_url }}"
+          if [[ "$TARGET" == "https://warpdrive-assistant.onrender.com"* || "$TARGET" == *"warpdrive-assistant-web.vercel.app"* || "$TARGET" == *"warpdrive-assistant-frontend.vercel.app"* ]]; then
+            echo "ERROR: Refusing to run DAST against Production URL ($TARGET)."
+            exit 1
+          fi
+          curl -sfS --max-time 90 "$TARGET/health/live"
+
+      - name: Run OWASP ZAP Baseline Scan against Preview
+        uses: zaproxy/action-baseline@v0.14.0
+        with:
+          target: "${{ github.event.inputs.preview_target_url }}"
+          cmd_options: "-I"
+          allow_issue_writing: false
+          fail_action: false
+
+      - name: Upload OWASP ZAP baseline artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: owasp-zap-preview-baseline-report
+          path: |
+            report_html.html
+            report_json.json
+            report_md.md
+          if-no-files-found: ignore
+          retention-days: 30
