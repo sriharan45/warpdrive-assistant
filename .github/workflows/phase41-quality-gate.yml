@@ -79,7 +79,7 @@ jobs:
         env:
           PYTHONPATH: .
         run: |
-          python -m pytest -q tests/test_backend.py::TestBackendLifecycleAndMockedAPI::test_11_request_body_replay_preserves_chunked_messages
+          python -m pytest -q tests/test_phase28_remediation.py::TestPhase64RequestBodyReplay::test_request_body_replay_preserves_chunked_messages
 
       - name: Install frontend dependencies
         working-directory: frontend
