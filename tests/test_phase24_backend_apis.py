@@ -492,6 +492,94 @@ class TestPhase24BackendAPIs(unittest.TestCase):
             "Analytics must not materialize complete Document ORM rows.",
         )
 
+    def test_04_employee_summary_uses_sql_counts_and_preserves_invitation_filters(self) -> None:
+        admin_tok = self._login("admin@warpdrive.test", "AdminStrongPass123")
+        h_admin = {"Authorization": f"Bearer {admin_tok}"}
+        now = utcnow()
+
+        with self.app.state.db_session_factory() as s:
+            active_emp = User(
+                email="registered@warpdrive.test",
+                password_hash=hash_password("RegisteredEmployee123"),
+                full_name="Registered Employee",
+                role="employee",
+                is_active=True,
+            )
+            suspended_emp = User(
+                email="suspended@warpdrive.test",
+                password_hash=hash_password("SuspendedEmployee123"),
+                full_name="Suspended Employee",
+                role="employee",
+                is_active=False,
+            )
+            s.add_all([active_emp, suspended_emp])
+            s.flush()
+
+            invitation_cases = (
+                ("Pending@warpdrive.test", now + timedelta(days=2), None, None, 0, None),
+                ("pending@warpdrive.test", now + timedelta(days=3), None, None, 0, None),
+                ("registered@warpdrive.test", now + timedelta(days=2), None, None, 0, None),
+                ("expired@warpdrive.test", now - timedelta(days=1), None, None, 0, None),
+                ("revoked@warpdrive.test", now + timedelta(days=2), None, now, 0, None),
+                ("locked@warpdrive.test", now + timedelta(days=2), None, None, 0, now),
+                ("failed@warpdrive.test", now + timedelta(days=2), None, None, 5, None),
+                ("accepted@warpdrive.test", now + timedelta(days=2), now, None, 0, None),
+            )
+            for index, (email, expires_at, accepted_at, revoked_at, failed_attempts, locked_at) in enumerate(
+                invitation_cases,
+                start=1,
+            ):
+                s.add(
+                    Invitation(
+                        email=email,
+                        token_hash=f"{index:064x}",
+                        invited_by=self.admin_id,
+                        expires_at=expires_at,
+                        accepted_at=accepted_at,
+                        revoked_at=revoked_at,
+                        failed_attempts=failed_attempts,
+                        locked_at=locked_at,
+                    )
+                )
+            s.commit()
+
+        statements: list[str] = []
+
+        def capture_sql(_conn, _cursor, statement, _parameters, _context, _executemany) -> None:
+            statements.append(statement.lower().replace('"', ""))
+
+        engine = self.app.state.db_engine
+        event.listen(engine, "before_cursor_execute", capture_sql)
+        try:
+            response = self.client.get("/api/admin/overview", headers=h_admin)
+        finally:
+            event.remove(engine, "before_cursor_execute", capture_sql)
+
+        self.assertEqual(response.status_code, 200, response.text)
+        payload = response.json()
+        self.assertEqual(payload["active_employees"], 1)
+        self.assertEqual(payload["suspended_employees"], 1)
+        self.assertEqual(payload["pending_activation_employees"], 1)
+        self.assertEqual(payload["total_employees"], 3)
+
+        user_aggregate_queries = [
+            sql for sql in statements if "from users" in sql and "group by" in sql
+        ]
+        invitation_aggregate_queries = [
+            sql for sql in statements if "from invitations" in sql and "count(" in sql
+        ]
+        self.assertTrue(any("users.is_active" in sql for sql in user_aggregate_queries))
+        self.assertTrue(any("not exists" in sql for sql in invitation_aggregate_queries))
+        self.assertTrue(any("count(distinct" in sql for sql in invitation_aggregate_queries))
+        self.assertFalse(
+            any("select users.email" in sql for sql in user_aggregate_queries),
+            "Employee summary must not fetch employee email values into Python.",
+        )
+        self.assertFalse(
+            any("select invitations.id as invitations_id" in sql for sql in invitation_aggregate_queries),
+            "Employee summary must not materialize Invitation ORM rows.",
+        )
+
 
 
 if __name__ == "__main__":
