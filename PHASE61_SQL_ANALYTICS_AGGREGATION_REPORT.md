@@ -25,4 +25,4 @@ The Admin Analytics API previously selected every `UsageEvent` and every `Docume
 
 ## Validation
 
-The required pull-request quality gate, dependency/static security scans, CodeQL, and specialized employee-memory regressions must pass before merge. Live analytics smoke checks will remain read-only.
+The protected product-quality workflow now explicitly executes the new Phase 61 analytics regression by pytest node ID in addition to its normal backend/frontend gates. Dependency/static security scans, CodeQL, and specialized employee-memory regressions must also pass before merge. Live analytics smoke checks will remain read-only.
