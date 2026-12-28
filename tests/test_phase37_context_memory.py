@@ -192,5 +192,116 @@ class TestPhase37ContextMemory(unittest.TestCase):
         self.assertEqual(settings.memory_api_daily_calls_global_limit, 100)
 
 
+    def test_temporary_memory_expiry_boundary_and_employee_scoped_cleanup(self) -> None:
+        """Expired rows disappear at expires_at; cleanup only deletes the selected employee's rows."""
+        service = TemporaryMemoryService(
+            default_retention_days=30,
+            default_top_k=5,
+            cleanup_on_read=False,
+        )
+        created_at = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+
+        with self.factory() as session:
+            alice_expiring = service.create_memory(
+                session,
+                employee_id=self.employee_a_id,
+                memory_content="Alice's synthetic task reaches its exact expiry boundary.",
+                memory_type="task",
+                duration_days=1,
+                now=created_at,
+            )
+            alice_future = service.create_memory(
+                session,
+                employee_id=self.employee_a_id,
+                memory_content="Alice's separate synthetic task remains active.",
+                memory_type="task",
+                duration_days=2,
+                now=created_at,
+            )
+            bob_expiring = service.create_memory(
+                session,
+                employee_id=self.employee_b_id,
+                memory_content="Bob's synthetic task reaches its exact expiry boundary.",
+                memory_type="task",
+                duration_days=1,
+                now=created_at,
+            )
+            session.commit()
+
+            expiry = alice_expiring.expires_at
+            self.assertEqual(expiry, bob_expiring.expires_at)
+
+            # One microsecond before expiry, Alice's first task is still visible.
+            before_expiry = service.list_memories(
+                session,
+                employee_id=self.employee_a_id,
+                now=expiry - timedelta(microseconds=1),
+            )
+            before_ids = {item.id for item in before_expiry}
+            self.assertIn(alice_expiring.id, before_ids)
+            self.assertIn(alice_future.id, before_ids)
+
+            # At the exact expiry boundary, reads exclude the row (expires_at must be > now).
+            # Cleanup is disabled for this service instance so the test can prove the row
+            # remains stored until the physical cleanup operation runs.
+            at_expiry = service.list_memories(
+                session,
+                employee_id=self.employee_a_id,
+                now=expiry,
+            )
+            at_expiry_ids = {item.id for item in at_expiry}
+            self.assertNotIn(alice_expiring.id, at_expiry_ids)
+            self.assertIn(alice_future.id, at_expiry_ids)
+            self.assertEqual(
+                session.query(TenantTemporaryMemory)
+                .filter(TenantTemporaryMemory.id == alice_expiring.id)
+                .count(),
+                1,
+            )
+
+            # A's cleanup at expires_at deletes exactly A's expired row and leaves B's
+            # equally-expired row untouched.
+            deleted_alice = service.cleanup_expired_memories(
+                session,
+                employee_id=self.employee_a_id,
+                now=expiry,
+            )
+            session.commit()
+            self.assertEqual(deleted_alice, 1)
+            self.assertEqual(
+                session.query(TenantTemporaryMemory)
+                .filter(TenantTemporaryMemory.id == alice_expiring.id)
+                .count(),
+                0,
+            )
+            self.assertEqual(
+                session.query(TenantTemporaryMemory)
+                .filter(TenantTemporaryMemory.id == alice_future.id)
+                .count(),
+                1,
+            )
+            self.assertEqual(
+                session.query(TenantTemporaryMemory)
+                .filter(TenantTemporaryMemory.id == bob_expiring.id)
+                .count(),
+                1,
+            )
+
+            # B's row is removed only when B's own tenant-scoped cleanup runs.
+            deleted_bob = service.cleanup_expired_memories(
+                session,
+                employee_id=self.employee_b_id,
+                now=expiry,
+            )
+            session.commit()
+            self.assertEqual(deleted_bob, 1)
+            self.assertEqual(
+                session.query(TenantTemporaryMemory)
+                .filter(TenantTemporaryMemory.id == bob_expiring.id)
+                .count(),
+                0,
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
