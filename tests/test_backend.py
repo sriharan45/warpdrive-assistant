@@ -387,7 +387,7 @@ class TestBackendLifecycleAndMockedAPI(unittest.TestCase):
             self.assertEqual(cfg.allowed_origins, ("http://localhost:4173", "https://app.example.com"))
 
 
-    def test_08_request_body_replay_preserves_chunked_messages(self) -> None:
+    def test_11_request_body_replay_preserves_chunked_messages(self) -> None:
         async def run_direct_asgi() -> tuple[list[tuple[bytes, bool]], list[dict]]:
             delivered: list[tuple[bytes, bool]] = []
             sent_messages: list[dict] = []
