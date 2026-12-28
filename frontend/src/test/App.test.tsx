@@ -1454,6 +1454,15 @@ describe("WarpDrive Assistant Frontend", () => {
   });
 
   it("supports two-step Admin MFA login challenge and Admin Settings enrollment + offboarding preview", async () => {
+    const controlledInputWarnings: string[] = [];
+    const originalConsoleError = console.error;
+    vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
+      if (String(args[0]).includes("uncontrolled input to be controlled")) {
+        controlledInputWarnings.push(args.map(String).join(" "));
+      }
+      originalConsoleError(...args);
+    });
+
     const user = userEvent.setup();
     let mfaEnabled = false;
     let offboardDryRunSeen = false;
@@ -1670,6 +1679,7 @@ describe("WarpDrive Assistant Frontend", () => {
     await waitFor(() =>
       expect(screen.getByText(/Administrator MFA Verification/i)).toBeInTheDocument(),
     );
+    expect(controlledInputWarnings).toEqual([]);
     await user.type(screen.getByLabelText(/Authenticator or Recovery Code/i), "123456");
     await user.click(screen.getByRole("button", { name: /Verify MFA Code/i }));
     await waitFor(() => expect(screen.getByText(/Workspace Overview/i)).toBeInTheDocument());
