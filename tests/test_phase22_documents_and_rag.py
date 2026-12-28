@@ -18,7 +18,7 @@ from alembic import command as alembic_command
 from alembic.config import Config as AlembicConfig
 import docx
 from fastapi.testclient import TestClient
-import fitz
+import pymupdf
 import httpx
 from pypdf import PdfWriter
 from sqlalchemy import delete, inspect, select
@@ -68,7 +68,7 @@ from backend.storage import (
 
 
 def _make_synthetic_pdf(pages_text: list[str]) -> bytes:
-    doc = fitz.open()
+    doc = pymupdf.open()
     try:
         for text in pages_text:
             page = doc.new_page()
@@ -353,7 +353,7 @@ class TestPhase22ExtractionChunkingAndEmbeddings(unittest.TestCase):
         self.assertEqual(pdf_pages[1].page_number, 2)
 
         # Fallback to pypdf if PyMuPDF fails
-        with patch("fitz.open", side_effect=RuntimeError("mock fitz failure")):
+        with patch("pymupdf.open", side_effect=RuntimeError("mock pymupdf failure")):
             fallback_pages = extract_pdf_pages(pdf_bytes)
         self.assertEqual(len(fallback_pages), 2)
         self.assertEqual(fallback_pages[0].extractor, "pypdf")
