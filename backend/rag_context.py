@@ -60,7 +60,26 @@ def _escape_untrusted_xml(text: str) -> str:
 
 
 def _normalize_for_dedup(text: str) -> str:
-    return re.sub(r"\s+", " ", text.strip().lower())
+    collapsed = re.sub(r"\s+", " ", text.strip().lower())
+    return collapsed.rstrip(" .,:;")
+
+
+def _is_redundant_chunk(
+    norm_text: str,
+    seen_hashes: set[str],
+    seen_normalized_texts: list[str],
+) -> bool:
+    """Return True for exact normalized duplicates or near-exact subset copies."""
+    norm_hash = hashlib.sha256(norm_text.encode("utf-8")).hexdigest()
+    if norm_hash in seen_hashes:
+        return True
+    # Only drop a strict subset when it represents virtually the entire chunk verbatim (>= 40 chars)
+    # so legitimate overlapping sliding chunks (e.g., 100-char sentence overlaps) remain distinct.
+    if len(norm_text) >= 40:
+        for existing in seen_normalized_texts:
+            if norm_text in existing:
+                return True
+    return False
 
 
 def build_rag_context(
@@ -90,6 +109,7 @@ def build_rag_context(
         )
 
     seen_content_hashes: set[str] = set()
+    seen_normalized_texts: list[str] = []
     included: list[RetrievedChunk] = []
     citations: list[CitationItem] = []
     blocks: list[str] = []
@@ -97,8 +117,9 @@ def build_rag_context(
     total_chars = 0
 
     for chunk in retrieved_chunks:
-        norm_hash = hashlib.sha256(_normalize_for_dedup(chunk.content).encode("utf-8")).hexdigest()
-        if norm_hash in seen_content_hashes:
+        norm_text = _normalize_for_dedup(chunk.content)
+        norm_hash = hashlib.sha256(norm_text.encode("utf-8")).hexdigest()
+        if _is_redundant_chunk(norm_text, seen_content_hashes, seen_normalized_texts):
             continue
 
         if len(included) >= max_chunks:
@@ -125,6 +146,7 @@ def build_rag_context(
             continue
 
         seen_content_hashes.add(norm_hash)
+        seen_normalized_texts.append(norm_text)
         blocks.append(block)
         included.append(chunk)
         total_chars += separator_len + len(block)
