@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 import os
 from pathlib import Path
 import sys
@@ -15,7 +16,7 @@ from alembic import command as alembic_command
 from alembic.config import Config as AlembicConfig
 from fastapi.testclient import TestClient
 import httpx
-from sqlalchemy import select
+from sqlalchemy import event, select
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.schema import CreateTable
 
@@ -49,9 +50,11 @@ from backend.models import (
     MessageCitation,
     UsageEvent,
     User,
+    utcnow,
 )
 from backend.rag_answer import NO_EVIDENCE_RESPONSE, RAG_SYSTEM_PROMPT, run_rag_answer_pipeline
 from backend.security import SlidingWindowRateLimiter, hash_password
+from backend.tenant_models import TenantConversation, TenantMessage
 from tests.tenant_test_helpers import TEST_TENANT_ENCRYPTION_KEY, seed_test_tenant_databases
 from backend.storage import build_safe_storage_key
 
@@ -435,6 +438,8 @@ class TestPhase23EmployeeAndAdminChatAPI(unittest.TestCase):
             )
             s.add_all([admin, emp_a, emp_b])
             s.flush()
+            self.emp_a_id = emp_a.id
+            self.emp_b_id = emp_b.id
 
             doc = Document(
                 title="Leave Policy 2025",
@@ -725,6 +730,68 @@ class TestPhase23EmployeeAndAdminChatAPI(unittest.TestCase):
         self.assertEqual(s["timeout_count"], 1)
         self.assertEqual(s["rate_limited_count"], 1)
         self.assertEqual(s["success_count"], 1)
+
+    def test_02_admin_conversation_message_counts_are_aggregated_without_n_plus_one(self) -> None:
+        admin_tok = self._login("admin@warpdrive.test", "AdminStrong123")
+        h_admin = {"Authorization": f"Bearer {admin_tok}"}
+        params = {"employee_id": str(self.emp_a_id), "include_deleted": "true"}
+
+        # Warm the lazy tenant connection through the real protected endpoint.
+        warm_response = self.client.get("/api/admin/conversations", headers=h_admin, params=params)
+        self.assertEqual(warm_response.status_code, 200, warm_response.text)
+
+        manager = self.app.state.tenant_client_manager
+        tenant_clients = manager._cache[str(self.emp_a_id)]
+        now = utcnow()
+        with tenant_clients.session_factory() as tenant_session:
+            for message_count in (1, 2, 3):
+                updated_at = now - timedelta(minutes=4 - message_count)
+                conversation = TenantConversation(
+                    employee_id=self.emp_a_id,
+                    title=f"Synthetic admin conversation {message_count}",
+                    created_at=updated_at,
+                    updated_at=updated_at,
+                )
+                tenant_session.add(conversation)
+                tenant_session.flush()
+                for message_index in range(message_count):
+                    tenant_session.add(
+                        TenantMessage(
+                            conversation_id=conversation.id,
+                            role="user",
+                            content=f"Synthetic message {message_count}-{message_index}",
+                            created_at=updated_at,
+                        )
+                    )
+            tenant_session.commit()
+
+        statements: list[str] = []
+
+        def capture_sql(_conn, _cursor, statement, _parameters, _context, _executemany) -> None:
+            statements.append(statement.lower().replace('"', ""))
+
+        event.listen(tenant_clients.engine, "before_cursor_execute", capture_sql)
+        try:
+            response = self.client.get("/api/admin/conversations", headers=h_admin, params=params)
+        finally:
+            event.remove(tenant_clients.engine, "before_cursor_execute", capture_sql)
+
+        self.assertEqual(response.status_code, 200, response.text)
+        payload = response.json()
+        self.assertEqual(payload["total"], 3)
+        self.assertEqual([item["message_count"] for item in payload["items"]], [3, 2, 1])
+
+        message_count_queries = [
+            sql for sql in statements
+            if "from tenant_messages" in sql and "count(" in sql
+        ]
+        self.assertEqual(
+            len(message_count_queries),
+            1,
+            "Message counts must be fetched in one tenant SQL statement, not one round-trip per conversation.",
+        )
+        self.assertIn("tenant_messages.conversation_id = tenant_conversations.id", message_count_queries[0])
+
 
 
 if __name__ == "__main__":
