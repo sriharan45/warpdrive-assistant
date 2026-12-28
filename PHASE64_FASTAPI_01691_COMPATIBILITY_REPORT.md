@@ -1,6 +1,6 @@
 # Phase 64 — FastAPI 0.169.1 Compatibility Update
 
-**Status:** Dependency constraint update prepared on an isolated branch; pull-request validation pending.
+**Status:** Merged into master as PR #60 on 2026-12-28; Render Production deployment verified live.
 
 ## Changes
 
@@ -15,12 +15,11 @@
 - The project's existing runtime constraints include Pydantic 2.x, Uvicorn 0.x, and HTTPX 0.x. The application uses FastAPI's standard routing and TestClient paths; the complete CI suite will test their interaction with the new version.
 - FastAPI's own versioning guidance explains that releases below 1.0 may contain breaking changes in MINOR releases, recommends pinning to a tested minor line, and advises not to pin Starlette independently. The upper bound is therefore <0.170.0 rather than <1.0.0. https://fastapi.tiangolo.com/deployment/versions/
 
-## Validation
+## Verified validation
 
-The protected pull-request gates must pass: complete backend and frontend product quality, authentication/CSRF, tenant isolation, employee memory, Admin SQL aggregation regressions, PDF ingestion, dependency and static security scans, and Python plus JavaScript/TypeScript CodeQL.
-
-After merge, Render Production auto-deploy will be monitored. Startup, /health/live, and recent app logs must be healthy before the phase is considered complete.
-
-## Scope and safety
+- PR #60 merged as `1db2ad7c2aa9ea8e408b34c941c1f705cf93b9ca`.
+- All seven required PR-head checks passed, including the protected production-quality gate, backend regressions, npm/Python security scans, and Python plus JavaScript/TypeScript CodeQL.
+- Render Production deployment `dep-dcp5pbp5efls73fma08g` reached `live`; the application started successfully and `/health/live` returned HTTP 200.
+- FastAPI is constrained to the tested 0.169.1 minor line in both runtime requirements files.## Scope and safety
 
 Only the FastAPI constraints in the full and Render requirements files and this report are changed. No application code, schema, database data, user records, secrets, environment variables, privacy flags, deployment configuration, or paid services are changed.
