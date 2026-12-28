@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
 from datetime import datetime
 from typing import Any
 import uuid
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from backend.auth_dependencies import require_admin
@@ -229,50 +228,84 @@ def get_admin_analytics(
     _admin_user: User = Depends(require_admin),
     session: Session = Depends(get_db_session),
 ) -> AdminAnalyticsResponse:
-    """Compute Recharts-ready time series and breakdowns strictly from recorded DB rows."""
+    """Compute analytics in SQL so response size does not dictate ORM row materialization."""
     _total_emp, active_emp, suspended_emp, pending_emp = _count_employee_states(session)
 
-    usage_rows = session.scalars(
-        select(UsageEvent).order_by(UsageEvent.created_at.asc())
+    # Keep day boundaries in UTC on PostgreSQL. SQLite stores the test timestamps as
+    # naive UTC values, so DATE(created_at) is equivalent for the local test database.
+    dialect_name = session.get_bind().dialect.name
+    day_bucket = (
+        func.date(func.timezone("UTC", UsageEvent.created_at))
+        if dialect_name == "postgresql"
+        else func.date(UsageEvent.created_at)
+    )
+    daily_rows = session.execute(
+        select(
+            day_bucket.label("day"),
+            func.count(UsageEvent.id).label("questions"),
+            func.avg(UsageEvent.latency_ms).label("avg_latency_ms"),
+        )
+        .group_by(day_bucket)
+        .order_by(day_bucket.desc())
+        .limit(30)
     ).all()
-
-    daily_counts: dict[str, int] = defaultdict(int)
-    daily_latencies: dict[str, list[int]] = defaultdict(list)
-    provider_buckets: dict[tuple[str, str], list[UsageEvent]] = defaultdict(list)
-
-    for ev in usage_rows:
-        day_str = ensure_utc(ev.created_at).strftime("%Y-%m-%d")
-        daily_counts[day_str] += 1
-        daily_latencies[day_str].append(int(ev.latency_ms))
-        provider_buckets[(ev.provider, ev.model_name)].append(ev)
-
     questions_per_day = [
         QuestionsPerDayPoint(
-            date=day,
-            questions=daily_counts[day],
-            avg_latency_ms=round(sum(daily_latencies[day]) / len(daily_latencies[day]), 1)
-            if daily_latencies[day]
+            date=str(row.day),
+            questions=int(row.questions),
+            avg_latency_ms=round(float(row.avg_latency_ms), 1)
+            if row.avg_latency_ms is not None
             else None,
         )
-        for day in sorted(daily_counts.keys())[-30:]
+        for row in reversed(daily_rows)
     ]
 
-    provider_usage: list[ProviderUsagePoint] = []
-    for (prov_name, mod_name), ev_list in sorted(provider_buckets.items()):
-        lats = [e.latency_ms for e in ev_list]
-        provider_usage.append(
-            ProviderUsagePoint(
-                provider=prov_name,
-                model_name=mod_name,
-                requests=len(ev_list),
-                success_count=sum(1 for e in ev_list if e.status == "success"),
-                no_evidence_count=sum(1 for e in ev_list if e.status == "no_evidence"),
-                error_count=sum(1 for e in ev_list if e.status in {"error", "rate_limited", "timeout"}),
-                avg_latency_ms=round(sum(lats) / len(lats), 1) if lats else None,
-                total_input_tokens=sum(int(e.input_tokens or 0) for e in ev_list),
-                total_output_tokens=sum(int(e.output_tokens or 0) for e in ev_list),
+    success_count = func.coalesce(
+        func.sum(case((UsageEvent.status == "success", 1), else_=0)), 0
+    )
+    no_evidence_count = func.coalesce(
+        func.sum(case((UsageEvent.status == "no_evidence", 1), else_=0)), 0
+    )
+    error_count = func.coalesce(
+        func.sum(
+            case(
+                (UsageEvent.status.in_(("error", "rate_limited", "timeout")), 1),
+                else_=0,
             )
+        ),
+        0,
+    )
+    provider_rows = session.execute(
+        select(
+            UsageEvent.provider.label("provider"),
+            UsageEvent.model_name.label("model_name"),
+            func.count(UsageEvent.id).label("requests"),
+            success_count.label("success_count"),
+            no_evidence_count.label("no_evidence_count"),
+            error_count.label("error_count"),
+            func.avg(UsageEvent.latency_ms).label("avg_latency_ms"),
+            func.coalesce(func.sum(UsageEvent.input_tokens), 0).label("total_input_tokens"),
+            func.coalesce(func.sum(UsageEvent.output_tokens), 0).label("total_output_tokens"),
         )
+        .group_by(UsageEvent.provider, UsageEvent.model_name)
+        .order_by(UsageEvent.provider.asc(), UsageEvent.model_name.asc())
+    ).all()
+    provider_usage = [
+        ProviderUsagePoint(
+            provider=row.provider,
+            model_name=row.model_name,
+            requests=int(row.requests),
+            success_count=int(row.success_count or 0),
+            no_evidence_count=int(row.no_evidence_count or 0),
+            error_count=int(row.error_count or 0),
+            avg_latency_ms=round(float(row.avg_latency_ms), 1)
+            if row.avg_latency_ms is not None
+            else None,
+            total_input_tokens=int(row.total_input_tokens or 0),
+            total_output_tokens=int(row.total_output_tokens or 0),
+        )
+        for row in provider_rows
+    ]
 
     helpful_fb = int(
         session.scalar(
@@ -287,14 +320,21 @@ def get_admin_analytics(
         or 0
     )
 
-    docs = session.scalars(select(Document)).all()
     status_counts = {"indexed": 0, "failed": 0, "processing": 0, "uploaded": 0, "deleted": 0}
+    for row in session.execute(
+        select(Document.status, func.count(Document.id)).group_by(Document.status)
+    ).all():
+        if row[0] in status_counts:
+            status_counts[row[0]] = int(row[1])
+
     type_counts = {"pdf": 0, "docx": 0, "txt": 0}
-    for d in docs:
-        if d.status in status_counts:
-            status_counts[d.status] += 1
-        if d.status != "deleted" and d.file_type in type_counts:
-            type_counts[d.file_type] += 1
+    for row in session.execute(
+        select(Document.file_type, func.count(Document.id))
+        .where(Document.status != "deleted")
+        .group_by(Document.file_type)
+    ).all():
+        if row[0] in type_counts:
+            type_counts[row[0]] = int(row[1])
 
     return AdminAnalyticsResponse(
         questions_per_day=questions_per_day,
