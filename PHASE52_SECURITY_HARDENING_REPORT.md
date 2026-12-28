@@ -200,3 +200,64 @@ The connected Vercel team remains on Hobby. The post-deployment rolling 24-hour 
 - Render Preview branch/configuration is verified through the connected Render integration.
 - The Preview branch change and GitHub workflow dispatch were not performed by the connected tools in this session; the available Render service actions do not expose an existing service's Git-branch update, and the GitHub connection exposes workflow GET/read operations but no workflow-dispatch operation.
 - The external penetration test and Gemini data-processing/billing approval remain external prerequisites. Automated scans and internal testing are not substitutes for those approvals.
+
+---
+
+## 8. Render Preview Deployment & Upgraded OpenAPI ZAP Retest — December 28, 2026
+
+This section supersedes Section 7.3's pending Preview/ZAP status.
+
+### 8.1 Render Preview Deployment (`warpdrive-assistant-preview` ONLY)
+
+- **Service ID:** `srv-dcicvcmgekts73ekei10`
+- **Branch:** Changed from `feature/phase52-security-hardening` to **`master`** (saved and verified after reload)
+- **Auto-Deploy:** **Off** (disabled)
+- **Manual Deploy ID:** `dep-dcp3hj6c6qcc73a2dh80`
+- **Deployed Commit SHA:** `e81d749d5ca5c8649efbdfaf93ccd4fbd5dae21f` (`e81d749`)
+- **Status:** `Deploy succeeded | Live` (`3m 14s`)
+- **Startup Logs:** Clean PostgreSQL startup with no errors (`Application startup complete.`, `Uvicorn running on http://0.0.0.0:10000`, `==> Your service is live`).
+- **Independent Live HTTPS Verification (`https://warpdrive-assistant-preview.onrender.com`):**
+  - `GET /health/live` → HTTP `200`, `Strict-Transport-Security: max-age=31536000; includeSubDomains`, `Cache-Control: None`, `{"status":"alive"}`
+  - `GET /health/ready` → HTTP `200`, `Strict-Transport-Security: max-age=31536000; includeSubDomains`, `Cache-Control: None`, `{"status":"ok","model_loaded":false,"ready":true,"detail":null}`
+  - `GET /` → HTTP `404`, `Strict-Transport-Security: max-age=31536000; includeSubDomains`, `Cache-Control: None`
+  - `GET /api/auth/me` → HTTP `401`, `Strict-Transport-Security: max-age=31536000; includeSubDomains`, `Cache-Control: no-store`
+- No Production services, environment variables, secrets, or Vercel frontends were modified.
+
+### 8.2 Upgraded OpenAPI OWASP ZAP Preview DAST (`52276652116`)
+
+- **Workflow:** `OWASP ZAP Preview DAST Baseline` (`.github/workflows/zap-preview-dast.yml`)
+- **Run ID / URL:** [`52276652116`](https://github.com/sriharan45/warpdrive-assistant/actions/runs/52276652116) (Run `#2`, Job `161666468629`)
+- **Branch / Workflow Commit:** `master` / `7a03cc4`
+- **Target Input:** `https://warpdrive-assistant-preview.onrender.com` (Preview ONLY; Production guard enabled)
+- **Conclusion:** **`success`** (Total duration: `2m 0s`; job duration: `1m 37s`)
+- **OpenAPI Coverage Summary:**
+  - Total OpenAPI paths discovered: **`53` (`58` HTTP operations)**
+  - Safe non-destructive paths imported (`GET`/`HEAD`/`OPTIONS`): **`26` (`26` operations)**
+  - Unauthenticated route discovery: **Yes** (`40` URLs scanned in OpenAPI scan + `3` URLs in root baseline scan)
+  - Authenticated vulnerability testing: **Not included** (requires dedicated synthetic Preview credentials)
+  - Destructive methods (`POST`/`PATCH`/`DELETE`): **Excluded** from unauthenticated scan
+
+#### Artifacts Uploaded (3)
+
+| Artifact Name | Artifact ID | Size |
+|---|---|---:|
+| `owasp-zap-preview-openapi-meta` | `18043265050` | `50.6 KB` (`51,788` bytes) |
+| `zap-baseline-root` | `18042457379` | `16.2 KB` |
+| `zap-openapi-readonly` | `18040199841` | `26.3 KB` (`26,904` bytes) |
+
+#### Alert Summary (from ZAP Job Logs)
+
+- **HSTS `[10035]`:** **RESOLVED** — explicitly `PASS` in **both** the root baseline scan and the OpenAPI read-only scan.
+- **Root baseline scan (`zap-baseline.py`, 3 URLs):** `FAIL-NEW: 0 | WARN-NEW: 1 | PASS: 67`
+  - `WARN-NEW: Storable and Cacheable Content [10049] x 1` (`/` — `404 Not Found`, non-sensitive API root)
+- **OpenAPI read-only scan (`zap-api-scan.py`, 40 URLs):** `FAIL-NEW: 0 | WARN-NEW: 2 | PASS: 118`
+  - `WARN-NEW: X-Content-Type-Options Header Missing [10021] x 4` (`/health/ready`, `/health/live`, `/health`, `/api/model/status` — all `200 OK`)
+  - `WARN-NEW: Cross-Origin-Resource-Policy Header Missing or Invalid [90004] x 4` (`/health/live`, `/health/ready`, `/health`, `/api/model/status` — all `200 OK`)
+
+*(ZAP CLI logs report rule counts as `FAIL-NEW`/`WARN-NEW`/`PASS`; full High/Medium/Low/Informational severity tables are preserved inside the uploaded artifact archives. Follow-up candidate for a small separate hardening PR: adding `X-Content-Type-Options: nosniff` and `Cross-Origin-Resource-Policy: same-site` in `SecurityHeadersMiddleware`.)*
+
+### 8.3 Remaining External Prerequisites (Unchanged)
+
+1. **Independent external penetration test** ([`docs/PHASE52_PENETRATION_TESTING_SCOPE.md`](docs/PHASE52_PENETRATION_TESTING_SCOPE.md)) — not yet executed.
+2. **Gemini paid billing & ZDR/DPA approval** ([`docs/PHASE52_GEMINI_PRIVACY_DATAFLOW.md`](docs/PHASE52_GEMINI_PRIVACY_DATAFLOW.md)) — real employee PII remains blocked while all four privacy flags remain `false`.
+3. **Admin MFA enrollment** — real Production Admin enrollment to be completed directly by the project owner (after optional synthetic Preview click-through).
