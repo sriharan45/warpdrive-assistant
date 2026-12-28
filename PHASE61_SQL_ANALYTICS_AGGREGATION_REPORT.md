@@ -1,6 +1,8 @@
 # Phase 61 — SQL-Based Admin Analytics Aggregation
 
-**Status:** Implementation prepared; pull-request CI validation pending.  
+**Status:** Merged and deployed to Render production.  
+**PR:** [#54](https://github.com/sriharan45/warpdrive-assistant/pull/54)  
+**Merge commit:** `55e54940ef8283189baef200ab47d5c1ba1de3a7`  
 **Base:** `master` at Phase 60 squash merge `f745bad97044e003188a1e31a37a559c6f4cb20a`.
 
 ## Problem
@@ -25,4 +27,4 @@ The Admin Analytics API previously selected every `UsageEvent` and every `Docume
 
 ## Validation
 
-The protected product-quality workflow now explicitly executes the new Phase 61 analytics regression by pytest node ID in addition to its normal backend/frontend gates. Dependency/static security scans, CodeQL, and specialized employee-memory regressions must also pass before merge. Live analytics smoke checks will remain read-only.
+The protected product-quality workflow executed the Phase 61 analytics regression by pytest node ID; the product-quality gate, dependency/static security scans, CodeQL (Python and JavaScript/TypeScript), and employee-memory regression workflow all passed on the synchronized PR head. The corresponding master push checks also passed. Render deployment `dep-dcp56oeq1p3s73dss1t0` for merge commit `55e54940ef8283189baef200ab47d5c1ba1de3a7` reached `live` status. The service's configured deployment health-check path is `/health/live`; no separate manual HTTP smoke result is recorded.
