@@ -226,21 +226,151 @@ def _build_retrieval_query(question: str, history: list[ConversationTurn]) -> st
 
 
 _LEAVE_POLICY_RETRIEVAL_RE = re.compile(
-    r"\b(?:leave|pto|paid\s+time\s+off|time\s+off|vacation|holiday)\b",
+    r"\b(?:leave|pto|paid\s+time\s+off|time\s+off|vacation|holiday|holidays)\b",
+    re.IGNORECASE,
+)
+_LEAVE_BALANCE_INTENT_RE = re.compile(
+    r"\b(?:how\s+many|balance|balances|accru(?:e|es|ed|al|ing)|entitle(?:d|ment|ments)?|"
+    r"allowance|allowances|carry\s*over|carryover|unused|expir(?:e|es|ed|y|ation)|remaining|"
+    r"per\s+(?:calendar\s+)?year|parental|maternity|paternity|bereavement|casual\s+leave)\b",
+    re.IGNORECASE,
+)
+_LEAVE_APPLICATION_INTENT_RE = re.compile(
+    r"\b(?:apply|applying|application|submit|submitting|submission|portal|scotty|"
+    r"procedure|procedures|steps?|workflow|book(?:ing)?\s+leave|"
+    r"how\s+(?:do|to|can|should)\s+(?:i|we|employees?)\s+(?:apply|submit|request|book|take\s+leave))\b",
+    re.IGNORECASE,
+)
+_LEAVE_NOTICE_APPROVAL_INTENT_RE = re.compile(
+    r"\b(?:notice|advance|how\s+early|how\s+far|beforehand|approv(?:e|ed|es|al|er|ing)|"
+    r"who\s+approves|planned\s+leave|teammates?|client)\b",
+    re.IGNORECASE,
+)
+_LEAVE_EXPLICIT_DATE_RE = re.compile(
+    r"\b(?:20\d{2}-\d{2}-\d{2}|\d{1,2}(?:st|nd|rd|th)?\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|"
+    r"apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|"
+    r"nov(?:ember)?|dec(?:ember)?)\s+20\d{2}|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b",
+    re.IGNORECASE,
+)
+_WEEKEND_HOLIDAY_INTENT_RE = re.compile(
+    r"\b(?:saturday|sunday|weekly\s+holiday|weekends?)\b",
+    re.IGNORECASE,
+)
+_SICK_REPORTING_INTENT_RE = re.compile(
+    r"\b(?:unplanned\s+absence|medical\s+certificate|doctor(?:'s)?\s+note|headache|stomach(?:\s+ache)?|"
+    r"fever|cough|cold|migraine|unwell|ill|illness|emergency|before\s+10(?::00)?|"
+    r"log\s+sick|hr\s+portal)\b",
+    re.IGNORECASE,
+)
+_SICK_TERM_RE = re.compile(r"\bsick(?:\s+leave|\s+days?)?\b", re.IGNORECASE)
+_ATTENDANCE_HOURS_INTENT_RE = re.compile(
+    r"\b(?:working\s+hours?|office\s+hours?|shift\s+hours?|weekly\s+holidays?|non[-\s]?working\s+days?)\b",
     re.IGNORECASE,
 )
 
 
-def _enrich_leave_policy_query(query: str) -> str:
-    """Expand leave searches toward notice and application rules, not only PTO balances."""
-    if not _LEAVE_POLICY_RETRIEVAL_RE.search(query or ""):
-        return query
-    return (
-        f"{query}\n"
-        "planned leave notice requirement advance notice notify teammates and client "
-        "four times number of leave days how to apply for leave Scotty app Leave section "
-        "Leave Portal Apply Leave request submission approval workflow"
-    )
+def _classify_leave_query_intents(text: str) -> set[str]:
+    """Classify a query into leave-balance, application, notice/approval, sick/attendance, or general."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return {"general"}
+
+    intents: set[str] = set()
+    has_leave = bool(_LEAVE_POLICY_RETRIEVAL_RE.search(cleaned))
+    has_sick_reporting = bool(_SICK_REPORTING_INTENT_RE.search(cleaned))
+    has_sick_term = bool(_SICK_TERM_RE.search(cleaned))
+    has_balance = bool(_LEAVE_BALANCE_INTENT_RE.search(cleaned))
+    has_apply = bool(_LEAVE_APPLICATION_INTENT_RE.search(cleaned))
+    has_notice = bool(_LEAVE_NOTICE_APPROVAL_INTENT_RE.search(cleaned))
+    has_date = bool(_LEAVE_EXPLICIT_DATE_RE.search(cleaned))
+    has_weekend = bool(_WEEKEND_HOLIDAY_INTENT_RE.search(cleaned))
+    has_attendance_hours = bool(_ATTENDANCE_HOURS_INTENT_RE.search(cleaned))
+
+    if has_sick_reporting or (
+        has_sick_term
+        and (
+            not has_balance
+            or has_apply
+            or bool(re.search(r"\b(?:can\s+i\s+take|notify|log|report)\b", cleaned, re.IGNORECASE))
+        )
+    ):
+        intents.add("sick_attendance")
+
+    if has_apply:
+        intents.add("leave_application")
+
+    if has_notice or (has_leave and has_date and not has_sick_reporting):
+        intents.add("leave_notice_approval")
+
+    if has_attendance_hours or (has_leave and has_weekend):
+        intents.add("attendance_hours")
+
+    if (has_leave or (has_sick_term and has_balance)) and not (
+        intents & {"leave_application", "leave_notice_approval", "sick_attendance"}
+    ):
+        intents.add("leave_balance")
+
+    if not intents:
+        intents.add("general")
+    return intents
+
+
+def _enrich_leave_policy_query_with_meta(
+    query: str,
+    *,
+    intent_text: str | None = None,
+) -> tuple[str, bool]:
+    """Apply targeted, intent-aware query enrichment while keeping short PTO/policy queries intact.
+
+    Returns ``(enriched_query, expand_top_k)`` where ``expand_top_k`` is True only when
+    multi-clause application, notice/approval, or unplanned sick-reporting evidence is needed.
+    """
+    basis = (intent_text or "").strip() if intent_text else ""
+    if basis and (
+        _LEAVE_POLICY_RETRIEVAL_RE.search(basis)
+        or _SICK_REPORTING_INTENT_RE.search(basis)
+        or _SICK_TERM_RE.search(basis)
+        or _ATTENDANCE_HOURS_INTENT_RE.search(basis)
+        or _LEAVE_APPLICATION_INTENT_RE.search(basis)
+        or _LEAVE_NOTICE_APPROVAL_INTENT_RE.search(basis)
+    ):
+        intents = _classify_leave_query_intents(basis)
+    else:
+        intents = _classify_leave_query_intents(query)
+
+    expansions: list[str] = []
+    if "leave_notice_approval" in intents and "leave_application" in intents:
+        expansions.append(
+            "planned leave advance notice notify teammates and client four times number of leave days "
+            "Scotty app Leave Portal Apply Leave approval workflow"
+        )
+    elif "leave_notice_approval" in intents:
+        expansions.append(
+            "planned leave notice requirement advance notice notify teammates and client "
+            "four times number of leave days approval workflow"
+        )
+    elif "leave_application" in intents:
+        expansions.append(
+            "how to apply for leave Scotty app Leave section Leave Portal Apply Leave submit request"
+        )
+
+    if "sick_attendance" in intents:
+        expansions.append(
+            "sick leave unplanned absence illness direct manager HR Portal before 10:00 AM medical certificate"
+        )
+    elif "attendance_hours" in intents and _LEAVE_POLICY_RETRIEVAL_RE.search(basis or query):
+        expansions.append("Attendance Working Hours weekly holiday non-working days")
+
+    expand_top_k = bool(intents & {"leave_application", "leave_notice_approval", "sick_attendance"})
+    if not expansions:
+        return query, expand_top_k
+    return f"{query}\n{' '.join(expansions)}", expand_top_k
+
+
+def _enrich_leave_policy_query(query: str, *, intent_text: str | None = None) -> str:
+    """Apply intent-aware leave enrichment without diluting concise PTO balance or policy queries."""
+    enriched, _ = _enrich_leave_policy_query_with_meta(query, intent_text=intent_text)
+    return enriched
 
 
 def _extract_requested_leave_date(question: str):
@@ -420,7 +550,11 @@ _UNIT_CANONICAL: dict[str, str] = {
 }
 
 _TIME_RE = re.compile(r"\b(\d{1,2}:\d{2})(?:\s*(?:am|pm))?\b", re.IGNORECASE)
-_CURRENCY_RE = re.compile(r"(?:\$|usd\s*|inr\s*)(\d+(?:,\d{3})*(?:\.\d+)?)\b", re.IGNORECASE)
+_CURRENCY_RE = re.compile(r"(?:\$|₹|usd\s*|inr\s*|rs\.?\s*)(\d+(?:,\d{3})*(?:\.\d+)?)\b", re.IGNORECASE)
+_SUFFIX_CURRENCY_RE = re.compile(
+    r"\b(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:usd|inr|dollars?|rupees?)\b",
+    re.IGNORECASE,
+)
 _PERCENT_RE = re.compile(r"\b(\d+(?:\.\d+)?)\s*%")
 _QTY_UNIT_RE = re.compile(
     r"\b(\d+(?:\.\d+)?|" + "|".join(_NUMBER_WORDS.keys()) + r")"
@@ -541,6 +675,8 @@ def _extract_policy_claims(text: str) -> list[tuple[str, str]]:
     masked = _TIME_RE.sub(" ", text)
     for m in _CURRENCY_RE.finditer(masked):
         claims.append(("currency", _normalize_num_token(m.group(1))))
+    for m in _SUFFIX_CURRENCY_RE.finditer(masked):
+        claims.append(("currency", _normalize_num_token(m.group(1))))
     for m in _PERCENT_RE.finditer(masked):
         claims.append(("percent", _normalize_num_token(m.group(1))))
     for m in _QTY_UNIT_RE.finditer(masked):
@@ -588,7 +724,7 @@ def _chunk_supports_claim(claim: tuple[str, str], chunk_text: str) -> bool:
 
     lowered = chunk_text.lower()
     if kind == "currency":
-        return any(tok in lowered for tok in ("$", "usd", "inr", "dollar", "rupee", "cap", "limit", "stipend", "meal", "hotel"))
+        return any(tok in lowered for tok in ("$", "₹", "rs.", "usd", "inr", "dollar", "rupee", "cap", "limit", "stipend", "meal", "hotel"))
     if kind == "percent":
         return "%" in lowered or "percent" in lowered
     if kind == "days":
@@ -869,6 +1005,29 @@ def _select_supporting_citations(
     claim_unit_supporters: list[set[int]] = []
     has_specific_claims = False
 
+    def _append_uncovered_clause_supporters(covered_indices: set[int]) -> None:
+        if not covered_indices:
+            return
+        covered_tokens = set().union(*(chunk_tokens[i] for i in covered_indices))
+        covered_bigrams = set().union(*(chunk_bigrams[i] for i in covered_indices))
+        uncovered_tokens = s_tokens - covered_tokens
+        uncovered_bigrams = s_bigrams - covered_bigrams
+        if not uncovered_tokens and not uncovered_bigrams:
+            return
+        scored_extra: list[tuple[int, int]] = []
+        for idx in range(len(chunks)):
+            if idx in covered_indices:
+                continue
+            tok_hits = len(uncovered_tokens & chunk_tokens[idx])
+            bigram_hits = len(uncovered_bigrams & chunk_bigrams[idx])
+            if tok_hits >= 2 or bigram_hits >= 1:
+                scored_extra.append((idx, tok_hits + 2 * bigram_hits))
+        if scored_extra:
+            max_extra = max(score for _, score in scored_extra)
+            claim_unit_supporters.append(
+                {idx for idx, score in scored_extra if score == max_extra}
+            )
+
     for sent in sentences:
         s_claims = _extract_policy_claims(sent)
         s_tokens = _distinctive_tokens(sent)
@@ -876,6 +1035,7 @@ def _select_supporting_citations(
 
         if s_claims:
             has_specific_claims = True
+            numeric_winners: set[int] = set()
             for claim in s_claims:
                 candidates = _supporting_chunk_indices_for_claim(
                     claim, chunks, allow_arithmetic_sum=allow_arithmetic_sum
@@ -884,6 +1044,7 @@ def _select_supporting_citations(
                     continue
                 if not s_tokens:
                     claim_unit_supporters.append(set(candidates))
+                    numeric_winners.update(candidates)
                     continue
 
                 scored = [
@@ -906,6 +1067,9 @@ def _select_supporting_citations(
                     if not direct_match:
                         winners = set(candidates)
                 claim_unit_supporters.append(winners)
+                numeric_winners.update(winners)
+
+            _append_uncovered_clause_supporters(numeric_winners)
             continue
 
         if s_tokens or s_bigrams:
@@ -919,9 +1083,9 @@ def _select_supporting_citations(
                     scored_non_num.append((idx, tok_hits + 2 * bigram_hits))
             if scored_non_num:
                 max_non_num = max(score for _, score in scored_non_num)
-                claim_unit_supporters.append(
-                    {idx for idx, score in scored_non_num if score == max_non_num}
-                )
+                non_num_winners = {idx for idx, score in scored_non_num if score == max_non_num}
+                claim_unit_supporters.append(non_num_winners)
+                _append_uncovered_clause_supporters(non_num_winners)
 
     if claim_unit_supporters:
         # Build minimal claim-covering citation set so chunks that only overlap on an already-covered
@@ -1306,9 +1470,11 @@ def run_rag_answer_pipeline(
         effective_min_similarity = max(effective_min_similarity, float(semantic_min_similarity))
 
     retrieval_query = _build_retrieval_query(question, history)
-    retrieval_query = _enrich_leave_policy_query(retrieval_query)
-    is_leave_policy_question = bool(_LEAVE_POLICY_RETRIEVAL_RE.search(question or ""))
-    retrieval_top_k = max(top_k, 8) if is_leave_policy_question else top_k
+    retrieval_query, needs_expanded_leave_k = _enrich_leave_policy_query_with_meta(
+        retrieval_query,
+        intent_text=question,
+    )
+    retrieval_top_k = max(top_k, 8) if needs_expanded_leave_k else top_k
     retriever = VectorRetriever(embedding_provider)
     retrieved = retriever.retrieve(
         session,
