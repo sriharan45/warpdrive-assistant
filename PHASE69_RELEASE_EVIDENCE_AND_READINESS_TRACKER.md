@@ -8,6 +8,7 @@ Record the completed Phase 64–68 dependency and frontend migrations, their pro
 
 ## Completed phases
 
+- Phase 57 — PR #50, deterministic temporary-memory expiry boundary and employee-scoped cleanup coverage, merge `d408029`.
 - Phase 64 — PR #60, FastAPI 0.169.1, merge `1db2ad7`.
 - Phase 65 — PR #62, Testing Library jest-dom 8.0.0, merge `0eb6a10`.
 - Phase 66 — PR #63, CPU-only local PyTorch 2.16.0, merge `1108b6a`.
@@ -41,6 +42,7 @@ All phases passed their required current-base pull-request checks. Phase 68 also
 ## Files updated
 
 - This Phase 69 tracker.
+- Phase 57 retention test report: corrected the stale pending status and recorded PR #50 merge/CI evidence while preserving the Production wall-clock cleanup limitation.
 - Phase 64–68 compatibility/migration reports with actual merge, CI and deployment evidence.
 - README technology stack version rows.
 - `PROJECT_KNOWLEDGE_BASE.md` current release handover section.
