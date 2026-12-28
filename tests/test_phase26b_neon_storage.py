@@ -20,7 +20,7 @@ from alembic import command as alembic_command
 from alembic.config import Config as AlembicConfig
 import docx
 from fastapi.testclient import TestClient
-import fitz
+import pymupdf
 from sqlalchemy import event, func, inspect, select
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import SQLAlchemyError
@@ -56,7 +56,7 @@ from backend.storage import (
 
 
 def _make_synthetic_pdf(pages_text: list[str]) -> bytes:
-    doc = fitz.open()
+    doc = pymupdf.open()
     try:
         for text in pages_text:
             page = doc.new_page()
