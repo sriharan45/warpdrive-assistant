@@ -109,7 +109,7 @@ jobs:
 
       - name: Upload combined OpenAPI & ZAP metadata artifacts
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: owasp-zap-preview-openapi-meta
           path: |
