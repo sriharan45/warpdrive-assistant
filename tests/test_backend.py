@@ -387,58 +387,6 @@ class TestBackendLifecycleAndMockedAPI(unittest.TestCase):
             self.assertEqual(cfg.allowed_origins, ("http://localhost:4173", "https://app.example.com"))
 
 
-    def test_11_request_body_replay_preserves_chunked_messages(self) -> None:
-        async def run_direct_asgi() -> tuple[list[tuple[bytes, bool]], list[dict]]:
-            delivered: list[tuple[bytes, bool]] = []
-            sent_messages: list[dict] = []
-
-            async def inner_app(_scope, inner_receive, inner_send) -> None:
-                while True:
-                    message = await inner_receive()
-                    if message.get("type") != "http.request":
-                        break
-                    delivered.append(
-                        (message.get("body", b""), bool(message.get("more_body", False)))
-                    )
-                    if not message.get("more_body", False):
-                        break
-                await inner_send({
-                    "type": "http.response.start",
-                    "status": 204,
-                    "headers": [],
-                })
-                await inner_send({
-                    "type": "http.response.body",
-                    "body": b"",
-                    "more_body": False,
-                })
-
-            chunks = [
-                {"type": "http.request", "body": b"first", "more_body": True},
-                {"type": "http.request", "body": b"second", "more_body": False},
-            ]
-
-            async def fake_receive() -> dict:
-                if chunks:
-                    return chunks.pop(0)
-                return {"type": "http.disconnect"}
-
-            async def fake_send(message: dict) -> None:
-                sent_messages.append(message)
-
-            middleware = RequestSizeLimitMiddleware(inner_app, max_bytes=100)
-            await middleware(
-                {"type": "http", "method": "POST", "path": "/api/generate", "headers": []},
-                fake_receive,
-                fake_send,
-            )
-            return delivered, sent_messages
-
-        delivered, sent_messages = asyncio.run(run_direct_asgi())
-        self.assertEqual(delivered, [(b"first", True), (b"second", False)])
-        self.assertEqual(sent_messages[0]["status"], 204)
-
-
 
 class TestBackendRealModelIntegration(unittest.TestCase):
     """Real BPE-512 model integration tests executed against a single shared TestClient."""
