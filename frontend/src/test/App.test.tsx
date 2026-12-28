@@ -1212,4 +1212,193 @@ describe("WarpDrive Assistant Frontend", () => {
     await user.click(screen.getByRole("button", { name: /Sign out test session/i }));
     await waitFor(() => expect(queryClient.getQueryData(["employee-private-data"])).toBeUndefined());
   });
+
+  it("handles memory API 503 disabled response gracefully without retries while keeping normal chat functional", async () => {
+    const user = userEvent.setup();
+    let memoryFetchCount = 0;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/auth/refresh")) {
+        return new Response(
+          JSON.stringify({ access_token: "emp-jwt", token_type: "bearer", expires_in: 900 }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/api/auth/me")) {
+        return new Response(
+          JSON.stringify({
+            id: "u-emp-503",
+            email: "emp503@warp.test",
+            full_name: "Maya Employee",
+            role: "employee",
+            is_active: true,
+            created_at: "2026-12-02T00:00:00Z",
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/api/chat/conversations?")) {
+        return new Response(JSON.stringify({ items: [], total: 0 }), { status: 200 });
+      }
+      if (url.includes("/api/memories")) {
+        memoryFetchCount += 1;
+        return new Response(
+          JSON.stringify({
+            detail: "Employee memory feature is temporarily disabled.",
+            error_code: "service_unavailable",
+          }),
+          { status: 503 },
+        );
+      }
+      if (url.endsWith("/api/chat/ask")) {
+        return new Response(
+          JSON.stringify({
+            conversation_id: "c-normal-1",
+            conversation_title: "Leave Notice",
+            user_message_id: "m-u-1",
+            assistant_message_id: "m-a-1",
+            answer: "Planned leave requires **2 working days** advance notice.",
+            grounded: true,
+            citations: [
+              {
+                id: "cit-1",
+                document_id: "d-1",
+                document_title: "Leave Policy",
+                original_filename: "leave_policy.pdf",
+                chunk_id: "chk-1",
+                page_number: 1,
+                snippet: "Planned leave requires 2 working days advance notice.",
+                relevance_score: 0.91,
+              },
+            ],
+            provider: "gemini",
+            model_name: "gemini-3.5-flash-lite",
+            latency_ms: 145,
+            created_at: "2026-12-28T05:00:00Z",
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/api/chat/conversations/c-normal-1")) {
+        return new Response(
+          JSON.stringify({
+            id: "c-normal-1",
+            title: "Leave Notice",
+            messages: [
+              { id: "m-u-1", role: "user", content: "What notice is required for leave?", citations: [], created_at: "2026-12-28T05:00:00Z" },
+              {
+                id: "m-a-1",
+                role: "assistant",
+                content: "Planned leave requires **2 working days** advance notice.",
+                grounded: true,
+                citations: [
+                  {
+                    id: "cit-1",
+                    document_id: "d-1",
+                    document_title: "Leave Policy",
+                    original_filename: "leave_policy.pdf",
+                    chunk_id: "chk-1",
+                    page_number: 1,
+                    snippet: "Planned leave requires 2 working days advance notice.",
+                    relevance_score: 0.91,
+                  },
+                ],
+                created_at: "2026-12-28T05:00:01Z",
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    renderAppAt(["/employee/chat"]);
+    await user.click(await screen.findByRole("button", { name: /My Memory/i }));
+
+    await waitFor(() =>
+      expect(screen.getByText("Employee memory is temporarily disabled")).toBeInTheDocument(),
+    );
+    expect(memoryFetchCount).toBe(1);
+    expect(screen.queryByLabelText(/Save a permanent memory/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Save memory$/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Retry$/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/memory database may be unavailable/i)).not.toBeInTheDocument();
+
+    // Close and reopen My Memory -> no additional API calls once disabled
+    await user.click(screen.getByRole("button", { name: /Close dialog/i }));
+    await user.click(screen.getByRole("button", { name: /My Memory/i }));
+    expect(screen.getByText("Employee memory is temporarily disabled")).toBeInTheDocument();
+    expect(memoryFetchCount).toBe(1);
+    await user.click(screen.getByRole("button", { name: /Close dialog/i }));
+
+    // Normal chat & citations continue working without calling /api/memories
+    await user.type(
+      screen.getByPlaceholderText(/Ask a question about company policies/i),
+      "What notice is required for leave?",
+    );
+    await user.click(screen.getByRole("button", { name: /Send/i }));
+    await waitFor(() => expect(screen.getByText(/Leave Policy/i)).toBeInTheDocument());
+    expect(memoryFetchCount).toBe(1);
+  });
+
+  it("allows manual retry on transient non-disabled memory 503 errors without auto-retry", async () => {
+    const user = userEvent.setup();
+    let memoryFetchCount = 0;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/auth/refresh")) {
+        return new Response(
+          JSON.stringify({ access_token: "emp-jwt", token_type: "bearer", expires_in: 900 }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/api/auth/me")) {
+        return new Response(
+          JSON.stringify({
+            id: "u-emp-transient",
+            email: "transient@warp.test",
+            full_name: "Maya Transient",
+            role: "employee",
+            is_active: true,
+            created_at: "2026-12-02T00:00:00Z",
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/api/chat/conversations?")) {
+        return new Response(JSON.stringify({ items: [], total: 0 }), { status: 200 });
+      }
+      if (url.includes("/api/memories")) {
+        memoryFetchCount += 1;
+        if (memoryFetchCount === 1) {
+          return new Response(
+            JSON.stringify({
+              detail: "Personal memory database is currently unavailable.",
+              error_code: "service_unavailable",
+            }),
+            { status: 503 },
+          );
+        }
+        return new Response(JSON.stringify({ memories: [], total: 0 }), { status: 200 });
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    renderAppAt(["/employee/chat"]);
+    await user.click(await screen.findByRole("button", { name: /My Memory/i }));
+
+    await waitFor(() =>
+      expect(screen.getByText("Unable to load employee memories")).toBeInTheDocument(),
+    );
+    expect(memoryFetchCount).toBe(1);
+    expect(screen.queryByLabelText(/Save a permanent memory/i)).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /^Retry$/i }));
+    await waitFor(() => expect(screen.getByText("No memories saved yet")).toBeInTheDocument());
+    expect(memoryFetchCount).toBe(2);
+    expect(screen.getByLabelText(/Save a permanent memory/i)).toBeInTheDocument();
+  });
 });

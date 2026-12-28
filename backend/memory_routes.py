@@ -41,7 +41,7 @@ def _require_memory_enabled(request: Request) -> BackendSettings:
     if not settings.memory_enabled:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Employee memory feature is disabled.",
+            detail="Employee memory feature is temporarily disabled.",
         )
     return settings
 
