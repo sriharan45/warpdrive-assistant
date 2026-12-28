@@ -414,6 +414,7 @@ The current protected `master` branch is at commit `360830d82df3575d95d45cb3bb75
 
 | Phase | Pull request | Merge commit | Verified change |
 |---|---:|---|---|
+| 57 | #50 | `d40802915c4a3087939c28ebf2af683d9b3104ac` | Add deterministic temporary-memory expiry boundary and employee-scoped cleanup tests to the protected quality gate using synthetic in-memory SQLite. |
 | 64 | #60 | `1db2ad7c2aa9ea8e408b34c941c1f705cf93b9ca` | Pin FastAPI to the tested 0.169.1 minor line in application and Render requirements. |
 | 65 | #62 | `0eb6a10530d9f159653baccd827ff6628684c9f6` | Upgrade `@testing-library/jest-dom` to 8.0.0 with a current-base lockfile. |
 | 66 | #63 | `1108b6ae58104ed530137c4a09b1a46bd90ca763` | Upgrade the local CPU-only PyTorch dependency to 2.16.0; Render runtime requirements remain unchanged. |
