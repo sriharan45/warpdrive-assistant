@@ -15,7 +15,6 @@ from backend.auth_dependencies import require_admin
 from backend.config import BackendSettings
 from backend.database import get_db_session
 from backend.models import AuditLog, Document, Invitation, UsageEvent, User, utcnow
-from backend.security import ensure_utc
 
 
 admin_analytics_router = APIRouter(prefix="/api/admin", tags=["admin-analytics"])
@@ -121,37 +120,39 @@ class AdminSafeSettingsResponse(BaseModel):
 
 
 def _count_employee_states(session: Session) -> tuple[int, int, int, int]:
+    """Count employee states and distinct eligible invitations without loading PII rows."""
     now = utcnow()
-    active_emp = int(
-        session.scalar(
-            select(func.count()).select_from(User).where(User.role == "employee", User.is_active.is_(True))
-        )
-        or 0
-    )
-    suspended_emp = int(
-        session.scalar(
-            select(func.count()).select_from(User).where(User.role == "employee", User.is_active.is_(False))
-        )
-        or 0
-    )
-    registered_emails = {
-        e.lower()
-        for e in session.scalars(select(User.email).where(User.role == "employee")).all()
-    }
-    pending_invs = session.scalars(
-        select(Invitation).where(
-            Invitation.accepted_at.is_(None),
-            Invitation.revoked_at.is_(None),
-            Invitation.locked_at.is_(None),
-            Invitation.failed_attempts < 5,
-        )
+    employee_state_rows = session.execute(
+        select(User.is_active, func.count(User.id))
+        .where(User.role == "employee")
+        .group_by(User.is_active)
     ).all()
-    pending_emails = {
-        inv.email.lower()
-        for inv in pending_invs
-        if inv.email.lower() not in registered_emails and ensure_utc(inv.expires_at) > now
-    }
-    pending_count = len(pending_emails)
+    employee_counts = {bool(is_active): int(count) for is_active, count in employee_state_rows}
+    active_emp = employee_counts.get(True, 0)
+    suspended_emp = employee_counts.get(False, 0)
+
+    registered_employee_exists = (
+        select(User.id)
+        .where(
+            User.role == "employee",
+            func.lower(User.email) == func.lower(Invitation.email),
+        )
+        .exists()
+    )
+    pending_count = int(
+        session.scalar(
+            select(func.count(func.distinct(func.lower(Invitation.email)))).where(
+                Invitation.accepted_at.is_(None),
+                Invitation.revoked_at.is_(None),
+                Invitation.locked_at.is_(None),
+                Invitation.failed_attempts < 5,
+                Invitation.expires_at > now,
+                ~registered_employee_exists,
+            )
+        )
+        or 0
+    )
+
     total_emp = active_emp + suspended_emp + pending_count
     return total_emp, active_emp, suspended_emp, pending_count
 
