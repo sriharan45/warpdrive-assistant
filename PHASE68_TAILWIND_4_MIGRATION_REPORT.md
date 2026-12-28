@@ -1,6 +1,6 @@
 # Phase 68 — Tailwind CSS 4.3.5 Migration
 
-**Status:** Tailwind v4 migration prepared on current master; protected CI validation pending.
+**Status:** Merged into master as PR #65 on 2026-12-28; CI, Render, Vercel Preview and both Vercel Production portals verified.
 
 ## Changes
 
@@ -19,20 +19,15 @@ The previous dependency-only Tailwind v4 PR failed because Tailwind 4 no longer 
 
 The existing root and dark-mode CSS custom properties are kept unchanged. All former configuration theme keys are represented in the CSS theme layer so existing utilities such as `bg-background`, `text-foreground`, `border-border`, `ring-ring`, `rounded-lg`, `font-sans` and `font-mono` continue to resolve.
 
-## Validation gate
+## Verified validation
 
-Do not merge unless the updated-base PR passes:
-
-- Frontend component/workflow tests.
-- TypeScript project check and production Vite build.
-- Existing bundle-budget guard.
-- Backend security/tenant/memory/product quality gate.
-- npm and Python dependency/static security audits.
-- Python and JavaScript/TypeScript CodeQL.
-
-The existing PR #37 dependency-only attempt is not merged; this new PR supersedes it only after complete current-master validation.
-
-## Scope and safety
+- PR #65 merged as `360830d82df3575d95d45cb3bb75bc8e50494b9d`.
+- All six required PR-head checks passed: `production-quality-gate`, frontend npm audit, Python audit/Bandit, general CodeQL, CodeQL Python, and CodeQL JavaScript/TypeScript. The protected product-quality gate included backend security/tenant/memory regressions, frontend component/workflow tests, TypeScript project build, Vite production build, and bundle-budget check.
+- All five post-merge checks on the master commit passed.
+- Render Production deployment `dep-dcp60jc9v7es73ead310` reached `live`; startup completed and `/health/live` returned HTTP 200.
+- Both isolated Vercel Preview deployments reached `READY`, returned HTTP 200, and served generated CSS containing the existing background/foreground and dark-mode utilities.
+- Both Vercel Production deployments were built from the merged master SHA and reached `READY`: Admin `dpl_FHSDRCMhcBrHgeUtnhvP4YZqCPWT`; Employee `dpl_H6rfN2AZNrGs2ASuoPJgZZS2qD5S`. Their production aliases and CSS assets returned HTTP 200; the CSS includes `.bg-background`, `.text-foreground`, and dark-mode rules.
+- A missing `graceful-fs@4.2.12` lockfile entry was detected by the first `npm ci` run, added, and the full protected check suite passed on the corrected PR head.## Scope and safety
 
 Only frontend development dependencies, Tailwind/PostCSS configuration, the global CSS entry/theme and this report change. No React application logic, backend routes, API schemas, authentication, database, secrets, environment variables, Render/Vercel configuration, memory/privacy flags or paid services are modified.
 
