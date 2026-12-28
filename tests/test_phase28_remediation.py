@@ -382,6 +382,65 @@ class TestPhase64RequestBodyReplay(unittest.TestCase):
         self.assertEqual(sent_messages[0]["status"], 204)
 
 
+    def test_request_size_limit_still_rejects_declared_and_streamed_oversize(self) -> None:
+        async def run_declared() -> list[dict]:
+            sent: list[dict] = []
+
+            async def inner_app(_scope, _receive, _send) -> None:
+                raise AssertionError("Inner app must not run for an oversized declared body.")
+
+            async def receive() -> dict:
+                raise AssertionError("Content-Length rejection must happen before body receive.")
+
+            async def send(message: dict) -> None:
+                sent.append(message)
+
+            middleware = RequestSizeLimitMiddleware(inner_app, max_bytes=100)
+            await middleware(
+                {
+                    "type": "http",
+                    "method": "POST",
+                    "path": "/api/generate",
+                    "headers": [(b"content-length", b"101")],
+                },
+                receive,
+                send,
+            )
+            return sent
+
+        async def run_streamed() -> list[dict]:
+            sent: list[dict] = []
+            chunks = [
+                {"type": "http.request", "body": b"a" * 60, "more_body": True},
+                {"type": "http.request", "body": b"b" * 41, "more_body": False},
+            ]
+
+            async def inner_app(_scope, _receive, _send) -> None:
+                raise AssertionError("Inner app must not run for an oversized streamed body.")
+
+            async def receive() -> dict:
+                return chunks.pop(0)
+
+            async def send(message: dict) -> None:
+                sent.append(message)
+
+            middleware = RequestSizeLimitMiddleware(inner_app, max_bytes=100)
+            await middleware(
+                {"type": "http", "method": "POST", "path": "/api/generate", "headers": []},
+                receive,
+                send,
+            )
+            return sent
+
+        declared_messages = asyncio.run(run_declared())
+        streamed_messages = asyncio.run(run_streamed())
+        self.assertEqual(declared_messages[0]["status"], 413)
+        self.assertEqual(streamed_messages[0]["status"], 413)
+        self.assertIn(b"payload_too_large", declared_messages[1]["body"])
+        self.assertIn(b"payload_too_large", streamed_messages[1]["body"])
+
+
+
 
 
 class TestPhase28RAGThresholdAndRefusal(unittest.TestCase):
