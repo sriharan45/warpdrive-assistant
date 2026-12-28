@@ -120,7 +120,7 @@ export function AdminLoginPage() {
           )}
 
           {mfaChallengeToken ? (
-            <form onSubmit={onVerifyMfa} className="space-y-4" noValidate>
+            <form key="admin-mfa-challenge" onSubmit={onVerifyMfa} className="space-y-4" noValidate>
               <div className="space-y-1.5">
                 <Label htmlFor="admin-mfa-code">Authenticator or Recovery Code</Label>
                 <Input
@@ -153,7 +153,7 @@ export function AdminLoginPage() {
               </Button>
             </form>
           ) : (
-            <form onSubmit={handleSubmit(onSubmit)} className="space-y-4" noValidate>
+            <form key="admin-password-login" onSubmit={handleSubmit(onSubmit)} className="space-y-4" noValidate>
               <div className="space-y-1.5">
                 <Label htmlFor="admin-email">Email address</Label>
                 <Input
