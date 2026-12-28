@@ -13,7 +13,7 @@ import uuid
 from alembic import command as alembic_command
 from alembic.config import Config as AlembicConfig
 import docx
-import fitz
+import pymupdf
 from fastapi.testclient import TestClient
 from sqlalchemy import delete
 
@@ -30,7 +30,7 @@ from backend.security import hash_activation_code, hash_password, verify_passwor
 
 
 def _build_pdf_bytes(text: str) -> bytes:
-    doc = fitz.open()
+    doc = pymupdf.open()
     page = doc.new_page()
     page.insert_text((72, 72), text)
     raw = doc.tobytes()
