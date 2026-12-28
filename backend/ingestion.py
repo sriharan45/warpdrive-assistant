@@ -65,12 +65,12 @@ def _detect_heading_in_block(block: str) -> str | None:
 def extract_pdf_pages(data: bytes) -> list[ExtractedPage]:
     """Extract PDF page text using PyMuPDF first with pypdf fallback."""
     pages: list[ExtractedPage] = []
-    fitz_err: Exception | None = None
+    pymupdf_err: Exception | None = None
 
     try:
-        import fitz
+        import pymupdf
 
-        doc = fitz.open(stream=data, filetype="pdf")
+        doc = pymupdf.open(stream=data, filetype="pdf")
         try:
             if getattr(doc, "needs_pass", False) or getattr(doc, "is_encrypted", False):
                 raise ExtractionError("Encrypted PDF documents are not supported.")
@@ -94,7 +94,7 @@ def extract_pdf_pages(data: bytes) -> list[ExtractedPage]:
     except ExtractionError:
         raise
     except Exception as exc:
-        fitz_err = exc
+        pymupdf_err = exc
         pages = []
 
     # Fallback to pypdf when PyMuPDF fails or returns no extractable text
@@ -119,7 +119,7 @@ def extract_pdf_pages(data: bytes) -> list[ExtractedPage]:
     except ExtractionError:
         raise
     except Exception as exc:
-        detail = f"{type(fitz_err).__name__}/{type(exc).__name__}" if fitz_err else type(exc).__name__
+        detail = f"{type(pymupdf_err).__name__}/{type(exc).__name__}" if pymupdf_err else type(exc).__name__
         raise ExtractionError(f"Corrupted or unreadable PDF document ({detail}).") from exc
 
     if not pages:
@@ -228,9 +228,9 @@ def decode_raw_txt_preserving_formatting(data: bytes) -> str:
 def extract_pdf_page_count(data: bytes) -> int | None:
     """Inspect original PDF page count safely without mutating document bytes."""
     try:
-        import fitz
+        import pymupdf
 
-        doc = fitz.open(stream=data, filetype="pdf")
+        doc = pymupdf.open(stream=data, filetype="pdf")
         try:
             if getattr(doc, "needs_pass", False) or getattr(doc, "is_encrypted", False):
                 return None
