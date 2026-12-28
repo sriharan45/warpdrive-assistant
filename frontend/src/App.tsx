@@ -51,15 +51,15 @@ function LazyRoute({ children, label }: { children: ReactNode; label: string }) 
     <RouteErrorBoundary>
       <Suspense
         fallback={
-        <div
-          role="status"
-          aria-live="polite"
-          className="flex min-h-48 items-center justify-center text-sm text-muted-foreground"
-        >
-          {label}
-        </div>
-      }
-    >
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex min-h-48 items-center justify-center text-sm text-muted-foreground"
+          >
+            {label}
+          </div>
+        }
+      >
         {children}
       </Suspense>
     </RouteErrorBoundary>
