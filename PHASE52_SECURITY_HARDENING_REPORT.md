@@ -261,3 +261,64 @@ This section supersedes Section 7.3's pending Preview/ZAP status.
 1. **Independent external penetration test** ([`docs/PHASE52_PENETRATION_TESTING_SCOPE.md`](docs/PHASE52_PENETRATION_TESTING_SCOPE.md)) — not yet executed.
 2. **Gemini paid billing & ZDR/DPA approval** ([`docs/PHASE52_GEMINI_PRIVACY_DATAFLOW.md`](docs/PHASE52_GEMINI_PRIVACY_DATAFLOW.md)) — real employee PII remains blocked while all four privacy flags remain `false`.
 3. **Admin MFA enrollment** — real Production Admin enrollment to be completed directly by the project owner (after optional synthetic Preview click-through).
+
+
+---
+
+## 9. Header Remediation & Post-Remediation Preview Verification — December 28, 2026
+
+Section 9 supersedes the optional follow-up noted in Section 8.2. The remediation was implemented in PR #44 and then verified against the updated Preview deployment by rerunning the existing Preview-only ZAP job.
+
+### 9.1 Header Remediation (PR #44)
+
+- **PR:** [#44 — security: add nosniff and same-origin CORP response headers](https://github.com/sriharan45/warpdrive-assistant/pull/44)
+- **Merge commit:** `5bf7a57ab4e6d089bc1cc8f2593ffbeb04b6e53e`
+- **Files changed:** `backend/app.py`, `tests/test_phase52_security_hardening.py`
+- `X-Content-Type-Options: nosniff` is now applied to HTTP responses.
+- `Cross-Origin-Resource-Policy: same-origin` is now applied to HTTP responses. This is the implemented policy (rather than the earlier same-site follow-up suggestion).
+- HTTPS-only HSTS remains `max-age=31536000; includeSubDomains`. API `Cache-Control: no-store` and the explicit CORS allowlist remain in place.
+- Regression coverage checks plain HTTP, TLS-terminated proxy, direct HTTPS, cache directives and credentialed CORS behavior.
+- **CI:** 8 checks passed, 0 failed (production-quality-gate, Python audit/Bandit, frontend npm audit, Python and JavaScript/TypeScript CodeQL, reliability regression, employee-memory tests, aggregate CodeQL).
+- No environment variables, secrets, databases or Vercel project settings were changed.
+
+### 9.2 Render Deployment of the Remediation
+
+Both backend services now run merge commit `5bf7a57ab4e6d089bc1cc8f2593ffbeb04b6e53e`:
+
+| Service | Deploy ID | Status | Deployment mode |
+|---|---|---|---|
+| Render Preview (`srv-dcicvcmgekts73ekei10`) | `dep-dcp3s5t9fdbs73akb4ng` | Live | Manual; branch `master`, Auto-Deploy Off |
+| Render Production (`srv-dc8lb9c9v7es739i00lg`) | `dep-dcp3s3fb9u1s73fotdgg` | Live | Commit auto-deploy; branch `master` |
+
+Render Preview logs confirm application startup completed and the configured `/api/model/status` health check returned HTTP 200. Production's build and deployment events both completed successfully. The existing free plans and deployment configuration were retained. No Vercel redeployment was needed because PR #44 changes only backend code and backend tests; both Vercel production deployments remain on their prior frontend commit.
+
+### 9.3 Post-Remediation Preview DAST — Rerun Attempt 2
+
+- **Workflow:** `OWASP ZAP Preview DAST Baseline`
+- **Run:** [`52276652116`](https://github.com/sriharan45/warpdrive-assistant/actions/runs/52276652116), **attempt 2**, job `161675366267`
+- **Workflow revision:** `7a03cc4659d87af53dd25b51e854e363f6758d1a`; target service was Preview running application commit `5bf7a57ab4e6d089bc1cc8f2593ffbeb04b6e53e`.
+- **Target:** `https://warpdrive-assistant-preview.onrender.com` only. The Production URL guard passed.
+- **Conclusion:** Success. The root passive scan, safe OpenAPI read-only scan and artifact uploads all completed.
+- **Coverage:** 53 OpenAPI paths / 58 HTTP operations discovered; 26 safe `GET`/`HEAD`/`OPTIONS` paths / 26 operations imported. The root baseline scanned 3 URLs; the OpenAPI scan imported 40 URLs. Authenticated testing was not included and mutating methods remained excluded.
+
+#### Attempt 2 artifacts
+
+| Artifact | Artifact ID |
+|---|---:|
+| `zap-baseline-root` | `18044435166` |
+| `zap-openapi-readonly` | `18041889053` |
+| `owasp-zap-preview-openapi-meta` | `18043331521` |
+
+#### Attempt 2 alert summary
+
+- **Root baseline report:** 0 High, 0 Medium, 0 Low, 1 Informational alert category (Storable and Cacheable Content; 3 instances on `/`, `/robots.txt` and `/sitemap.xml`). These are non-sensitive root/static responses. ZAP CLI reports `FAIL-NEW: 0 | WARN-NEW: 1 | PASS: 67`; the report classifies the remaining cacheability alert as Informational.
+- **OpenAPI read-only report:** 0 High, 0 Medium, 0 Low, 5 Informational alert categories. These include expected unauthenticated 401 responses on protected routes and cache-control observations for `no-store` API responses; the sensitive-URL informational instance contains the synthetic placeholder `token=token`, not a real credential. ZAP CLI reports `FAIL-NEW: 0 | WARN-NEW: 0 | PASS: 120`.
+- **Resolved header checks:** ZAP explicitly reports `PASS` for X-Content-Type-Options [10021], Strict-Transport-Security [10035], and the site-isolation/CORP check [90004] in both scans. The two Low findings recorded in Section 8.2 no longer appear in the post-remediation reports.
+
+### 9.4 Evidence Boundary & Remaining Prerequisites
+
+This is an unauthenticated, passive Preview DAST baseline; it does not exercise authenticated business flows or destructive methods and is not a substitute for an independent external penetration test. The following prerequisites remain unchanged:
+
+1. Independent external penetration test — not yet performed.
+2. Gemini paid billing and ZDR/DPA/company approval — real employee PII remains blocked pending approval; keep all four privacy flags `false`.
+3. Production Admin MFA enrollment — remains owner-driven; do not enroll or rotate the real Production Admin account automatically.
