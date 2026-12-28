@@ -1,6 +1,6 @@
 # Phase 69 — Release Evidence and Readiness Tracker
 
-**Status:** Documentation closeout prepared on master `360830d`; protected documentation PR validation pending.
+**Status:** Merged as PR #66 on 2026-12-28; squash commit `a79fe6bb4466a5f28801eb2e556020bf0aaeffa7`. All required protected PR checks passed.
 
 ## Scope
 
