@@ -156,28 +156,42 @@ def _is_https_request(scope: Scope) -> bool:
 
 
 class SecurityHeadersMiddleware:
-    """Apply Strict-Transport-Security (1-year max-age, no preload) on HTTPS responses."""
+    """Apply browser security headers to HTTP responses and HSTS only on HTTPS."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope.get("type") != "http" or not _is_https_request(scope):
+        if scope.get("type") != "http":
             await self.app(scope, receive, send)
             return
 
-        async def send_with_hsts(message: Message) -> None:
+        is_https = _is_https_request(scope)
+
+        async def send_with_security_headers(message: Message) -> None:
             if message.get("type") == "http.response.start":
+                protected_headers = {
+                    b"strict-transport-security",
+                    b"x-content-type-options",
+                    b"cross-origin-resource-policy",
+                }
                 headers = [
                     (name, value)
                     for name, value in message.get("headers", [])
-                    if name.lower() != b"strict-transport-security"
+                    if name.lower() not in protected_headers
                 ]
-                headers.append((b"strict-transport-security", HSTS_HEADER_VALUE))
+                headers.extend(
+                    [
+                        (b"x-content-type-options", b"nosniff"),
+                        (b"cross-origin-resource-policy", b"same-origin"),
+                    ]
+                )
+                if is_https:
+                    headers.append((b"strict-transport-security", HSTS_HEADER_VALUE))
                 message = {**message, "headers": headers}
             await send(message)
 
-        await self.app(scope, receive, send_with_hsts)
+        await self.app(scope, receive, send_with_security_headers)
 
 
 class ApiNoStoreCacheMiddleware:
