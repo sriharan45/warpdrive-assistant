@@ -46,7 +46,7 @@ jobs:
 
       - name: Upload Python security artifacts
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: python-security-reports
           path: |
@@ -82,7 +82,7 @@ jobs:
 
       - name: Upload npm audit artifact
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: frontend-npm-audit-report
           path: frontend/npm-audit-full.json
