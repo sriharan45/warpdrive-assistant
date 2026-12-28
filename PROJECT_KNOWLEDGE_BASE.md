@@ -402,3 +402,55 @@ Root `.env` sits at `C:\TinyLM\.env` (Git-ignored by `.gitignore`). `load_projec
   - Legacy `get_admin_analytics` aggregates `UsageEvent`/`Document` in Python rather than SQL `GROUP BY`; `admin_list_conversations` performs per-row message count queries.
   - Very large dense text PDFs/TXTs run chunk embeddings synchronously during the HTTP upload request.
   - No automated off-site `pg_dump` schedule or DB quota alert webhook is configured yet.
+
+
+---
+
+## 9. Release history and verified deployment state — 2026-12-28
+
+### 9.1 Merged dependency and frontend migration phases
+
+The current protected `master` branch is at commit `360830d82df3575d95d45cb3bb75bc8e50494b9d`.
+
+| Phase | Pull request | Merge commit | Verified change |
+|---|---:|---|---|
+| 57 | #50 | `d40802915c4a3087939c28ebf2af683d9b3104ac` | Add deterministic temporary-memory expiry boundary and employee-scoped cleanup tests to the protected quality gate using synthetic in-memory SQLite. |
+| 64 | #60 | `1db2ad7c2aa9ea8e408b34c941c1f705cf93b9ca` | Pin FastAPI to the tested 0.169.1 minor line in application and Render requirements. |
+| 65 | #62 | `0eb6a10530d9f159653baccd827ff6628684c9f6` | Upgrade `@testing-library/jest-dom` to 8.0.0 with a current-base lockfile. |
+| 66 | #63 | `1108b6ae58104ed530137c4a09b1a46bd90ca763` | Upgrade the local CPU-only PyTorch dependency to 2.16.0; Render runtime requirements remain unchanged. |
+| 67 | #64 | `94fc49825b64d7eaf37726008eeafae7ccf67e82` | Upgrade TypeScript to 7.1.2 and remove the unsupported `baseUrl` compiler option while preserving path aliases. |
+| 68 | #65 | `360830d82df3575d95d45cb3bb75bc8e50494b9d` | Complete Tailwind CSS 4.3.5, PostCSS and CSS-first theme migration. |
+
+Every merged phase passed its required pull-request validation. Phase 68's post-merge master checks also passed.
+
+### 9.2 Verified hosting state
+
+- Render Production service `warpdrive-assistant` is on master commit `360830d`; deployment `dep-dcp60jc9v7es73ead310` reached `live` on 2026-12-28. Application startup completed and `/health/live` returned HTTP 200.
+- Vercel Admin Production deployment `dpl_FHSDRCMhcBrHgeUtnhvP4YZqCPWT` and Employee Production deployment `dpl_H6rfN2AZNrGs2ASuoPJgZZS2qD5S` both reached `READY` on the same master commit.
+- Both canonical Vercel Production aliases returned HTTP 200. Their CSS assets returned HTTP 200 and contain the expected semantic background/foreground utilities and class-based dark-mode rules.
+- The two matching Vercel Preview builds were separately verified as `READY` before the Production rollout.
+- Hosting remains on existing free tiers; no plan upgrade or paid add-on was enabled.
+
+### 9.3 Frontend/runtime version snapshot after Phase 68
+
+- FastAPI: `0.169.1` (bounded minor line).
+- Local CPU-only PyTorch: `2.16.0+cpu`; this is not part of Render's runtime requirements.
+- Frontend TypeScript: `7.1.2`.
+- Tailwind CSS and `@tailwindcss/postcss`: `4.3.5`.
+- Testing Library `@testing-library/jest-dom`: `8.0.0`.
+
+### 9.4 Security, privacy and spending guardrails
+
+- The 2026-12-28 dependency/frontend rollout did not read or change secret values, Render environment variables, Neon databases, schema, Production user data, or document data.
+- Production employee memory remains explicitly disabled (`MEMORY_ENABLED=false`) and must not be enabled as part of dependency maintenance. Any memory rollout requires a separate privacy and product-acceptance decision.
+- Continue using synthetic data for automated and Preview acceptance. Do not create a Production user solely to satisfy a test.
+- Preserve the strict ₹0 recurring-cost goal: existing Vercel Hobby, Render Free and Neon Free resources only. No paid backup, monitoring, or build-plan upgrade was enabled.
+
+### 9.5 Remaining acceptance items that need an authorized human or separate test design
+
+- **Employee-authenticated pilot smoke test:** one existing employee must sign in with their own credentials, complete a first chat/document-grounded interaction, and sign out. Separate employee credentials were not available to the release automation, so this must not be simulated by guessing credentials or creating a new Production account.
+- **Direct cross-tenant API negative probe:** automated cross-tenant regression coverage and Preview isolation checks exist; the explicit browser/API probe expecting a not-found response is still recorded as an additional acceptance item.
+- **Temporary-memory expiry cleanup:** TTL persistence and automated retention-boundary tests exist; an actual wall-clock wait through a live temporary row's expiry followed by cleanup has not been performed in this rollout.
+- **Portable encrypted database dumps:** intentionally deferred for the synthetic-data learning/demo stage. Provider-side snapshots and isolated restore checks are the interim recovery posture. Revisit before real business data, scaling, or a major cutover; never store an unencrypted dump.
+
+These are acceptance/operational follow-ups, not failures of the dependency/frontend phases 64–68. Preserve their scope and guardrails when planning the next phase.

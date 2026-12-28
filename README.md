@@ -39,9 +39,9 @@ This repository also contains TinyLM, an experimental decoder-only Transformer l
 
 | Layer | Technologies |
 |---|---|
-| Frontend | React, TypeScript, Vite |
-| Styling | Tailwind CSS |
-| Backend | Python, FastAPI |
+| Frontend | React, TypeScript 7.1.2, Vite |
+| Styling | Tailwind CSS 4.3.5, PostCSS |
+| Backend | Python, FastAPI 0.169.1 |
 | Database | PostgreSQL, Neon |
 | Vector Search | pgvector |
 | AI Generation | Google Gemini API |

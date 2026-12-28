@@ -1,6 +1,6 @@
 # Phase 57 — Temporary Memory Expiry Boundary & Tenant-Scoped Cleanup
 
-**Status:** Test and required-CI integration implemented on an isolated branch; PR validation pending.
+**Status:** Merged into master as PR #50 on 2026-12-28; deterministic expiry-boundary and employee-scoped cleanup tests are included in the protected product-quality gate.
 
 ## Coverage added
 
@@ -21,6 +21,14 @@ The existing Phase 42 required product-quality workflow now runs `tests/test_pha
 - No Neon, Render Preview database, Production database, real employee account, or external LLM is used by the new test.
 - The test does not modify application retention policy or any environment variable.
 - `MEMORY_ENABLED=false` and all four privacy flags remain unchanged.
+
+
+## Verified merge and CI
+
+- PR #50 merged as `d40802915c4a3087939c28ebf2af683d9b3104ac`.
+- The protected PR-head `production-quality-gate`, Python audit/Bandit, npm audit, and both CodeQL language checks completed successfully.
+- `tests/test_phase37_context_memory.py` is part of the required quality-gate workflow. Its explicit UTC boundary tests cover visibility one microsecond before expiry, exclusion at `expires_at`, persistence until explicit cleanup, and employee-scoped deletion that preserves the other employee's expired rows.
+- This is deterministic synthetic/in-memory SQLite test coverage. It does not establish that an actual Production temporary-memory row has reached its wall-clock expiry or that a live Production cleanup cycle has executed.
 
 ## Existing behavior retained
 
