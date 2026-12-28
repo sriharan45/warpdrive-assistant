@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import unittest
+import uuid
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -254,7 +255,7 @@ class TestPhase37ContextMemory(unittest.TestCase):
             self.assertIn(alice_future.id, at_expiry_ids)
             self.assertEqual(
                 session.query(TenantTemporaryMemory)
-                .filter(TenantTemporaryMemory.id == alice_expiring.id)
+                .filter(TenantTemporaryMemory.id == uuid.UUID(alice_expiring.id))
                 .count(),
                 1,
             )
@@ -270,19 +271,19 @@ class TestPhase37ContextMemory(unittest.TestCase):
             self.assertEqual(deleted_alice, 1)
             self.assertEqual(
                 session.query(TenantTemporaryMemory)
-                .filter(TenantTemporaryMemory.id == alice_expiring.id)
+                .filter(TenantTemporaryMemory.id == uuid.UUID(alice_expiring.id))
                 .count(),
                 0,
             )
             self.assertEqual(
                 session.query(TenantTemporaryMemory)
-                .filter(TenantTemporaryMemory.id == alice_future.id)
+                .filter(TenantTemporaryMemory.id == uuid.UUID(alice_future.id))
                 .count(),
                 1,
             )
             self.assertEqual(
                 session.query(TenantTemporaryMemory)
-                .filter(TenantTemporaryMemory.id == bob_expiring.id)
+                .filter(TenantTemporaryMemory.id == uuid.UUID(bob_expiring.id))
                 .count(),
                 1,
             )
@@ -297,7 +298,7 @@ class TestPhase37ContextMemory(unittest.TestCase):
             self.assertEqual(deleted_bob, 1)
             self.assertEqual(
                 session.query(TenantTemporaryMemory)
-                .filter(TenantTemporaryMemory.id == bob_expiring.id)
+                .filter(TenantTemporaryMemory.id == uuid.UUID(bob_expiring.id))
                 .count(),
                 0,
             )
