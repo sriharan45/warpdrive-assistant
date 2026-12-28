@@ -771,6 +771,8 @@ class TestPhase52SecurityHardening(unittest.TestCase):
             self.assertEqual(r_plain.status_code, 200)
             self.assertIsNone(r_plain.headers.get("strict-transport-security"))
             self.assertIsNone(r_plain.headers.get("cache-control"))
+            self.assertEqual(r_plain.headers.get("x-content-type-options"), "nosniff")
+            self.assertEqual(r_plain.headers.get("cross-origin-resource-policy"), "same-origin")
 
             # Behind Render TLS-terminating proxy (X-Forwarded-Proto: https)
             proxy_headers = {"X-Forwarded-Proto": "https, http"}
@@ -784,6 +786,8 @@ class TestPhase52SecurityHardening(unittest.TestCase):
                 r = client.get(path, headers=proxy_headers)
                 self.assertEqual(r.status_code, expected_status, path)
                 self.assertEqual(r.headers.get("strict-transport-security"), expected_hsts, path)
+                self.assertEqual(r.headers.get("x-content-type-options"), "nosniff", path)
+                self.assertEqual(r.headers.get("cross-origin-resource-policy"), "same-origin", path)
                 self.assertNotIn("preload", r.headers.get("strict-transport-security", "").lower())
                 if path.startswith("/api/"):
                     self.assertEqual(r.headers.get("cache-control"), "no-store", path)
@@ -802,6 +806,8 @@ class TestPhase52SecurityHardening(unittest.TestCase):
             )
             self.assertEqual(r_opt.status_code, 200)
             self.assertEqual(r_opt.headers.get("strict-transport-security"), expected_hsts)
+            self.assertEqual(r_opt.headers.get("x-content-type-options"), "nosniff")
+            self.assertEqual(r_opt.headers.get("cross-origin-resource-policy"), "same-origin")
             self.assertEqual(r_opt.headers.get("cache-control"), "no-store")
             self.assertEqual(r_opt.headers.get("access-control-allow-origin"), "http://localhost:5173")
             self.assertEqual(r_opt.headers.get("access-control-allow-credentials"), "true")
@@ -810,10 +816,16 @@ class TestPhase52SecurityHardening(unittest.TestCase):
         with TestClient(app, base_url="https://testserver") as https_client:
             r_root = https_client.get("/")
             self.assertEqual(r_root.headers.get("strict-transport-security"), expected_hsts)
+            self.assertEqual(r_root.headers.get("x-content-type-options"), "nosniff")
+            self.assertEqual(r_root.headers.get("cross-origin-resource-policy"), "same-origin")
             r_health = https_client.get("/health/live")
             self.assertEqual(r_health.headers.get("strict-transport-security"), expected_hsts)
+            self.assertEqual(r_health.headers.get("x-content-type-options"), "nosniff")
+            self.assertEqual(r_health.headers.get("cross-origin-resource-policy"), "same-origin")
             r_api = https_client.get("/api/auth/me")
             self.assertEqual(r_api.headers.get("strict-transport-security"), expected_hsts)
+            self.assertEqual(r_api.headers.get("x-content-type-options"), "nosniff")
+            self.assertEqual(r_api.headers.get("cross-origin-resource-policy"), "same-origin")
             self.assertEqual(r_api.headers.get("cache-control"), "no-store")
 
 
