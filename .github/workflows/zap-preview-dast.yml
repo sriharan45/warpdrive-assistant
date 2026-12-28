@@ -89,7 +89,7 @@ jobs:
           PY
 
       - name: Run OWASP ZAP Baseline passive scan on Preview root
-        uses: zaproxy/action-baseline@v0.14.0
+        uses: zaproxy/action-baseline@v0.15.0
         with:
           target: "${{ github.event.inputs.preview_target_url }}"
           cmd_options: "-I"
