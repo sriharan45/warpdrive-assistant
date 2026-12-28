@@ -57,6 +57,12 @@ jobs:
             tests/test_phase51_rag_evaluation.py \
             tests/test_phase52_security_hardening.py
 
+      - name: Run Phase 61 Admin Analytics SQL aggregation regression
+        env:
+          PYTHONPATH: .
+        run: |
+          python -m pytest -q tests/test_phase24_backend_apis.py::TestPhase24BackendAPIs::test_03_analytics_uses_grouped_sql_and_preserves_30_day_response
+
       - name: Install frontend dependencies
         working-directory: frontend
         run: npm ci
