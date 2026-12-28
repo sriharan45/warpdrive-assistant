@@ -13,7 +13,7 @@ The request-size middleware already enforces both declared `Content-Length` and 
 - Replayed the original ASGI request chunks directly instead of joining them into a second full-body `bytes` object.
 - Cleared each chunk reference from the middleware list as soon as it is handed to the downstream parser, releasing consumed buffers progressively.
 - Preserved empty-body behavior and the original multi-message ASGI `more_body` sequencing.
-- Added a direct ASGI regression asserting the receiving application observes the original chunk boundaries and final-message semantics; the existing declared and chunked oversized-body tests continue to protect 413 behavior.
+- Added direct ASGI regressions asserting the receiving application observes original chunk boundaries/final-message semantics and that both declared Content-Length and streamed oversized bodies still return 413 before the inner app runs.
 - Added this targeted regression to the protected product-quality gate.
 - Updated the Phase 63 report with its merge and validation/deployment status.
 
