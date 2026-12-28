@@ -9,6 +9,10 @@ export default defineConfig({
       "@": fileURLToPath(new URL("./src", import.meta.url)),
     },
   },
+  build: {
+    // Emit the manifest consumed by the CI bundle-budget check.
+    manifest: true,
+  },
   server: {
     port: 5173,
     proxy: {
