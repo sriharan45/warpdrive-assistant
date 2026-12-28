@@ -410,7 +410,7 @@ Root `.env` sits at `C:\TinyLM\.env` (Git-ignored by `.gitignore`). `load_projec
 
 ### 9.1 Merged dependency and frontend migration phases
 
-The current protected `master` branch is at commit `360830d82df3575d95d45cb3bb75bc8e50494b9d`.
+The Phase 68 application release commit is `360830d82df3575d95d45cb3bb75bc8e50494b9d`. Phase 69's documentation-only closeout is merged as `a79fe6bb4466a5f28801eb2e556020bf0aaeffa7` and is the current protected `master` tip; no application source changed after the Phase 68 code release.
 
 | Phase | Pull request | Merge commit | Verified change |
 |---|---:|---|---|
@@ -454,3 +454,14 @@ Every merged phase passed its required pull-request validation. Phase 68's post-
 - **Portable encrypted database dumps:** intentionally deferred for the synthetic-data learning/demo stage. Provider-side snapshots and isolated restore checks are the interim recovery posture. Revisit before real business data, scaling, or a major cutover; never store an unencrypted dump.
 
 These are acceptance/operational follow-ups, not failures of the dependency/frontend phases 64–68. Preserve their scope and guardrails when planning the next phase.
+
+
+## 10. Acceptance backlog synchronization — 2026-12-28
+
+- GitHub issue #11 (MVP product readiness) was updated with Phase 57 retention-test merge evidence and the verified Phase 68 Render/Vercel Production rollout.
+- GitHub issue #8 (deployment governance/recovery) was updated with the same current deployment evidence; its portable encrypted `pg_dump` work remains explicitly deferred by project decision.
+- The prior Vercel deployment-history API 403 note in issue #11 is superseded: both Admin and Employee Production deployments were inspected through the connected Vercel API and are READY on the Phase 68 master code SHA.
+- Existing automated regression tests verify cross-employee conversation access is hidden as 404 across read, update, delete, citations, feedback and follow-up operations; separate employee-memory tests also enforce owner isolation. A separate live Production negative probe remains an acceptance item, not a missing automated regression.
+- Phase 57 tests verify the exact expiry boundary and employee-scoped cleanup in a synthetic in-memory database. They do not claim that a real Production temporary-memory row has reached expiry or that live Production cleanup has executed.
+- The existing Production employee-memory flag remains `MEMORY_ENABLED=false`. Do not enable it or create Production test identities as part of these documentation/backlog tasks.
+- Phase 70 makes no application, API, database, secret, environment-variable, hosting, or paid-plan changes.
