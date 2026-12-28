@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -20,7 +21,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from backend.app import create_app
+from backend.app import RequestSizeLimitMiddleware, create_app
 from backend.config import BackendSettings, load_backend_settings
 from backend.database import create_db_engine, create_session_factory
 from backend.embeddings import EmbeddingResult
@@ -326,6 +327,120 @@ class TestPhase28CSRFAndTinyLMSkip(unittest.TestCase):
                     },
                 )
                 self.assertEqual(r_ok_logout.status_code, 200, r_ok_logout.text)
+
+
+class TestPhase64RequestBodyReplay(unittest.TestCase):
+    def test_request_body_replay_preserves_chunked_messages(self) -> None:
+        async def run_direct_asgi() -> tuple[list[tuple[bytes, bool]], list[dict]]:
+            delivered: list[tuple[bytes, bool]] = []
+            sent_messages: list[dict] = []
+
+            async def inner_app(_scope, inner_receive, inner_send) -> None:
+                while True:
+                    message = await inner_receive()
+                    if message.get("type") != "http.request":
+                        break
+                    delivered.append(
+                        (message.get("body", b""), bool(message.get("more_body", False)))
+                    )
+                    if not message.get("more_body", False):
+                        break
+                await inner_send({
+                    "type": "http.response.start",
+                    "status": 204,
+                    "headers": [],
+                })
+                await inner_send({
+                    "type": "http.response.body",
+                    "body": b"",
+                    "more_body": False,
+                })
+
+            chunks = [
+                {"type": "http.request", "body": b"first", "more_body": True},
+                {"type": "http.request", "body": b"second", "more_body": False},
+            ]
+
+            async def fake_receive() -> dict:
+                if chunks:
+                    return chunks.pop(0)
+                return {"type": "http.disconnect"}
+
+            async def fake_send(message: dict) -> None:
+                sent_messages.append(message)
+
+            middleware = RequestSizeLimitMiddleware(inner_app, max_bytes=100)
+            await middleware(
+                {"type": "http", "method": "POST", "path": "/api/generate", "headers": []},
+                fake_receive,
+                fake_send,
+            )
+            return delivered, sent_messages
+
+        delivered, sent_messages = asyncio.run(run_direct_asgi())
+        self.assertEqual(delivered, [(b"first", True), (b"second", False)])
+        self.assertEqual(sent_messages[0]["status"], 204)
+
+
+    def test_request_size_limit_still_rejects_declared_and_streamed_oversize(self) -> None:
+        async def run_declared() -> list[dict]:
+            sent: list[dict] = []
+
+            async def inner_app(_scope, _receive, _send) -> None:
+                raise AssertionError("Inner app must not run for an oversized declared body.")
+
+            async def receive() -> dict:
+                raise AssertionError("Content-Length rejection must happen before body receive.")
+
+            async def send(message: dict) -> None:
+                sent.append(message)
+
+            middleware = RequestSizeLimitMiddleware(inner_app, max_bytes=100)
+            await middleware(
+                {
+                    "type": "http",
+                    "method": "POST",
+                    "path": "/api/generate",
+                    "headers": [(b"content-length", b"101")],
+                },
+                receive,
+                send,
+            )
+            return sent
+
+        async def run_streamed() -> list[dict]:
+            sent: list[dict] = []
+            chunks = [
+                {"type": "http.request", "body": b"a" * 60, "more_body": True},
+                {"type": "http.request", "body": b"b" * 41, "more_body": False},
+            ]
+
+            async def inner_app(_scope, _receive, _send) -> None:
+                raise AssertionError("Inner app must not run for an oversized streamed body.")
+
+            async def receive() -> dict:
+                return chunks.pop(0)
+
+            async def send(message: dict) -> None:
+                sent.append(message)
+
+            middleware = RequestSizeLimitMiddleware(inner_app, max_bytes=100)
+            await middleware(
+                {"type": "http", "method": "POST", "path": "/api/generate", "headers": []},
+                receive,
+                send,
+            )
+            return sent
+
+        declared_messages = asyncio.run(run_declared())
+        streamed_messages = asyncio.run(run_streamed())
+        self.assertEqual(declared_messages[0]["status"], 413)
+        self.assertEqual(streamed_messages[0]["status"], 413)
+        self.assertIn(b"payload_too_large", declared_messages[1]["body"])
+        self.assertIn(b"payload_too_large", streamed_messages[1]["body"])
+
+
+
 
 
 class TestPhase28RAGThresholdAndRefusal(unittest.TestCase):
