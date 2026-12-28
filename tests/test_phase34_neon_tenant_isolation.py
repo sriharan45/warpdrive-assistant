@@ -2096,6 +2096,118 @@ class TestPhase34NeonTenantIsolation(unittest.TestCase):
         with tenant.session_factory() as tenant_session:
             self.assertEqual(tenant_session.query(TenantTemporaryMemory).count(), 0)
 
+    def test_25_memory_disabled_503_preserves_normal_chat_rag_history_and_rbac(self) -> None:
+        """When MEMORY_ENABLED=false, /api/memories returns 503 while chat, RAG, history, and RBAC stay active."""
+        from dataclasses import replace
+
+        client, llm = self._build_client(memory_enabled=False, max_cached=4)
+        client.app.state.settings = replace(client.app.state.settings, rag_min_similarity=0.0)
+        llm.handler = (
+            lambda req: (
+                "Planned leave requires 2 working days notice. [SOURCES: 1]"
+                if req.context_text
+                else "Acknowledged. [SOURCES: NONE]"
+            )
+        )
+        admin_headers = self._login(client, "admin.tenant@warpdrive.test", "AdminStrong123")
+
+        def _provision(email: str, name: str) -> tuple[uuid.UUID, dict[str, str]]:
+            ap = client.post("/api/admin/employees/approve", headers=admin_headers, json={"email": email})
+            self.assertEqual(ap.status_code, 201, ap.text)
+            act = client.post(
+                "/api/auth/employee/activate",
+                json={
+                    "email": email,
+                    "activation_code": ap.json()["activation_code"],
+                    "full_name": name,
+                    "password": "Phase50StrongPassword1!",
+                },
+            )
+            self.assertEqual(act.status_code, 200, act.text)
+            return uuid.UUID(act.json()["user"]["id"]), {"Authorization": f"Bearer {act.json()['access_token']}"}
+
+        alice_id, alice_h = _provision("alice.p50@warpdrive.test", "Alice Phase50")
+        _bob_id, bob_h = _provision("bob.p50@warpdrive.test", "Bob Phase50")
+        with self.factory() as control_session:
+            stats = client.app.state.tenant_provisioning_service.reconcile_due_jobs(
+                control_session,
+                force=True,
+            )
+            control_session.commit()
+        self.assertEqual(stats["ready"], 2)
+
+        for method, path, kwargs in [
+            ("get", "/api/memories?category=all", {}),
+            ("post", "/api/memories", {"json": {"category": "permanent", "content": "Role is Lead"}}),
+            ("patch", f"/api/memories/{uuid.uuid4()}", {"json": {"content": "Updated"}}),
+            ("delete", f"/api/memories/{uuid.uuid4()}", {}),
+        ]:
+            resp = getattr(client, method)(path, headers=alice_h, **kwargs)
+            self.assertEqual(resp.status_code, 503, f"{method} {path}: {resp.text}")
+            self.assertIn("temporarily disabled", resp.json()["detail"].lower())
+
+        upload = client.post(
+            "/api/admin/documents/upload",
+            headers=admin_headers,
+            data={"title": "Phase 50 Leave Policy"},
+            files={
+                "file": (
+                    "leave.txt",
+                    b"Planned leave requires 2 working days advance notice.",
+                    "text/plain",
+                )
+            },
+        )
+        self.assertEqual(upload.status_code, 201, upload.text)
+
+        ask = client.post(
+            "/api/chat/ask",
+            headers=alice_h,
+            json={"question": "What notice is required for planned leave?"},
+        )
+        self.assertEqual(ask.status_code, 200, ask.text)
+        self.assertTrue(ask.json()["grounded"])
+        self.assertEqual(len(ask.json()["citations"]), 1)
+        self.assertEqual(ask.json()["citations"][0]["document_title"], "Phase 50 Leave Policy")
+        self.assertEqual(llm.calls[-1].memory_context, "")
+        self.assertEqual(llm.calls[-1].temporary_memory_context, "")
+        conv_id = ask.json()["conversation_id"]
+        msg_id = ask.json()["assistant_message_id"]
+
+        # Personal fact statement is neither persisted nor recalled while memory is disabled.
+        client.post(
+            "/api/chat/ask",
+            headers=alice_h,
+            json={"question": "My role is Staff Engineer."},
+        )
+        recall = client.post("/api/chat/ask", headers=alice_h, json={"question": "What is my role?"})
+        self.assertEqual(recall.status_code, 200)
+        self.assertNotIn("Staff Engineer", recall.json()["answer"])
+
+        self.assertEqual(
+            client.post(
+                f"/api/chat/messages/{msg_id}/feedback",
+                headers=alice_h,
+                json={"rating": "helpful"},
+            ).status_code,
+            201,
+        )
+        self.assertEqual(client.get(f"/api/chat/conversations/{conv_id}", headers=bob_h).status_code, 404)
+        self.assertEqual(client.get("/api/admin/overview", headers=alice_h).status_code, 403)
+        self.assertEqual(client.get("/api/admin/overview", headers=admin_headers).status_code, 200)
+        admin_convs = client.get("/api/admin/conversations", headers=admin_headers)
+        self.assertEqual(admin_convs.status_code, 200)
+        self.assertEqual(admin_convs.json()["tenant_total"], 2)
+        with self.factory() as control_session:
+            from backend.tenant_models import TenantPermanentMemory
+
+            tenant = client.app.state.tenant_client_manager.resolve_for_employee(
+                control_session, employee_id=alice_id
+            )
+            with tenant.session_factory() as ts:
+                self.assertEqual(ts.query(TenantPermanentMemory).count(), 0)
+                self.assertEqual(ts.query(TenantTemporaryMemory).count(), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

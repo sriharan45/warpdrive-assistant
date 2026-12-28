@@ -26,9 +26,13 @@ import { EmptyState, ErrorBanner } from "@/components/StateFeedback";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { Badge, Button, Card, Dialog, Input, Skeleton, Textarea } from "@/components/ui";
 import { CitationModal } from "@/features/chat/CitationModal";
-import { getFriendlyErrorMessage } from "@/services/apiClient";
+import { ApiError, getFriendlyErrorMessage } from "@/services/apiClient";
 import { chatService } from "@/services/chatService";
-import { memoryService, type EmployeeMemoryCategory } from "@/services/memoryService";
+import {
+  isMemoryDisabledError,
+  memoryService,
+  type EmployeeMemoryCategory,
+} from "@/services/memoryService";
 import type { ChatMessageOut, CitationOut, ConversationSummary, FeedbackRating } from "@/types/api";
 import { cn } from "@/utils/cn";
 import { formatDateTime, formatLatencyMs } from "@/utils/format";
@@ -60,6 +64,7 @@ export function EmployeeChatPage() {
   const [feedbackRatingDraft, setFeedbackRatingDraft] = useState<FeedbackRating>("helpful");
   const [feedbackReason, setFeedbackReason] = useState("");
   const [memoryDialogOpen, setMemoryDialogOpen] = useState(false);
+  const [memoryFeatureDisabled, setMemoryFeatureDisabled] = useState(false);
   const [memoryDraft, setMemoryDraft] = useState("");
   const [memoryError, setMemoryError] = useState<string | null>(null);
 
@@ -70,9 +75,34 @@ export function EmployeeChatPage() {
 
   const memoriesQuery = useQuery({
     queryKey: ["employee-memories"],
-    queryFn: ({ signal }) => memoryService.listMemories(signal),
-    enabled: memoryDialogOpen,
+    queryFn: async ({ signal }) => {
+      try {
+        const res = await memoryService.listMemories(signal);
+        setMemoryFeatureDisabled(false);
+        return res;
+      } catch (err) {
+        if (isMemoryDisabledError(err)) {
+          setMemoryFeatureDisabled(true);
+          setMemoryError(null);
+        }
+        throw err;
+      }
+    },
+    enabled: memoryDialogOpen && !memoryFeatureDisabled,
+    retry: (failureCount, err) => {
+      if (
+        err instanceof ApiError &&
+        (err.status === 503 || err.status === 401 || err.status === 403 || err.status === 404)
+      ) {
+        return false;
+      }
+      return failureCount < 1;
+    },
   });
+
+  const memoryDisabled =
+    memoryFeatureDisabled ||
+    isMemoryDisabledError(memoriesQuery.error);
 
   const activeConversationQuery = useQuery({
     queryKey: ["employee-conversation", activeConversationId],
@@ -88,7 +118,9 @@ export function EmployeeChatPage() {
       setDraftQuestion("");
       setActiveConversationId(res.conversation_id);
       void queryClient.invalidateQueries({ queryKey: ["employee-conversations"] });
-      void queryClient.invalidateQueries({ queryKey: ["employee-memories"] });
+      if (!memoryFeatureDisabled) {
+        void queryClient.invalidateQueries({ queryKey: ["employee-memories"] });
+      }
       void queryClient.invalidateQueries({ queryKey: ["employee-conversation", res.conversation_id] });
     },
     onError: (err) => {
@@ -103,7 +135,14 @@ export function EmployeeChatPage() {
       setMemoryError(null);
       void queryClient.invalidateQueries({ queryKey: ["employee-memories"] });
     },
-    onError: (err) => setMemoryError(getFriendlyErrorMessage(err, "Unable to save this memory.")),
+    onError: (err) => {
+      if (isMemoryDisabledError(err)) {
+        setMemoryFeatureDisabled(true);
+        setMemoryError(null);
+        return;
+      }
+      setMemoryError(getFriendlyErrorMessage(err, "Unable to save this memory."));
+    },
   });
 
   const deleteMemoryMutation = useMutation({
@@ -113,7 +152,14 @@ export function EmployeeChatPage() {
       setMemoryError(null);
       void queryClient.invalidateQueries({ queryKey: ["employee-memories"] });
     },
-    onError: (err) => setMemoryError(getFriendlyErrorMessage(err, "Unable to delete this memory.")),
+    onError: (err) => {
+      if (isMemoryDisabledError(err)) {
+        setMemoryFeatureDisabled(true);
+        setMemoryError(null);
+        return;
+      }
+      setMemoryError(getFriendlyErrorMessage(err, "Unable to delete this memory."));
+    },
   });
 
   const renameMutation = useMutation({
@@ -217,15 +263,18 @@ export function EmployeeChatPage() {
 
         <Button
           variant="outline"
-          className="w-full justify-start"
+          className="w-full justify-between"
           onClick={() => {
             setMemoryError(null);
             setMemoryDialogOpen(true);
             setMobileMenuOpen(false);
           }}
         >
-          <Brain className="h-4 w-4" aria-hidden="true" />
-          My Memory
+          <span className="flex items-center gap-2">
+            <Brain className="h-4 w-4" aria-hidden="true" />
+            My Memory
+          </span>
+          {memoryDisabled && <Badge variant="neutral">Off</Badge>}
         </Button>
 
         <div className="relative">
@@ -650,53 +699,73 @@ export function EmployeeChatPage() {
         open={memoryDialogOpen}
         onClose={() => setMemoryDialogOpen(false)}
         title="My Memory"
-        description="Review and manage facts saved from your chats. Memories belong only to your employee account."
+        description={
+          memoryDisabled
+            ? "Cross-chat employee memory is temporarily disabled."
+            : "Review and manage facts saved from your chats. Memories belong only to your employee account."
+        }
         size="xl"
       >
         <div className="space-y-4">
-          <form
-            className="space-y-2 rounded-lg border border-border bg-muted/30 p-3"
-            onSubmit={(e) => {
-              e.preventDefault();
-              const content = memoryDraft.trim();
-              if (content) saveMemoryMutation.mutate(content);
-            }}
-          >
-            <label className="text-sm font-medium text-foreground" htmlFor="employee-memory-input">
-              Save a permanent memory
-            </label>
-            <Input
-              id="employee-memory-input"
-              value={memoryDraft}
-              onChange={(e) => setMemoryDraft(e.target.value)}
-              placeholder="For example: My name is Sriharan."
-              maxLength={2000}
-              required
-            />
-            <div className="flex justify-end">
-              <Button type="submit" size="sm" disabled={saveMemoryMutation.isPending || !memoryDraft.trim()}>
-                {saveMemoryMutation.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                Save memory
-              </Button>
-            </div>
-          </form>
+          {!memoryDisabled && !memoriesQuery.isLoading && !memoriesQuery.isError && (
+            <form
+              className="space-y-2 rounded-lg border border-border bg-muted/30 p-3"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const content = memoryDraft.trim();
+                if (content) saveMemoryMutation.mutate(content);
+              }}
+            >
+              <label className="text-sm font-medium text-foreground" htmlFor="employee-memory-input">
+                Save a permanent memory
+              </label>
+              <Input
+                id="employee-memory-input"
+                value={memoryDraft}
+                onChange={(e) => setMemoryDraft(e.target.value)}
+                placeholder="For example: My name is Sriharan."
+                maxLength={2000}
+                required
+              />
+              <div className="flex justify-end">
+                <Button type="submit" size="sm" disabled={saveMemoryMutation.isPending || !memoryDraft.trim()}>
+                  {saveMemoryMutation.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  Save memory
+                </Button>
+              </div>
+            </form>
+          )}
 
-          {memoryError && (
+          {memoryError && !memoryDisabled && (
             <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
               {memoryError}
             </div>
           )}
 
-          {memoriesQuery.isLoading ? (
+          {memoryDisabled ? (
+            <div className="space-y-2 rounded-lg border border-border bg-muted/30 p-4 text-sm" role="status">
+              <div className="flex items-center gap-2 font-medium text-foreground">
+                <Brain className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
+                <span>Employee memory is temporarily disabled</span>
+              </div>
+              <p className="text-muted-foreground">
+                Your administrator has temporarily turned off cross-chat employee memory. Normal policy
+                Q&amp;A, document citations, and conversation history continue to work normally.
+              </p>
+            </div>
+          ) : memoriesQuery.isLoading ? (
             <div className="space-y-2">
               <Skeleton className="h-16 w-full" />
               <Skeleton className="h-16 w-full" />
             </div>
           ) : memoriesQuery.isError ? (
             <div className="space-y-2 rounded-lg border border-border p-4 text-sm">
-              <p className="font-medium text-foreground">Memory is currently unavailable.</p>
+              <p className="font-medium text-foreground">Unable to load employee memories</p>
               <p className="text-muted-foreground">
-                The memory service may be disabled or your employee memory database may be unavailable.
+                {getFriendlyErrorMessage(
+                  memoriesQuery.error,
+                  "Your employee memory database is temporarily unavailable.",
+                )}
               </p>
               <Button size="sm" variant="outline" onClick={() => void memoriesQuery.refetch()}>
                 Retry

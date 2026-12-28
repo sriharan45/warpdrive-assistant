@@ -1,4 +1,4 @@
-import { apiRequest } from "@/services/apiClient";
+import { ApiError, apiRequest } from "@/services/apiClient";
 
 export type EmployeeMemoryCategory = "permanent" | "temporary";
 
@@ -18,6 +18,14 @@ export interface EmployeeMemoryRecord {
 export interface EmployeeMemoryListResponse {
   memories: EmployeeMemoryRecord[];
   total: number;
+}
+
+export function isMemoryDisabledError(err: unknown): boolean {
+  return (
+    err instanceof ApiError &&
+    err.status === 503 &&
+    (err.errorCode === "memory_disabled" || /disabled/i.test(err.message))
+  );
 }
 
 export const memoryService = {
