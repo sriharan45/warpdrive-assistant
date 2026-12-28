@@ -63,6 +63,12 @@ jobs:
         run: |
           python -m pytest -q tests/test_phase24_backend_apis.py::TestPhase24BackendAPIs::test_03_analytics_uses_grouped_sql_and_preserves_30_day_response
 
+      - name: Run Phase 62 employee summary SQL aggregation regression
+        env:
+          PYTHONPATH: .
+        run: |
+          python -m pytest -q tests/test_phase24_backend_apis.py::TestPhase24BackendAPIs::test_04_employee_summary_uses_sql_counts_and_preserves_invitation_filters
+
       - name: Install frontend dependencies
         working-directory: frontend
         run: npm ci
