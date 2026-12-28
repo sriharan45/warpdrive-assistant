@@ -18,7 +18,7 @@ jobs:
     timeout-minutes: 25
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Guard against targeting Production URL and wake Preview
         env:
@@ -109,7 +109,7 @@ jobs:
 
       - name: Upload combined OpenAPI & ZAP metadata artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: owasp-zap-preview-openapi-meta
           path: |
