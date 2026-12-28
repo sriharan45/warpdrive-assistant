@@ -15,34 +15,106 @@ jobs:
   zap-preview-baseline:
     name: owasp-zap-preview-baseline
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Guard against targeting Production URL
+      - name: Guard against targeting Production URL and wake Preview
+        env:
+          TARGET: ${{ github.event.inputs.preview_target_url }}
         run: |
-          TARGET="${{ github.event.inputs.preview_target_url }}"
           if [[ "$TARGET" == "https://warpdrive-assistant.onrender.com"* || "$TARGET" == *"warpdrive-assistant-web.vercel.app"* || "$TARGET" == *"warpdrive-assistant-frontend.vercel.app"* ]]; then
             echo "ERROR: Refusing to run DAST against Production URL ($TARGET)."
             exit 1
           fi
-          curl -sfS --max-time 90 "$TARGET/health/live"
+          for i in $(seq 1 18); do
+            if curl -sfS --max-time 15 "$TARGET/health/live" > /dev/null; then
+              echo "Preview is awake on attempt $i."
+              break
+            fi
+            echo "Waiting for Preview cold start (attempt $i/18)..."
+            sleep 5
+          done
+          curl -sfS --max-time 30 "$TARGET/health/live"
 
-      - name: Run OWASP ZAP Baseline Scan against Preview
+      - name: Fetch OpenAPI spec and build non-destructive DAST subset
+        env:
+          TARGET: ${{ github.event.inputs.preview_target_url }}
+        run: |
+          curl -sfS --max-time 30 "$TARGET/openapi.json" -o openapi-full.json
+          python3 - <<'PY'
+          import json, os
+
+          target = os.environ["TARGET"].rstrip("/")
+          with open("openapi-full.json", "r", encoding="utf-8") as f:
+              spec = json.load(f)
+
+          full_paths = spec.get("paths", {})
+          total_paths = len(full_paths)
+          total_ops = sum(
+              len([m for m in ops.keys() if m.lower() in {"get", "post", "put", "patch", "delete", "options", "head"}])
+              for ops in full_paths.values()
+          )
+
+          safe_methods = {"get", "head", "options"}
+          safe_paths = {}
+          safe_ops = 0
+          for path, ops in full_paths.items():
+              filtered = {m: v for m, v in ops.items() if m.lower() in safe_methods}
+              if filtered:
+                  safe_paths[path] = filtered
+                  safe_ops += len(filtered)
+
+          safe_spec = dict(spec)
+          safe_spec["servers"] = [{"url": target}]
+          safe_spec["paths"] = safe_paths
+
+          with open("openapi-safe-dast.json", "w", encoding="utf-8") as f:
+              json.dump(safe_spec, f, indent=2)
+
+          summary_lines = [
+              "### OWASP ZAP Preview DAST Scope Summary",
+              f"- **Target:** `{target}` (Preview ONLY)",
+              f"- **Total OpenAPI paths discovered:** {total_paths} ({total_ops} HTTP operations)",
+              f"- **Safe non-destructive paths imported into ZAP (`GET`/`HEAD`/`OPTIONS`):** {len(safe_paths)} ({safe_ops} operations)",
+              "- **Unauthenticated route discovery:** YES (all documented read-only endpoints + `/health/live`, `/health/ready`, `/`)",
+              "- **Authenticated vulnerability testing:** NOT INCLUDED in this unauthenticated baseline workflow (requires dedicated synthetic Preview credentials).",
+              "- **Destructive methods (`POST`/`PATCH`/`DELETE`):** Excluded from automated unauthenticated scanning to protect synthetic Preview data and avoid external LLM calls.",
+          ]
+          summary_text = "\n".join(summary_lines) + "\n"
+          print(summary_text)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as sf:
+              sf.write(summary_text)
+          PY
+
+      - name: Run OWASP ZAP Baseline passive scan on Preview root
         uses: zaproxy/action-baseline@v0.14.0
         with:
           target: "${{ github.event.inputs.preview_target_url }}"
           cmd_options: "-I"
           allow_issue_writing: false
           fail_action: false
+          artifact_name: "zap-baseline-root"
 
-      - name: Upload OWASP ZAP baseline artifacts
+      - name: Run OWASP ZAP safe OpenAPI scan on Preview read-only routes
+        uses: zaproxy/action-api-scan@v0.9.0
+        with:
+          target: "openapi-safe-dast.json"
+          format: "openapi"
+          cmd_options: "-I -S"
+          allow_issue_writing: false
+          fail_action: false
+          artifact_name: "zap-openapi-readonly"
+
+      - name: Upload combined OpenAPI & ZAP metadata artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: owasp-zap-preview-baseline-report
+          name: owasp-zap-preview-openapi-meta
           path: |
+            openapi-full.json
+            openapi-safe-dast.json
             report_html.html
             report_json.json
             report_md.md

@@ -140,6 +140,46 @@ async def _send_json_error(send: Send, status_code: int, detail: str, error_code
     await send({"type": "http.response.body", "body": body, "more_body": False})
 
 
+HSTS_HEADER_VALUE = b"max-age=31536000; includeSubDomains"
+
+
+def _is_https_request(scope: Scope) -> bool:
+    """Detect HTTPS either directly or behind Render's TLS-terminating reverse proxy."""
+    if str(scope.get("scheme") or "").lower() == "https":
+        return True
+    for header_name, header_val in scope.get("headers") or ():
+        if header_name.lower() == b"x-forwarded-proto":
+            first_proto = header_val.decode("latin-1").split(",", 1)[0].strip().lower()
+            if first_proto == "https":
+                return True
+    return False
+
+
+class SecurityHeadersMiddleware:
+    """Apply Strict-Transport-Security (1-year max-age, no preload) on HTTPS responses."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope.get("type") != "http" or not _is_https_request(scope):
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_hsts(message: Message) -> None:
+            if message.get("type") == "http.response.start":
+                headers = [
+                    (name, value)
+                    for name, value in message.get("headers", [])
+                    if name.lower() != b"strict-transport-security"
+                ]
+                headers.append((b"strict-transport-security", HSTS_HEADER_VALUE))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_with_hsts)
+
+
 class ApiNoStoreCacheMiddleware:
     """Ensure every HTTP response under `/api` (including CORS preflights) enforces Cache-Control: no-store."""
 
@@ -307,6 +347,7 @@ def create_app(
         allow_headers=["Content-Type", "Authorization", "X-Requested-With"],
     )
     app.add_middleware(ApiNoStoreCacheMiddleware)
+    app.add_middleware(SecurityHeadersMiddleware)
 
     @app.exception_handler(RequestValidationError)
     async def validation_exception_handler(_request: Request, exc: RequestValidationError) -> JSONResponse:

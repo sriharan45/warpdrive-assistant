@@ -761,6 +761,61 @@ class TestPhase52SecurityHardening(unittest.TestCase):
                 200,
             )
 
+    def test_07_hsts_header_behind_proxy_preserves_cors_and_cache_rules(self) -> None:
+        app = self._build_app()
+        with TestClient(app) as client:
+            expected_hsts = "max-age=31536000; includeSubDomains"
+
+            # Plain HTTP without X-Forwarded-Proto must NOT emit HSTS
+            r_plain = client.get("/health/live")
+            self.assertEqual(r_plain.status_code, 200)
+            self.assertIsNone(r_plain.headers.get("strict-transport-security"))
+            self.assertIsNone(r_plain.headers.get("cache-control"))
+
+            # Behind Render TLS-terminating proxy (X-Forwarded-Proto: https)
+            proxy_headers = {"X-Forwarded-Proto": "https, http"}
+
+            for path, expected_status in [
+                ("/", 404),
+                ("/health/live", 200),
+                ("/health/ready", 200),
+                ("/api/auth/me", 401),
+            ]:
+                r = client.get(path, headers=proxy_headers)
+                self.assertEqual(r.status_code, expected_status, path)
+                self.assertEqual(r.headers.get("strict-transport-security"), expected_hsts, path)
+                self.assertNotIn("preload", r.headers.get("strict-transport-security", "").lower())
+                if path.startswith("/api/"):
+                    self.assertEqual(r.headers.get("cache-control"), "no-store", path)
+                else:
+                    # Do not accidentally disable caching for non-/api/ public routes
+                    self.assertIsNone(r.headers.get("cache-control"), path)
+
+            # CORS preflight behind HTTPS proxy preserves CORS headers, no-store, and HSTS
+            r_opt = client.options(
+                "/api/auth/refresh",
+                headers={
+                    "X-Forwarded-Proto": "https",
+                    "Origin": "http://localhost:5173",
+                    "Access-Control-Request-Method": "POST",
+                },
+            )
+            self.assertEqual(r_opt.status_code, 200)
+            self.assertEqual(r_opt.headers.get("strict-transport-security"), expected_hsts)
+            self.assertEqual(r_opt.headers.get("cache-control"), "no-store")
+            self.assertEqual(r_opt.headers.get("access-control-allow-origin"), "http://localhost:5173")
+            self.assertEqual(r_opt.headers.get("access-control-allow-credentials"), "true")
+
+        # Direct HTTPS scheme (without X-Forwarded-Proto) also emits HSTS
+        with TestClient(app, base_url="https://testserver") as https_client:
+            r_root = https_client.get("/")
+            self.assertEqual(r_root.headers.get("strict-transport-security"), expected_hsts)
+            r_health = https_client.get("/health/live")
+            self.assertEqual(r_health.headers.get("strict-transport-security"), expected_hsts)
+            r_api = https_client.get("/api/auth/me")
+            self.assertEqual(r_api.headers.get("strict-transport-security"), expected_hsts)
+            self.assertEqual(r_api.headers.get("cache-control"), "no-store")
+
 
 if __name__ == "__main__":
     unittest.main()

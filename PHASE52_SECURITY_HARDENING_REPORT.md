@@ -3,8 +3,9 @@
 - **Repository:** `sriharan45/warpdrive-assistant`
 - **Base `master` Commit:** `71b3c04841574cac95c0b09e22dd340221a955f4`
 - **Feature Branch:** `feature/phase52-security-hardening`
-- **Code Commit:** `cce72b5`
-- **Pull Request:** [#25](https://github.com/sriharan45/warpdrive-assistant/pull/25)
+- **Code Commit:** `cce72b5` (Report commit: `c26eeee`)
+- **Pull Request:** [#25](https://github.com/sriharan45/warpdrive-assistant/pull/25) — **MERGED**
+- **Merged `master` Commit:** `138cb652ef02bed7a8eece875b162a5b27cf543c`
 - **Strict Budget:** ₹0 (PostgreSQL/SQLite + existing Render Free & Vercel Hobby tiers only; no Redis, no paid add-ons)
 - **Production Privacy Flags Preserved (`false`):**
   - `EXPOSE_DEV_INVITE_URL=false`
@@ -22,7 +23,7 @@
 | 2 | `Cache-Control: no-store` on all `/api/*` paths | **IMPLEMENTED & VERIFIED** | Added outermost `ApiNoStoreCacheMiddleware` in `backend/app.py` overriding `Cache-Control` on all `/api` and `/api/*` responses, including CORS preflights, validation errors (422), unauthorized errors (401), unhandled errors (500), and `503`. Verified in tests (`test_phase52::test_02`) and live against Render Preview (`GET /api/auth/me` -> 401 `no-store`, `OPTIONS /api/auth/refresh` -> 400 `no-store`). |
 | 3 | Gemini employee-data privacy & external flow remediation | **PARTIALLY IMPLEMENTED / EXTERNALLY BLOCKED (FOR REAL PII)** | Mapped all external Gemini/Mem0/embedding flows in [`docs/PHASE52_GEMINI_PRIVACY_DATAFLOW.md`](docs/PHASE52_GEMINI_PRIVACY_DATAFLOW.md). All three `MEMORY_*` flags remain `false`. Disabling memory does **not** disable normal Gemini chat or embedding uploads; real employee or confidential company data remains blocked until paid Gemini API billing + Zero Data Retention / DPA approval is formally verified. |
 | 4 | Python (`pip-audit`) & npm (`npm audit`) vulnerability scanning + fixes | **IMPLEMENTED & VERIFIED** | Fixed High/Medium Python PDF dependency issue by upgrading `pypdf` (`6.21.4` -> `>=7.2.0,<8.0.0`) in `requirements-render.txt` and `requirements.txt`. Added `.github/workflows/security-scans.yml` and `.github/dependabot.yml`. CI run `52258101149` and local audits reported **0 vulnerabilities** (`pip-audit` & `npm audit --omit=dev --audit-level=high`). Five dev-only Vitest/jsdom advisories requiring breaking major upgrades remain documented in full `npm audit` CI artifacts. |
-| 5 | SAST (`CodeQL`, `Bandit`) & Preview-only DAST (`OWASP ZAP`) | **IMPLEMENTED / SAST VERIFIED / DAST PENDING POST-MERGE DISPATCH** | Added `.github/workflows/codeql.yml`, Bandit checks in `.github/workflows/security-scans.yml`, and `.github/workflows/zap-preview-dast.yml` (hard-guarded to reject Production URLs). Bandit scanned `15,939` LOC with **0 Medium / 0 High / 0 `#nosec` suppressions**. GitHub CodeQL (`python`, `javascript-typescript`) passed on PR #25 with **0 new alerts**. ZAP DAST cannot be dispatched via GitHub Actions `workflow_dispatch` until merged into `master` (returns 404 before merge) and local Docker daemon was stopped; scheduled for immediate post-merge dispatch against Render Preview only. |
+| 5 | SAST (`CodeQL`, `Bandit`) & Preview-only DAST (`OWASP ZAP`) | **IMPLEMENTED / SAST VERIFIED / ZAP BASELINE INSPECTED + HSTS REMEDIATED (RETEST PENDING)** | Added `.github/workflows/codeql.yml`, Bandit checks in `.github/workflows/security-scans.yml`, and `.github/workflows/zap-preview-dast.yml` (hard-guarded to reject Production URLs). Bandit scanned `15,939` LOC with **0 Medium / 0 High / 0 `#nosec` suppressions**. GitHub CodeQL (`python`, `javascript-typescript`) passed on PR #25 and `master` with **0 new alerts**. OWASP ZAP Preview DAST run [`52260548630`](https://github.com/sriharan45/warpdrive-assistant/actions/runs/52260548630) artifact `18034154134` reported **0 High, 0 Medium, 1 Low (`Strict-Transport-Security Header Not Set`, 2 instances: `/`, `/sitemap.xml`), 1 Informational (`Storable and Cacheable Content`, 3 instances: `/`, `/robots.txt`, `/sitemap.xml`)**, discovering only `2` GET endpoints (100% 4xx). Remediated on branch `fix/phase52-hsts-and-dast-coverage` by adding outermost `SecurityHeadersMiddleware` (`Strict-Transport-Security: max-age=31536000; includeSubDomains`, no `preload`, behind `X-Forwarded-Proto: https` or direct `https`) and upgrading `zap-preview-dast.yml` to import the filtered OpenAPI spec (`26/53` read-only paths). |
 | 6 | Independent penetration-testing preparation | **PREPARED (EXTERNAL PENTEST NOT EXECUTED)** | Created [`docs/PHASE52_PENETRATION_TESTING_SCOPE.md`](docs/PHASE52_PENETRATION_TESTING_SCOPE.md) covering all 7 required domains, test accounts/boundaries, and sign-off criteria. Safe automated checks ran internally; an **independent third-party penetration test has NOT yet been performed** and remains required before regulated production launch. |
 | 7 | Indirect prompt-injection protection (PDF, DOCX, metadata, memory) | **IMPLEMENTED & VERIFIED** | Added adversarial synthetic regression tests in `tests/test_phase52_security_hardening.py::test_03` covering malicious XML/system overrides embedded inside PDF content, PDF title/filename metadata, DOCX headings/paragraphs, retrieved temporary memories, and direct cross-employee secret exfiltration prompts. Verified XML escaping (`&lt;system&gt;`), refusal enforcement, zero memory override of policy claims, and zero secret/cross-tenant leakage. |
 | 8 | Admin TOTP MFA (Authenticator + Recovery Codes + Session Invalidation) | **IMPLEMENTED & VERIFIED (AUTOMATED + MIGRATION)** | Implemented RFC 6238 TOTP (`backend/mfa.py`), AES-256-GCM AAD-bound secret encryption, 8 SHA-256 hashed one-time recovery codes (`AdminMfaRecoveryCode`), Step-2 login challenge (`POST /api/auth/mfa/verify`), enrollment/confirm/regenerate/disable endpoints, session invalidation (`token_version` bump + refresh revocation), non-locked-out existing admin rollout, break-glass CLI (`backend/reset_admin_mfa.py`), Alembic migration `20261228_0008`, and Admin UI flows (`AdminLoginPage`, `AdminSettingsPage`). Preview UI live click-through was blocked only by missing Vercel Preview build on PR #25; backend migration `0008` verified live on Render Preview PostgreSQL (`dep-dcp20b8ae00c73f9sd40`). |
@@ -90,9 +91,66 @@
 
 ---
 
-## 4. Mandatory External Prerequisites & Transparent Blockers
+## 4. Post-Merge Production & Vercel Status (Verified at `138cb652`)
 
-1. **Independent External Penetration Test (Not Yet Completed):** Covered in [`docs/PHASE52_PENETRATION_TESTING_SCOPE.md`](docs/PHASE52_PENETRATION_TESTING_SCOPE.md). Must be performed by an independent external tester prior to enterprise/real-employee onboarding.
-2. **Gemini Paid Billing & Data Processing / Zero Data Retention Approval (Externally Blocked):** Covered in [`docs/PHASE52_GEMINI_PRIVACY_DATAFLOW.md`](docs/PHASE52_GEMINI_PRIVACY_DATAFLOW.md). Because normal RAG chat and document indexing transmit text/chunks to Gemini when `LLM_PROVIDER=gemini`, only **synthetic/demo data** may be uploaded or queried until Google Cloud billing and data-processing terms are verified and approved. All three `MEMORY_*` flags remain `false`.
-3. **Preview OWASP ZAP Baseline DAST (`zap-preview-dast.yml`):** Workflow is included in PR #25 and hard-guarded against Production URLs; GitHub Actions `workflow_dispatch` requires the workflow file to exist on `master` first, so it executes immediately post-merge targeting `https://warpdrive-assistant-preview.onrender.com` only.
-4. **PR #25 Vercel Preview Admin UI Walkthrough:** Vercel did not generate automatic PR Preview deployments for branch `feature/phase52-security-hardening` (`5h 12m` Hobby build usage / no post-Phase-50 Vercel builds), so live browser click-through of the Preview Admin MFA UI (`AdminLoginPage` Step-2 + `AdminSettingsPage`) remains unexecuted until Vercel builds `master` / Preview. Admin MFA flow, recovery-code consumption, and session invalidation are covered end-to-end by automated backend/Vitest suites and Preview PostgreSQL migration verification.
+### 4.1 Render Production Backend (`https://warpdrive-assistant.onrender.com`)
+
+- **Live Commit:** `138cb652ef02bed7a8eece875b162a5b27cf543c` (PR #25 merged to `master`)
+- **Live HTTP Checks (read-only, zero Production data written or deleted):**
+  - `GET /health/live` → HTTP `200`, `{"status":"alive"}`
+  - `GET /health/ready` → HTTP `200`, `{"status":"ok","model_loaded":false,"ready":true,"detail":null}`
+  - `GET /api/auth/me` → HTTP `401`, `Cache-Control: no-store`
+  - `OPTIONS /api/auth/refresh` (`Origin: https://warpdrive-assistant-web.vercel.app`) → HTTP `200`, `Access-Control-Allow-Origin: https://warpdrive-assistant-web.vercel.app`, `Access-Control-Allow-Credentials: true`, `Cache-Control: no-store`
+  - `OPTIONS /api/auth/refresh` (`Origin: https://warpdrive-assistant-frontend.vercel.app`) → HTTP `200`, `Access-Control-Allow-Origin: https://warpdrive-assistant-frontend.vercel.app`, `Access-Control-Allow-Credentials: true`, `Cache-Control: no-store`
+  - `OPTIONS /api/auth/refresh` (`Origin: https://evil-attacker.invalid`) → HTTP `400`, no `Access-Control-Allow-Origin`, `Cache-Control: no-store`
+- **Phase 52 API Route Presence (all live on Production, not `404`):**
+  - `GET /api/auth/admin/mfa/status` → HTTP `401`, `Cache-Control: no-store`
+  - `POST /api/auth/mfa/verify` → HTTP `422`, `Cache-Control: no-store`
+  - `DELETE /api/chat/me/data` → HTTP `401`, `Cache-Control: no-store`
+  - `POST /api/admin/employees/00000000-0000-0000-0000-000000000000/offboard` → HTTP `401`, `Cache-Control: no-store`
+
+### 4.2 Vercel Production Frontends (STALE — Still Serving Phase 50)
+
+- **Admin Portal (`https://warpdrive-assistant-frontend.vercel.app`):** HTTP `200`, serves `/assets/index-DQjrXdK3.js` (`1,003,439` bytes) — `mfa_verify=False`, `mfa_setup=False`, `offboard=False`, `memory_disabled=True` (**Phase 50**).
+- **Employee Portal (`https://warpdrive-assistant-web.vercel.app`):** HTTP `200`, serves `/assets/index-DQjrXdK3.js` (`1,003,439` bytes) — `mfa_verify=False`, `mfa_setup=False`, `offboard=False`, `memory_disabled=True` (**Phase 50**).
+- **Why Not Yet Updated:** Local `vercel` CLI is not installed, and the browser subagent hit `RESOURCE_EXHAUSTED (code 429)` (quota reset ~1h44m). Last read-only Vercel Dashboard check showed Hobby plan (`7/100` daily deployments used on Dec 28, 2026) and rolling 30-day **Build CPU Minutes: `5h 12m` (Included: `5h 12m`)**, which must be checked in the Vercel Dashboard before manually triggering Production deploys of `138cb652` for `warpdrive-assistant-frontend` and `warpdrive-assistant-web` (zero paid upgrades).
+
+### 4.3 `master` Branch GitHub Actions Runs (Verified via GitHub API)
+
+- `52260548630` — `OWASP ZAP Preview DAST Baseline` — `completed | success` (`138cb65`)
+- `52260476242` — `Phase 42 product quality gate` — `completed | success` (`138cb65`)
+- `52260476278` — `CodeQL SAST Analysis` — `completed | success` (`138cb65`)
+- `52260476270` — `Dependency & Static Security Scans` — `completed | success` (`138cb65`)
+- `52260488268` / `52260488239` / `52260488458` — Dependabot (`pip`, `npm_and_yarn`, `github_actions`) — `completed | success` (`138cb65`)
+
+---
+
+## 5. Mandatory External Prerequisites & Transparent Blockers
+
+1. **ZAP Baseline Findings & OpenAPI DAST Retest (Remediated in Branch `fix/phase52-hsts-and-dast-coverage`):**
+   - Run `52260548630` (artifact `18034154134`) findings: **0 High, 0 Medium, 1 Low** (`Strict-Transport-Security Header Not Set` on `/` and `/sitemap.xml`), **1 Informational** (`Storable and Cacheable Content` on `/`, `/robots.txt`, `/sitemap.xml` — non-sensitive API 404 responses; `Cache-Control: no-store` remains strictly scoped to `/api` and `/api/*`).
+   - **HSTS Fix:** Added `SecurityHeadersMiddleware` in `backend/app.py` (outermost ASGI layer) emitting `Strict-Transport-Security: max-age=31536000; includeSubDomains` (no `preload`) for direct HTTPS or `X-Forwarded-Proto: https` requests; plain HTTP emits no HSTS header. Verified via `test_phase52_security_hardening.py::test_07` (16/16 targeted tests passed in `8.74s`).
+   - **OpenAPI DAST Coverage:** Updated `.github/workflows/zap-preview-dast.yml` to wake Preview, fetch `/openapi.json` (`53` paths / `58` operations), and run safe passive `zaproxy/action-api-scan@v0.9.0` (`-I -S`) against all **`26` non-destructive read-only routes** (`GET`/`HEAD`/`OPTIONS`). Note: this covers **unauthenticated route discovery** only; **authenticated vulnerability testing** requires dedicated synthetic Preview credentials.
+   - **Pending Action:** Open/merge PR for `fix/phase52-hsts-and-dast-coverage`, deploy to Render Preview, and re-run `OWASP ZAP Preview DAST Baseline` against Preview to verify HSTS passes.
+2. **Vercel Production Frontend Redeploy to `138cb652` (Waiting for Hobby Quota Reset):** Both `warpdrive-assistant-frontend` and `warpdrive-assistant-web` still serve Phase 50 bundle `index-DQjrXdK3.js`. Vercel Hobby Build CPU quota (`5h 12m`) resets at **4:10:10 PM IST on December 28, 2026**. Do **not** deploy before reset or upgrade plans; recheck quota after reset and deploy both projects from `138cb652ef02bed7a8eece875b162a5b27cf543c`.
+3. **Independent External Penetration Test (Not Yet Completed):** Covered in [`docs/PHASE52_PENETRATION_TESTING_SCOPE.md`](docs/PHASE52_PENETRATION_TESTING_SCOPE.md). Must be performed by an independent external tester prior to enterprise/real-employee onboarding.
+4. **Gemini Paid Billing & Data Processing / Zero Data Retention Approval (Externally Blocked):** Covered in [`docs/PHASE52_GEMINI_PRIVACY_DATAFLOW.md`](docs/PHASE52_GEMINI_PRIVACY_DATAFLOW.md). Because normal RAG chat and document indexing transmit text/chunks to Gemini when `LLM_PROVIDER=gemini`, only **synthetic/demo data** may be uploaded or queried until Google Cloud billing and data-processing terms are verified and approved. All three `MEMORY_*` flags remain `false`.
+5. **Admin MFA Real Enrollment & Preview Click-Through:** Real Production administrator MFA enrollment has deliberately **not** been performed (to prevent lockout). After Vercel deploys `138cb652`, verify enrollment/recovery on a synthetic Preview account first, then let the project owner enroll real Production MFA.
+
+---
+
+## 6. Next Phase Preparation — Actual Memory Architecture Audit
+
+Inspected repository files: `backend/memory_service.py`, `backend/local_memory_service.py`, `backend/temporary_memory_service.py`, `backend/memory_classifier.py`, `backend/memory_budget.py`, `backend/tenant_models.py`, `docs/EMPLOYEE_MEMORY_MEM0_IMPLEMENTATION.md`, `docs/PHASE34_NEON_TENANT_ARCHITECTURE.md`, and `docs/PHASE37_EMPLOYEE_CONTEXT_MEMORY.md`.
+
+| Capability | Actual Repository Status | Code / Schema Location | Notes |
+|---|---|---|---|
+| **Mem0 OSS** | **Implemented (legacy / disabled)** | `backend/memory_service.py` (`Mem0EmployeeMemoryService`) | Uses `mem0ai` + Gemini LLM/embeddings + PGVector `employee_memories` per tenant; telemetry disabled (`MEM0_TELEMETRY=False`). Requires `GEMINI_API_KEY`; **do not enable** while privacy approval is pending. |
+| **Local permanent SQL memory** | **Implemented (tenant-local, zero external calls)** | `backend/local_memory_service.py` (`LocalTenantEmployeeMemoryService`), `TenantPermanentMemory` (`0004_tenant_local_permanent_memory`) | Keyword-overlap + recency ranking inside each employee's isolated Neon tenant DB. Upserts stable `profile_key` categories (`name`, `role`, `employer`, `team`, `department`, `manager`, `location`, `age`, `date_of_birth`). |
+| **Temporary SQL task memory** | **Implemented (tenant-local, 30-day cap)** | `backend/temporary_memory_service.py`, `TenantTemporaryMemory` (`0001_tenant_initial`) | Supports `task`, `plan`, `work_progress`, `event` with `active`/`completed`/`cancelled` status, 30-day hard cap, and lazy physical cleanup on read. |
+| **Private conversation notes** | **Implemented (tenant-local)** | `TenantPrivateConversationNote` (`0002_tenant_private_context`) | Supports personal recall context isolated per tenant; 30-day cleanup policy noted in `PHASE37_EMPLOYEE_CONTEXT_MEMORY.md`. |
+| **Memory classifier & budgets** | **Implemented (LLM optional + deterministic fallback)** | `backend/memory_classifier.py`, `backend/memory_budget.py` | Three-way `PERMANENT`/`TEMPORARY`/`NONE` classifier with local prompt-injection/secret/greeting filters and daily `UsageEvent` operation counters (`local_memory`, `memory:*`). |
+| **Semantic retrieval (memories)** | **Only in legacy Mem0 path; NOT in local SQL path** | `backend/memory_service.py` (PGVector) vs `backend/local_memory_service.py` (keyword only) | Local SQL path uses deterministic normalized token overlap (`_tokens`), not vector similarity. |
+| **Graph-based memory** | **NOT PRESENT IN REPOSITORY** | None (no `neo4j`, `kuzu`, `networkx`, or graph-memory design doc found in `docs/`, `*.md`, or `backend/*.py`) | No prior graph-memory architecture document exists in the repo; must be designed explicitly from requirements rather than assuming an existing spec. |
+| **Unified memory + RAG retrieval** | **Implemented (with strict separation)** | `backend/rag_answer.py`, `backend/rag_context.py`, `backend/chat_routes.py` | Keeps `<personal_memory>` separate from `<retrieved_documents>`, prevents fake citations from memory, and gates external memory injection behind `MEMORY_CONTEXT_ALLOW_EXTERNAL_LLM=false`. |
+| **Memory migration & deduplication** | **Partial (profile upsert only; no Mem0→SQL migration)** | `TenantPermanentMemory` unique constraint `(employee_id, profile_key)` | Profile categories upsert cleanly to avoid duplicate contradictory facts; `docs/PHASE37_EMPLOYEE_CONTEXT_MEMORY.md` explicitly states prior Mem0 records are **not** automatically migrated into `tenant_permanent_memories`. |
