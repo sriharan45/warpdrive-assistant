@@ -154,3 +154,49 @@ Inspected repository files: `backend/memory_service.py`, `backend/local_memory_s
 | **Graph-based memory** | **NOT PRESENT IN REPOSITORY** | None (no `neo4j`, `kuzu`, `networkx`, or graph-memory design doc found in `docs/`, `*.md`, or `backend/*.py`) | No prior graph-memory architecture document exists in the repo; must be designed explicitly from requirements rather than assuming an existing spec. |
 | **Unified memory + RAG retrieval** | **Implemented (with strict separation)** | `backend/rag_answer.py`, `backend/rag_context.py`, `backend/chat_routes.py` | Keeps `<personal_memory>` separate from `<retrieved_documents>`, prevents fake citations from memory, and gates external memory injection behind `MEMORY_CONTEXT_ALLOW_EXTERNAL_LLM=false`. |
 | **Memory migration & deduplication** | **Partial (profile upsert only; no Mem0→SQL migration)** | `TenantPermanentMemory` unique constraint `(employee_id, profile_key)` | Profile categories upsert cleanly to avoid duplicate contradictory facts; `docs/PHASE37_EMPLOYEE_CONTEXT_MEMORY.md` explicitly states prior Mem0 records are **not** automatically migrated into `tenant_permanent_memories`. |
+
+
+---
+
+## 7. Post-PR #41 Release Verification — December 28, 2026
+
+This section supersedes the earlier stale Vercel frontend status in Sections 4.2 and 5.2.
+
+### 7.1 HSTS remediation merged and live
+
+- **PR:** [#41 — Phase 52: Add HSTS and OpenAPI-aware Preview DAST](https://github.com/sriharan45/warpdrive-assistant/pull/41) — merged.
+- **Merge commit:** `e81d749d5ca5c8649efbdfaf93ccd4fbd5dae21f`.
+- Production Render deployment: `dep-dcp309u1egvs73c9gp00` — Live.
+- Owner's read-only live checks confirmed `Strict-Transport-Security: max-age=31536000; includeSubDomains` on root, health and API responses. The `preload` directive is intentionally absent.
+- API endpoints continue to use `Cache-Control: no-store`; public non-API content retains its default caching behavior.
+
+### 7.2 Vercel Production frontends — current state
+
+Both production Vercel projects were deployed directly from the existing GitHub-linked project configurations. Both deployments are **READY**, use branch `master`, and point to the exact merge commit `e81d749d5ca5c8649efbdfaf93ccd4fbd5dae21f`.
+
+| Portal | Project | Deployment ID | Production alias | State |
+|---|---|---|---|---|
+| Admin | `warpdrive-assistant-frontend` | `dpl_BiDshqfcoRS22J7CkbLnuyxmhyzS` | https://warpdrive-assistant-frontend.vercel.app | **READY** |
+| Employee | `warpdrive-assistant-web` | `dpl_HqNstDCrMaE5enYvSuBvtB1LxHc1` | https://warpdrive-assistant-web.vercel.app | **READY** |
+
+Both build logs show the same source commit, successful `tsc -b && vite build`, and successful deployment/alias assignment. The owner's live bundle verification independently confirmed both portals serve `/assets/index-DUhjZwTH.js` (1,013,825 bytes) and contain the Phase 52 MFA verify, MFA setup, employee offboarding and memory-disabled UI markers.
+
+The connected Vercel team remains on Hobby. The post-deployment rolling 24-hour deployment listing returned 9 team deployments, including these two builds. This is below the documented 100-deployment Hobby limit. No plan upgrade or Vercel project/environment configuration change was performed.
+
+**Build audit note:** the Vercel install logs reported 5 full-tree npm advisories (1 moderate, 2 high, 2 critical). The repository security workflow's production-only check `npm audit --omit=dev --audit-level=high` passed. The full-tree findings are associated with development/test packages and remain documented for a separately reviewed compatible dependency update; no `npm audit fix --force` was run.
+
+### 7.3 Render Preview and upgraded ZAP retest — outstanding
+
+- Preview service: `warpdrive-assistant-preview`, ID `srv-dcicvcmgekts73ekei10`.
+- Its current Render service configuration still points to branch `feature/phase52-security-hardening`, with Auto-Deploy disabled.
+- Owner's latest read-only check found no HSTS response header on Preview root and `/api/auth/me`, while API `no-store` remained present. This is consistent with Preview still running the pre-PR-41 branch.
+- The upgraded OpenAPI-aware ZAP workflow is present in `.github/workflows/zap-preview-dast.yml`, but there is no new `workflow_dispatch` run on merge commit `e81d749`. The earlier root-only scan `52260548630` is historical and must not be treated as the upgraded retest.
+- **Required next operation:** change the Preview service's branch to `master` (keep Auto-Deploy disabled and preserve all environment variables), manually deploy `e81d749`, verify Preview health/HSTS/`no-store`, then dispatch the ZAP workflow against `https://warpdrive-assistant-preview.onrender.com`. Inspect the uploaded OpenAPI and ZAP artifacts; workflow success alone is not a zero-findings result.
+- All four privacy flags must remain `false`. No Production environment variables or database data were modified during this release verification.
+
+### 7.4 Evidence boundaries
+
+- Vercel deployment state and commit identity are verified through the connected Vercel integration.
+- Render Preview branch/configuration is verified through the connected Render integration.
+- The Preview branch change and GitHub workflow dispatch were not performed by the connected tools in this session; the available Render service actions do not expose an existing service's Git-branch update, and the GitHub connection exposes workflow GET/read operations but no workflow-dispatch operation.
+- The external penetration test and Gemini data-processing/billing approval remain external prerequisites. Automated scans and internal testing are not substitutes for those approvals.
