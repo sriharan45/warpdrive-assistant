@@ -569,7 +569,7 @@ class TestPhase24BackendAPIs(unittest.TestCase):
             sql for sql in statements if "from invitations" in sql and "count(" in sql
         ]
         self.assertTrue(any("users.is_active" in sql for sql in user_aggregate_queries))
-        self.assertTrue(any("not exists" in sql for sql in invitation_aggregate_queries))
+        self.assertTrue(any("not (exists" in sql or "not exists" in sql for sql in invitation_aggregate_queries))
         self.assertTrue(any("count(distinct" in sql for sql in invitation_aggregate_queries))
         self.assertFalse(
             any("select users.email" in sql for sql in user_aggregate_queries),
