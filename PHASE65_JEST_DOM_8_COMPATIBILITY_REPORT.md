@@ -1,6 +1,6 @@
 # Phase 65 — Testing Library jest-dom 8 Compatibility
 
-**Status:** Test-only dependency upgrade rebased onto the Phase 64 FastAPI update; updated-base pull-request CI validation pending.
+**Status:** Merged into master as PR #62 on 2026-12-28; current-base CI passed.
 
 ## Change
 
@@ -15,10 +15,10 @@
 - Its optional Vitest peer range is >=5 <6; this project uses Vitest 5.1.2.
 - The update is development/test-only; Tailwind 3 and TypeScript 5 remain unchanged.
 
-## Validation
+## Verified validation
 
-The protected PR gates run npm ci, the complete Vitest/component test suite, TypeScript/Vite production build and bundle budgets, npm audit, CodeQL, and backend security/regression checks.
-
-## Scope and safety
+- PR #62 rebased the dependency update onto the Phase 64 master commit and merged as `0eb6a10530d9f159653baccd827ff6628684c9f6`.
+- All six required PR-head checks passed on that updated base, including the protected production-quality gate, complete frontend tests/build, dependency/static security scans, and both CodeQL language analyses.
+- The original stale PR #61 was superseded; the merged change preserves the Phase 64 FastAPI update and the existing Node 24 / Vitest 5 / DOM Testing Library 10 peer compatibility.## Scope and safety
 
 Only frontend/package.json, frontend/package-lock.json and this report are changed. No backend runtime dependencies, Production code, APIs, database, secrets, environment variables, privacy flags, hosting settings, or paid services are changed.
