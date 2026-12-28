@@ -4,6 +4,7 @@ import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { AuthProvider } from "@/app/AuthContext";
 import { ThemeProvider } from "@/app/ThemeContext";
 import { ProtectedRoute } from "@/components/ProtectedRoute";
+import { RouteErrorBoundary } from "@/components/RouteErrorBoundary";
 import { AdminLoginPage } from "@/pages/AdminLoginPage";
 import { EmployeeLoginPage } from "@/pages/EmployeeLoginPage";
 import { LandingPage } from "@/pages/LandingPage";
@@ -47,19 +48,21 @@ const EmployeeChatPage = lazy(async () => {
 
 function LazyRoute({ children, label }: { children: ReactNode; label: string }) {
   return (
-    <Suspense
-      fallback={
-        <div
-          role="status"
-          aria-live="polite"
-          className="flex min-h-48 items-center justify-center text-sm text-muted-foreground"
-        >
-          {label}
-        </div>
-      }
-    >
-      {children}
-    </Suspense>
+    <RouteErrorBoundary>
+      <Suspense
+        fallback={
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex min-h-48 items-center justify-center text-sm text-muted-foreground"
+          >
+            {label}
+          </div>
+        }
+      >
+        {children}
+      </Suspense>
+    </RouteErrorBoundary>
   );
 }
 
