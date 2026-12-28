@@ -37,7 +37,7 @@ jobs:
 
       - name: Check out repository
         if: steps.credentials.outputs.available == 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python 3.12
         if: steps.credentials.outputs.available == 'true'
