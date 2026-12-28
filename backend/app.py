@@ -301,14 +301,25 @@ class RequestSizeLimitMiddleware:
             else:
                 break
 
-        full_body = b"".join(chunks)
-        body_sent = False
+        body_index = 0
+        empty_body_pending = not chunks
 
         async def replay_receive() -> Message:
-            nonlocal body_sent
-            if not body_sent:
-                body_sent = True
-                return {"type": "http.request", "body": full_body, "more_body": False}
+            nonlocal body_index, empty_body_pending
+            if body_index < len(chunks):
+                # Hand the original ASGI bytes to the downstream parser, then drop
+                # our reference so UploadFile's spooled stream becomes the owner.
+                chunk = chunks[body_index]
+                chunks[body_index] = b""
+                body_index += 1
+                return {
+                    "type": "http.request",
+                    "body": chunk,
+                    "more_body": body_index < len(chunks),
+                }
+            if empty_body_pending:
+                empty_body_pending = False
+                return {"type": "http.request", "body": b"", "more_body": False}
             return await receive()
 
         await self.app(scope, replay_receive, send)
