@@ -100,15 +100,32 @@ def decrypt_tenant_uri(
     return decoded
 
 
-_INVITATION_TOKEN_PREFIX = "aesgcm:invitation:v1:"
+_INVITATION_TOKEN_PREFIX_V1 = "aesgcm:invitation:v1:"
+_INVITATION_TOKEN_PREFIX = "aesgcm:invitation:v2:"
+
+
+def _derive_invitation_aes_key(key_material: str | None) -> bytes:
+    """Derive an invitation-only AES key, cryptographically separated from tenant URI keys."""
+    cleaned = str(key_material or "").strip()
+    if len(cleaned) < 32:
+        raise TenantEncryptionConfigError(
+            "TENANT_SECRET_ENCRYPTION_KEY (minimum 32 characters) must be configured."
+        )
+    hkdf = HKDF(
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=b"warpdrive-invitation-token-v2",
+        info=b"aes-256-gcm-invitation-outbox",
+    )
+    return hkdf.derive(cleaned.encode("utf-8"))
 
 
 def encrypt_invitation_token(raw_token: str, *, key_material: str | None, invitation_id: str | uuid.UUID) -> str:
-    """Encrypt a raw invitation token with AES-GCM and invitation-scoped associated data."""
+    """Encrypt a raw invitation token with an invitation-purpose AES key and scoped AAD."""
     token = str(raw_token or "").strip()
     if not token:
         raise ValueError("Invitation token cannot be empty.")
-    key = _derive_aes_key(key_material)
+    key = _derive_invitation_aes_key(key_material)
     nonce = os.urandom(12)
     aad = f"invitation:{uuid.UUID(str(invitation_id))}".encode("utf-8")
     ciphertext = AESGCM(key).encrypt(nonce, token.encode("utf-8"), aad)
@@ -117,13 +134,19 @@ def encrypt_invitation_token(raw_token: str, *, key_material: str | None, invita
 
 
 def decrypt_invitation_token(encrypted_token: str, *, key_material: str | None, invitation_id: str | uuid.UUID) -> str:
-    """Authenticate and decrypt a token only for its owning invitation record."""
+    """Authenticate and decrypt v2 invitation tokens and legacy v1 outbox tokens."""
     token = str(encrypted_token or "").strip()
-    if not token.startswith(_INVITATION_TOKEN_PREFIX):
+    if token.startswith(_INVITATION_TOKEN_PREFIX):
+        prefix = _INVITATION_TOKEN_PREFIX
+        key = _derive_invitation_aes_key(key_material)
+    elif token.startswith(_INVITATION_TOKEN_PREFIX_V1):
+        # Backward compatibility for pending jobs written before Phase 92.
+        prefix = _INVITATION_TOKEN_PREFIX_V1
+        key = _derive_aes_key(key_material)
+    else:
         raise TenantEncryptionDecryptError("Encrypted invitation token format is invalid.")
-    key = _derive_aes_key(key_material)
     try:
-        payload = base64.urlsafe_b64decode(token[len(_INVITATION_TOKEN_PREFIX):].encode("ascii"))
+        payload = base64.urlsafe_b64decode(token[len(prefix):].encode("ascii"))
         if len(payload) < 13:
             raise ValueError("truncated")
         aad = f"invitation:{uuid.UUID(str(invitation_id))}".encode("utf-8")
