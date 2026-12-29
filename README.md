@@ -267,3 +267,6 @@ No open-source license has been assigned yet. All rights remain with the project
 - Phase 91: invitation delivery provider calls run outside database sessions; stale workers cannot overwrite a recovered delivery lease.
 
 - Phase 92: invitation outbox tokens use a purpose-separated AES-GCM key derivation; legacy v1 tokens remain decryptable during pending-job compatibility.
+
+
+- Phase 93: invitation delivery messages carry a stable invitation-scoped idempotency key across retries; external providers can forward it to suppress duplicate sends where supported. At-least-once semantics remain.
