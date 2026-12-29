@@ -9,6 +9,7 @@ on:
       - "tests/test_phase34_intelligent_employee_memory.py"
       - "tests/test_phase37_context_memory.py"
       - "tests/test_phase38_local_memory.py"
+      - "tests/test_memory_reconciliation.py"
       - "tests/test_phase38_neon_live_integration.py"
       - "backend/local_memory_service.py"
       - "requirements.txt"
