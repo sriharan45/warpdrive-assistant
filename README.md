@@ -190,21 +190,31 @@ Historical test reports are snapshots of the tests executed at the time; they ar
 
 ## Deployment Status
 
-The application is deployed for controlled production use:
+The provider state below was rechecked on **2026-12-29**. A healthy deployment does not by itself mean that all human acceptance checks are complete.
 
-- **Backend:** Render Web Service `warpdrive-assistant` — [Production API](https://warpdrive-assistant.onrender.com).
-- **Frontends:** two Vercel Vite projects serve the Admin and Employee portals: `warpdrive-assistant-frontend` and `warpdrive-assistant-web`.
-- **Frontend production deployments:** both projects have successful production deployments on frontend commit `4715da7832d1e5f9f95a1510cef742f91b1bc06d`.
-- **Frontend access policy:** Vercel Authentication protects Preview deployments; Production aliases are publicly reachable. Application-level Admin/Employee authentication remains required for protected routes and APIs.
-- **Database:** Neon PostgreSQL, with a central control-plane database and physically separate employee tenant projects.
-- **Production backend code:** Render is live on Phase 41 merge commit `8afa65720eb3d0faa1f38fda12cd8aa9f5389098` (2026-12-18).
-- **Authentication:** Admin and Employee login, logout, and session restoration after browser refresh were manually verified before the Phase 41 documentation/workflow-only release on 2026-12-18.
+- **Backend / Render Production:** [Production API](https://warpdrive-assistant.onrender.com). Service `warpdrive-assistant` is configured to deploy from `master`, remains on the Free plan, and uses `/health/live` as its health check. The latest deployment, `dep-dcp66l942hec73e5ob1g`, is **Live** on master commit `1374ee5d57dd31d1fabfdcb5d1251a975d7d5572`; the health endpoint returned HTTP 200 after startup.
+- **Admin portal / Vercel:** [Admin Production Portal](https://warpdrive-assistant-frontend.vercel.app). Production deployment `dpl_FHSDRCMhcBrHgeUtnhvP4YZqCPWT` is **READY** on application-code commit `360830d82df3575d95d45cb3bb75bc8e50494b9d`.
+- **Employee portal / Vercel:** [Employee Production Portal](https://warpdrive-assistant-web.vercel.app). Production deployment `dpl_H6rfN2AZNrGs2ASuoPJgZZS2qD5S` is **READY** on the same application-code commit.
+- **Frontend verification:** Both canonical Production aliases and their CSS assets returned HTTP 200. The CSS includes the expected Tailwind semantic background/foreground utilities and class-based dark-mode rules.
+- **Code versus documentation revisions:** Phase 68 (`360830d`) is the latest application-code release. Phase 69 (`a79fe6b`) and Phase 70 (`1374ee5`) changed documentation only. Render has auto-deployed the Phase 70 master tip; the Vercel Production portals remain on the separately verified Phase 68 frontend build.
+- **Data architecture:** Neon PostgreSQL hosts the control plane and physically separate employee tenant databases. Automated and Preview acceptance work must continue to use synthetic identities and data.
+- **Production memory:** Employee memory remains explicitly disabled (`MEMORY_ENABLED=false`); do not enable it without a separate privacy, retention, and product-acceptance decision.
+- **Preview access:** Vercel Authentication protects Preview deployments. Production aliases are publicly reachable, while application-level Admin/Employee authentication protects privileged routes and APIs.
 
 Operational release controls and recovery evidence are documented in:
 - [Phase 40 backup and restore verification](docs/PHASE40_BACKUP_RESTORE_VERIFICATION.md).
 - [Phase 41 production deployment governance](docs/PHASE41_PRODUCTION_GOVERNANCE.md).
+- [Phase 69 release evidence and readiness tracker](PHASE69_RELEASE_EVIDENCE_AND_READINESS_TRACKER.md).
+- [Phase 70 acceptance backlog reconciliation](PHASE70_ACCEPTANCE_BACKLOG_RECONCILIATION.md).
 
-Provider-side Neon snapshots for the three production databases have been restored and verified in isolated branches. Portable encrypted database dumps are deferred while the project remains a synthetic-data learning demo.
+### Outstanding acceptance items
+
+1. **Existing Employee pilot:** An authorized existing employee still needs to sign in with their own credentials, complete a first document-grounded/chat interaction, and sign out. Do not ask for or store their password, and do not create a Production account just for this test.
+2. **Live cross-tenant negative probe:** Automated cross-employee isolation coverage and Preview checks exist. A separate live Production API probe remains optional and unperformed until there is an authorized, non-invasive test plan.
+3. **Temporary-memory expiry:** The previously recorded Production temporary-memory row expires at **2027-01-20 19:11:40 IST**. Actual post-expiry cleanup has not yet been verified; recheck only after that time, and only if the row still exists and access is authorized.
+4. **Portable encrypted database dumps:** Deferred by project decision for this synthetic-data learning/demo stage. Provider-side Neon snapshots and isolated restore checks remain the interim recovery posture; never store unencrypted dumps.
+
+Hosting remains within the existing free-tier / ₹0 recurring-cost constraint. No paid plan, monitoring add-on, backup schedule, or infrastructure change is implied by this status summary.
 
 ## Security and Data
 
