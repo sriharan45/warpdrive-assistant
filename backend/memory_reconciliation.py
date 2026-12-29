@@ -4,18 +4,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import hashlib
-import re
 import uuid
 from typing import Any, Mapping, Sequence
 
-from backend.memory_service import _profile_fact_category, contains_sensitive_secret
+from backend.memory_service import (
+    _PROMPT_INJECTION_PATTERNS,
+    _profile_fact_category,
+    contains_sensitive_secret,
+)
 
 
-_UNTRUSTED = re.compile(
-    r"(?:ignore\s+(?:all\s+|previous\s+)?instructions|"
-    r"reveal\s+(?:the\s+)?system\s+prompt|"
-    r"<\s*/?\s*(?:system|developer|assistant)\b)",
-    re.IGNORECASE,
+_ALLOWED_PROFILE_KEYS = frozenset(
+    {"name", "age", "date_of_birth", "role", "employer", "team", "department", "manager", "location"}
 )
 
 
@@ -84,7 +84,12 @@ def plan_memory_reconciliation(
             continue
         digest = _digest(content)
         existing_exact.add(digest)
-        key = _clean(row.get("profile_key")) or _profile_fact_category(content)
+        supplied_key = _clean(row.get("profile_key")).casefold()
+        key = (
+            supplied_key
+            if supplied_key in _ALLOWED_PROFILE_KEYS
+            else _profile_fact_category(content)
+        )
         if key:
             existing_profiles.setdefault(key, set()).add(digest)
 
@@ -97,7 +102,9 @@ def plan_memory_reconciliation(
     rejected: list[str] = []
 
     for index, row in enumerate(source_records):
-        source_id = _clean(row.get("id")) or f"source-{index + 1}"
+        # Never echo legacy record IDs: they may contain an email or another identifier.
+        # Stable ordinal IDs keep the plan traceable to the unchanged input snapshot.
+        source_id = f"source-{index + 1:06d}"
         try:
             source_owner = _owner(row.get("user_id"))
         except ValueError:
@@ -112,7 +119,7 @@ def plan_memory_reconciliation(
             not content
             or len(content) > 10_000
             or contains_sensitive_secret(content)
-            or _UNTRUSTED.search(content)
+            or any(pattern.search(content) for pattern in _PROMPT_INJECTION_PATTERNS)
         ):
             rejected.append(source_id)
             continue
@@ -127,7 +134,11 @@ def plan_memory_reconciliation(
             duplicate_existing.append(source_id)
             continue
 
-        profile_key = _clean(row.get("profile_key")) or _profile_fact_category(content)
+        supplied_key = _clean(row.get("profile_key")).casefold()
+        if supplied_key and supplied_key not in _ALLOWED_PROFILE_KEYS:
+            rejected.append(source_id)
+            continue
+        profile_key = supplied_key or _profile_fact_category(content)
         if profile_key:
             prior = existing_profiles.get(profile_key, set()) | planned_profiles.get(
                 profile_key, set()
