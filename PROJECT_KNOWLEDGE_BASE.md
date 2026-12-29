@@ -600,3 +600,11 @@ Production `MEMORY_ENABLED=false` remains unchanged. Automated/Preview test data
 - The test verifies `POST /api/auth/login` returns sanitized HTTP 503 / `service_unavailable` / `Cache-Control: no-store`, does not expose the simulated DB error, attempts rollback, and closes both the preliminary `is_blocked` Session and the failed `record_failure` Session.
 - The pending limiter event is checked after the request to confirm it was not persisted after flush failure.
 - Test-only change using the existing synthetic SQLite fixture. No runtime code, Production identities/data/schema/secrets/environment, Preview deployment, or paid services are changed. Production `MEMORY_ENABLED=false` and strict ₹0 recurring spend remain unchanged.
+
+
+## 19. Phase 84 refresh-token database failure handling — 2026-12-29
+
+- Hardened POST /api/auth/refresh so SQLAlchemy failures during token lookup, replacement-token flush, rotation/audit persistence, or commit trigger a rollback attempt and sanitized HTTP 503 response.
+- Replacement refresh cookies are emitted only after successful transaction commit; failed rotation must leave the original token active and no replacement token persisted.
+- Added synthetic SQLite regression coverage for lookup, flush, and commit failures, including no-store headers, sanitized errors, rollback/session closure, and persisted token-state verification.
+- No Production or Preview database access, migrations, deployment, user data, secrets, or environment variables were changed. Production MEMORY_ENABLED=false and strict ₹0 recurring spend remain unchanged.
