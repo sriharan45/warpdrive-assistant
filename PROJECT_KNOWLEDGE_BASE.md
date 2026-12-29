@@ -631,4 +631,4 @@ Production `MEMORY_ENABLED=false` remains unchanged. Automated/Preview test data
 
 - Added a synthetic failure test in which a login limiter query raises SQLAlchemyError containing a fake database connection string, and rollback raises a second SQLAlchemyError containing a fake credential token.
 - The test verifies sanitized HTTP 503 / `service_unavailable` / `Cache-Control: no-store`, that both Sessions are safely handled, and that application logs record only exception class names rather than exception messages or connection details.
-- Test-only change using the isolated Phase 52 SQLite fixture. No runtime code, Production data/schema/identity/secrets, environment settings, Preview resources, or paid services are changed. Production `MEMORY_ENABLED=false) and strict ₹0 recurring spend remain unchanged.
+- Test-only change using the isolated Phase 52 SQLite fixture. No runtime code, Production data/schema/identity/secrets, environment settings, Preview resources, or paid services are changed. Production `MEMORY_ENABLED=false` and strict ₹0 recurring spend remain unchanged.
