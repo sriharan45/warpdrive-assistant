@@ -25,5 +25,5 @@ Rate-limiter failures can contain driver messages, hostnames, database URLs, use
 - No runtime application behavior or source code is modified.
 - Synthetic SQLite fixtures and fake sentinel strings only.
 - No Production requests, accounts, credentials, data, schema, secrets, environment variables, Preview resources or hosting settings are touched.
-- Production `MEMORY_ENABLED=false) remains unchanged.
+- Production `MEMORY_ENABLED=false` remains unchanged.
 - Strict ₹0 recurring costs preserved.
