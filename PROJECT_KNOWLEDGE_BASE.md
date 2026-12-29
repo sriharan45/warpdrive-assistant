@@ -517,3 +517,29 @@ Production `MEMORY_ENABLED=false` remains unchanged. Automated/Preview test data
 - No secret values or environment variables were changed; Render remains on the existing Free plan and strict ₹0 recurring-cost guardrails.
 - Preview service `srv-dcicvcmgekts73ekei10` remains gated until its hidden `DATABASE_URL` target is confirmed as the dedicated Preview Neon database in Render Dashboard. Do not run Preview migrations/provisioning before confirmation.
 - Existing Employee Production pilot remains human-dependent; the recorded temporary-memory expiry remains `2027-01-20T13:41:40Z` (2027-01-20 19:11:40 IST); optional live cross-tenant probe remains unperformed; portable encrypted dumps remain deferred.
+
+
+## 13. Phase 76 backend release and current production handover — 2026-12-29
+
+### 13.1 Phase 76 application-code release
+
+- Phase 76 PR #73 merged into protected `master` as `945237e2209032512b9b6509b9fbc0005f7b3794`.
+- The distributed rate-limiter mixin now catches SQLAlchemy failures during `Session.close()` / connection release, logs only the exception class name, and raises the existing sanitized `RateLimitUnavailableError` so chat and login receive the normal HTTP 503 / `service_unavailable` / `Cache-Control: no-store` response.
+- Synthetic endpoint regressions use SQLite-backed wrapper sessions that close their real Session and then raise a simulated SQLAlchemy cleanup failure. Both chat and login responses are checked for the correct status, cache header and error code, and for absence of driver-error text.
+- Post-merge master quality gate, Python and JavaScript/TypeScript CodeQL, npm audit, pip-audit and Bandit all passed. Master workflow runs: `52459461306` (quality gate), `52459461438` (CodeQL), and `52459461298` (dependency/security scans).
+- Render Production deployment `dep-dcpkjv7b9u1s738jolr0` reached **Live** on `945237e`. Build and deploy events succeeded; the new instance reported application startup complete, Uvicorn running, and `GET /health/live` HTTP 200.
+
+### 13.2 Separate backend and frontend deployment revisions
+
+- Latest backend application-code release: Phase 76 commit `945237e2209032512b9b6509b9fbc0005f7b3794`, deployed Live on Render Free.
+- Latest frontend Production build: Phase 68 commit `360830d82df3575d95d45cb3bb75bc8e50494b9d`. Admin deployment `dpl_FHSDRCMhcBrHgeUtnhvP4YZqCPWT` and Employee deployment `dpl_H6rfN2AZNrGs2ASuoPJgZZS2qD5S` remain READY on that frontend SHA; Phases 74 and 76 changed backend code only.
+- Phase 75's Phase 74 release statement was accurate at its verification point and is superseded for the current backend tip by Phase 76.
+
+### 13.3 Guardrails and outstanding acceptance
+
+- Production `MEMORY_ENABLED=false` remains unchanged.
+- No Production users, employee documents, chat messages, tenant records, or database schema were modified by Phase 76.
+- No secret values, Render environment variables, Vercel project settings, Neon configuration, or paid services were changed.
+- Preview live tests remain blocked until an authorized operator confirms the separate Preview Render service's hidden `DATABASE_URL` targets the dedicated Preview Neon database/branch. Do not deploy, migrate, or provision Preview resources before that confirmation.
+- Existing Employee-owned Production pilot remains human-dependent; direct Production cross-tenant probe remains optional/unperformed; temporary-memory cleanup must wait until `2027-01-20T13:41:40Z` (2027-01-20 19:11:40 IST) and require authorized access if the row still exists; portable encrypted `pg_dump` remains deferred.
+- Continue synthetic-only automated and Preview testing, preserve the strict ₹0 recurring-cost goal, and do not enable Production memory without separate privacy/retention approval.

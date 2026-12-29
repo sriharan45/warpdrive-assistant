@@ -25,3 +25,15 @@ Phases 72 and 74 cover SQLAlchemy failures during queries, provider lookup, and 
 - No Production requests, login attempts, data, schema, secrets, environment variables, or hosting settings are changed.
 - Production `MEMORY_ENABLED=false` remains unchanged.
 - No paid service or recurring cost is introduced; strict ₹0 remains.
+
+
+## Merge, validation and deployment evidence — 2026-12-29
+
+- PR #73 merged into protected `master` as commit `945237e2209032512b9b6509b9fbc0005f7b3794`.
+- Post-merge master workflows all completed successfully:
+  - Product quality gate: run `52459461306` — success.
+  - CodeQL SAST (Python and JavaScript/TypeScript): run `52459461438` — success.
+  - Dependency and static security scans (npm audit, pip-audit and Bandit): run `52459461298` — success.
+- Render Production deployment `dep-dcpkjv7b9u1s738jolr0` reached **Live** on the Phase 76 commit. Render build and deploy events completed successfully; the new instance logged application startup complete, Uvicorn running, and `GET /health/live` HTTP 200.
+- Vercel Admin and Employee Production frontends remain on Phase 68 SHA `360830d`; Phase 76 changed only backend rate-limiter code, tests, and this report.
+- No Production requests or test logins were performed. No Production data/schema, secret values, environment variables, or hosting settings were modified. Production `MEMORY_ENABLED=false` and the strict ₹0 recurring-cost guardrail remain unchanged.
