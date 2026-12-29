@@ -731,3 +731,11 @@ Production `MEMORY_ENABLED=false` remains unchanged. Automated/Preview test data
 - Verified the job remains failed, the attempt count reaches the configured ceiling, encrypted token material is cleared, and no retry or lease is scheduled.
 - A subsequent dispatcher poll does not reclaim the exhausted job or call the provider again.
 - Test-only change. No Production/Preview database, migration, deployment, secret, environment variable, live email, paid service, or user data change. Production `MEMORY_ENABLED=false` and strict ₹0 recurring spend remain unchanged.
+
+
+## Final security audit — rate-limiter log redaction
+
+- Added a synthetic SQLite regression that injects fake database-connection and rollback-token strings into SQLAlchemy exceptions.
+- Verified the endpoint returns sanitized HTTP 503 / `service_unavailable` / `Cache-Control: no-store`, and neither exception detail appears in the response or captured application logs.
+- Verified rollback and Session close are attempted; logs contain exception class names only.
+- Test-only change. No Production/Preview database, migration, deployment, secret, environment variable, live email, paid service, or user data change. Production `MEMORY_ENABLED=false` and strict ₹0 recurring spend remain unchanged.
