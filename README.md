@@ -215,6 +215,7 @@ Operational release controls and recovery evidence are documented in:
 - [Phase 77 backend release handover refresh](PHASE77_BACKEND_RELEASE_HANDOVER.md).
 - [Phase 78 rate-limiter consumer-route regression](PHASE78_RATE_LIMITER_CONSUMER_COVERAGE.md).
 - [Phase 79 MFA rate-limiter outage regression](PHASE79_MFA_RATE_LIMITER_OUTAGE.md).
+- [Phase 80 rate-limiter rollback failure regression](PHASE80_RATE_LIMITER_ROLLBACK_FAILURE.md).
 
 ### Outstanding acceptance items
 
