@@ -180,6 +180,21 @@ def _record_audit(
     )
 
 
+def _commit_auth_transaction(session: Session) -> None:
+    """Commit authentication state or fail closed with a sanitized service error."""
+    try:
+        session.commit()
+    except SQLAlchemyError:
+        try:
+            session.rollback()
+        except SQLAlchemyError:
+            pass
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Authentication service is temporarily unavailable. Please retry shortly.",
+        ) from None
+
+
 def _find_valid_invitation_by_raw_token(session: Session, raw_token: str) -> Invitation | None:
     try:
         token_hash = hash_token(raw_token)
@@ -390,10 +405,9 @@ def _replace_recovery_codes(session: Session, user_id: uuid.UUID) -> list[str]:
 
 def _invalidate_prior_and_rotate_session(
     request: Request,
-    response: Response,
     session: Session,
     user: User,
-) -> tuple[str, int]:
+) -> tuple[str, int, str]:
     """Revoke all prior JWT/refresh sessions via token_version bump and issue a rotated session."""
     settings: BackendSettings = request.app.state.settings
     jwt_secret = _require_jwt_secret(request)
@@ -421,8 +435,7 @@ def _invalidate_prior_and_rotate_session(
         jwt_secret=jwt_secret,
         expires_minutes=settings.access_token_expire_minutes,
     )
-    _set_refresh_cookie(response, raw_refresh, settings)
-    return access_token, expires_in
+    return access_token, expires_in, raw_refresh
 
 
 @auth_router.post("/mfa/verify", response_model=LoginResponse)
@@ -578,7 +591,7 @@ def setup_admin_mfa(
         target_type="user",
         target_id=str(admin_user.id),
     )
-    session.commit()
+    _commit_auth_transaction(session)
     return MfaSetupResponse(
         secret=raw_secret,
         otpauth_uri=build_otpauth_uri(raw_secret, account_email=admin_user.email),
@@ -620,7 +633,7 @@ def confirm_admin_mfa(
     admin_user.mfa_enrolled_at = now
     admin_user.mfa_last_totp_step = matched_step
     recovery_codes = _replace_recovery_codes(session, admin_user.id)
-    access_token, expires_in = _invalidate_prior_and_rotate_session(request, response, session, admin_user)
+    access_token, expires_in, raw_refresh = _invalidate_prior_and_rotate_session(request, session, admin_user)
     _record_audit(
         session,
         action="admin.mfa_enabled",
@@ -629,7 +642,8 @@ def confirm_admin_mfa(
         target_id=str(admin_user.id),
         metadata={"session_invalidated": True},
     )
-    session.commit()
+    _commit_auth_transaction(session)
+    _set_refresh_cookie(response, raw_refresh, request.app.state.settings)
 
     return MfaConfirmResponse(
         mfa_enabled=True,
@@ -667,7 +681,7 @@ def regenerate_admin_recovery_codes(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid authenticator code.")
 
     recovery_codes = _replace_recovery_codes(session, admin_user.id)
-    access_token, expires_in = _invalidate_prior_and_rotate_session(request, response, session, admin_user)
+    access_token, expires_in, raw_refresh = _invalidate_prior_and_rotate_session(request, session, admin_user)
     _record_audit(
         session,
         action="admin.mfa_recovery_regenerated",
@@ -676,7 +690,8 @@ def regenerate_admin_recovery_codes(
         target_id=str(admin_user.id),
         metadata={"session_invalidated": True},
     )
-    session.commit()
+    _commit_auth_transaction(session)
+    _set_refresh_cookie(response, raw_refresh, request.app.state.settings)
 
     return MfaRecoveryRegenerateResponse(
         recovery_codes=recovery_codes,
@@ -726,7 +741,7 @@ def disable_admin_mfa(
     for row in existing_codes:
         session.delete(row)
 
-    access_token, expires_in = _invalidate_prior_and_rotate_session(request, response, session, admin_user)
+    access_token, expires_in, raw_refresh = _invalidate_prior_and_rotate_session(request, session, admin_user)
     _record_audit(
         session,
         action="admin.mfa_disabled",
@@ -735,7 +750,8 @@ def disable_admin_mfa(
         target_id=str(admin_user.id),
         metadata={"method": method_used, "session_invalidated": True},
     )
-    session.commit()
+    _commit_auth_transaction(session)
+    _set_refresh_cookie(response, raw_refresh, request.app.state.settings)
 
     return MfaDisableResponse(
         mfa_enabled=False,
