@@ -139,6 +139,31 @@ class TestMemoryReconciliationPlan(unittest.TestCase):
         self.assertEqual(rejected.rejected_source_ids, ("source-000001",))
         self.assertEqual(rejected.candidates, ())
 
+    def test_company_policy_entitlements_and_approval_rules_are_rejected(self) -> None:
+        plan = plan_memory_reconciliation(
+            employee_id=self.employee_a,
+            source_records=[
+                self.record(
+                    "Under company policy, employees receive 18 annual leave days.",
+                    record_id="leave-policy",
+                ),
+                self.record(
+                    "The policy requires manager approval for overtime.",
+                    record_id="approval",
+                ),
+                self.record(
+                    "My manager said advance notice is required for leave.",
+                    record_id="notice",
+                ),
+            ],
+            existing_records=[],
+        )
+        self.assertEqual(
+            plan.rejected_source_ids,
+            ("source-000001", "source-000002", "source-000003"),
+        )
+        self.assertEqual(plan.candidates, ())
+
     def test_plan_is_deterministic_and_does_not_mutate_inputs(self) -> None:
         source = [self.record("I prefer short meetings.", record_id="preference")]
         existing = [{"memory_content": "I work as a developer.", "profile_key": "role"}]

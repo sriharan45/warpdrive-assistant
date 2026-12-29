@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import hashlib
+import re
 import uuid
 from typing import Any, Mapping, Sequence
 
@@ -16,6 +17,18 @@ from backend.memory_service import (
 
 _ALLOWED_PROFILE_KEYS = frozenset(
     {"name", "age", "date_of_birth", "role", "employer", "team", "department", "manager", "location"}
+)
+
+
+_POLICY_LIKE = re.compile(
+    r"\b(?:"
+    r"(?:company|warpdrive|hr|official|internal|leave|attendance)\s+(?:policy|policies|rules?|guidelines?|handbook)|"
+    r"(?:policy|policies|handbook)\s+(?:states?|requires?|provides?|allows?|grants?|specifies?|caps?)|"
+    r"employees?\s+(?:receive|get|are\s+entitled|earn|accrue)|"
+    r"entitlements?|allowances?|stipends?|reimbursements?|manager\s+approval|approval\s+(?:is\s+)?required|"
+    r"advance\s+notice"
+    r")\b",
+    re.IGNORECASE,
 )
 
 
@@ -119,6 +132,7 @@ def plan_memory_reconciliation(
             not content
             or len(content) > 10_000
             or contains_sensitive_secret(content)
+            or _POLICY_LIKE.search(content)
             or any(pattern.search(content) for pattern in _PROMPT_INJECTION_PATTERNS)
         ):
             rejected.append(source_id)
