@@ -108,6 +108,33 @@ class TestPhase90InvitationDeliveryOutbox(unittest.TestCase):
             poll_interval_seconds=60,
         )
 
+    def test_missing_encryption_key_does_not_consume_retry_budget(self) -> None:
+        with self.factory() as session:
+            job = session.scalar(select(InvitationDeliveryJob))
+            self.assertIsNotNone(job)
+            initial_attempts = job.attempts
+
+        provider = RecordingProvider()
+        dispatcher = InvitationDeliveryDispatcher(
+            session_factory=self.factory,
+            provider=provider,
+            encryption_key=None,
+            frontend_base_url="https://employee.example.invalid",
+            poll_interval_seconds=60,
+        )
+        summary = dispatcher.run_once()
+
+        self.assertEqual(
+            summary,
+            {"checked": 0, "delivered": 0, "failed": 0, "skipped": 0},
+        )
+        self.assertEqual(provider.messages, [])
+        with self.factory() as session:
+            job = session.scalar(select(InvitationDeliveryJob))
+            self.assertEqual(job.status, "pending")
+            self.assertEqual(job.attempts, initial_attempts)
+            self.assertIsNone(job.locked_at)
+
     def test_encrypted_token_is_bound_to_invitation_and_not_stored_plaintext(self) -> None:
         with self.factory() as session:
             job = session.scalar(select(InvitationDeliveryJob))
