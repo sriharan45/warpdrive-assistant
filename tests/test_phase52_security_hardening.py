@@ -891,6 +891,97 @@ class TestPhase52SecurityHardening(unittest.TestCase):
             self.assertFalse(result.dry_run)
             self.assertIsNone(session.get(User, self.emp_a_id))
 
+    def test_08_post_commit_neon_project_deletion_is_retryable(self) -> None:
+        zero_counts = {
+            "conversations": 0,
+            "messages": 0,
+            "citations": 0,
+            "feedback": 0,
+            "permanent_memories": 0,
+            "temporary_memories": 0,
+            "private_notes": 0,
+        }
+        delete_calls: list[str] = []
+
+        def fail_neon_delete(project_id: str) -> bool:
+            delete_calls.append(project_id)
+            raise RuntimeError("synthetic Neon deletion failure")
+
+        neon_client = SimpleNamespace(delete_project=fail_neon_delete)
+        with self.factory() as session:
+            admin = session.get(User, self.admin_id)
+            self.assertIsNotNone(admin)
+            with patch(
+                "backend.deletion_service._apply_tenant_step",
+                return_value=(zero_counts, "synthetic-neon-project"),
+            ):
+                result = offboard_employee_permanently(
+                    session,
+                    employee_id=self.emp_a_id,
+                    admin_user=admin,
+                    settings=BackendSettings(
+                        database_url=self.db_url,
+                        jwt_secret=self.jwt_secret,
+                        tenant_secret_encryption_key=TEST_TENANT_ENCRYPTION_KEY,
+                    ),
+                    tenant_manager=None,
+                    neon_client=neon_client,
+                    dry_run=False,
+                    delete_neon_project=True,
+                )
+
+            # Control-plane deletion commits before the external Neon request.
+            self.assertFalse(result.neon_project_deleted)
+            self.assertIsNone(session.get(User, self.emp_a_id))
+            deletion_event = session.scalar(
+                select(AuditLog).where(
+                    AuditLog.action == "employee.neon_project_deletion",
+                    AuditLog.target_id == str(self.emp_a_id),
+                )
+            )
+            self.assertIsNotNone(deletion_event)
+            self.assertEqual(deletion_event.metadata_json["status"], "pending")
+            self.assertEqual(delete_calls, ["synthetic-neon-project"])
+
+        def succeed_neon_delete(project_id: str) -> bool:
+            delete_calls.append(project_id)
+            return True
+
+        neon_client.delete_project = succeed_neon_delete
+        with self.factory() as session:
+            admin = session.get(User, self.admin_id)
+            self.assertIsNotNone(admin)
+            result = offboard_employee_permanently(
+                session,
+                employee_id=self.emp_a_id,
+                admin_user=admin,
+                settings=BackendSettings(
+                    database_url=self.db_url,
+                    jwt_secret=self.jwt_secret,
+                    tenant_secret_encryption_key=TEST_TENANT_ENCRYPTION_KEY,
+                ),
+                tenant_manager=None,
+                neon_client=neon_client,
+                dry_run=False,
+                delete_neon_project=True,
+            )
+            self.assertTrue(result.already_deleted)
+            self.assertTrue(result.neon_project_deleted)
+            self.assertEqual(result.neon_project_id, "synthetic-neon-project")
+            self.assertEqual(
+                delete_calls,
+                ["synthetic-neon-project", "synthetic-neon-project"],
+            )
+            deletion_event = session.scalar(
+                select(AuditLog).where(
+                    AuditLog.action == "employee.neon_project_deletion",
+                    AuditLog.target_id == str(self.emp_a_id),
+                )
+            )
+            self.assertIsNotNone(deletion_event)
+            self.assertEqual(deletion_event.metadata_json["status"], "completed")
+            self.assertTrue(deletion_event.metadata_json["deleted"])
+
     def test_07_hsts_header_behind_proxy_preserves_cors_and_cache_rules(self) -> None:
         app = self._build_app()
         with TestClient(app) as client:
