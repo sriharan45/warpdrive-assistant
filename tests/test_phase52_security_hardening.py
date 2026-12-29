@@ -34,6 +34,7 @@ from backend.database import create_db_engine, create_session_factory
 from backend.embeddings import DeterministicHashEmbeddingProvider
 from backend.llm_provider import LLMGenerationRequest, LLMGenerationResult
 from backend.mfa import (
+    create_mfa_challenge_token,
     compute_totp_code,
     decrypt_mfa_secret,
     encrypt_mfa_secret,
@@ -1054,6 +1055,35 @@ class TestPhase52SecurityHardening(unittest.TestCase):
             self.assertEqual(memories_res.headers.get("cache-control"), "no-store")
             self.assertEqual(memories_res.json().get("error_code"), "service_unavailable")
             self.assertNotIn("simulated shared rate limiter database outage", memories_res.text)
+
+
+    def test_11_mfa_verify_rate_limiter_database_error_fails_closed(self) -> None:
+        """Admin MFA verification returns sanitized 503 when its shared login limiter is unavailable."""
+        app = self._build_app()
+        with TestClient(app) as client:
+            challenge = create_mfa_challenge_token(
+                user_id=self.admin_id,
+                token_version=1,
+                jwt_secret=self.jwt_secret,
+            )
+
+            def failing_factory_provider():
+                raise SQLAlchemyError("simulated MFA rate limiter database outage")
+
+            app.state.login_rate_limiter = DistributedLoginRateLimiter(
+                max_attempts=5,
+                window_seconds=300,
+                session_factory_provider=failing_factory_provider,
+                fallback_in_memory_only_when_unconfigured=False,
+            )
+            response = client.post(
+                "/api/auth/mfa/verify",
+                json={"challenge_token": challenge, "code": "123456"},
+            )
+            self.assertEqual(response.status_code, 503)
+            self.assertEqual(response.headers.get("cache-control"), "no-store")
+            self.assertEqual(response.json().get("error_code"), "service_unavailable")
+            self.assertNotIn("simulated MFA rate limiter database outage", response.text)
 
 
 if __name__ == "__main__":
