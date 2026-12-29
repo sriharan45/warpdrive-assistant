@@ -15,6 +15,7 @@ class InvitationDeliveryMessage:
     invitation_url: str
     expires_at: datetime
     invited_by_email: str
+    idempotency_key: str
 
 
 @dataclass(frozen=True)
@@ -27,7 +28,7 @@ class InvitationDeliveryResult:
 
 
 class InvitationDeliveryProvider(Protocol):
-    """Protocol allowing future SMTP/transactional email providers without route changes."""
+    """Provider contract; external providers should pass idempotency_key to their API."""
 
     provider_name: str
 

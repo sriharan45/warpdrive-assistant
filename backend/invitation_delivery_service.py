@@ -144,6 +144,9 @@ class InvitationDeliveryDispatcher:
                 invitation_url=f"{self._frontend_base_url}/invite?token={raw_token}",
                 expires_at=expires_at,
                 invited_by_email=invited_by_email,
+                # Stable across retries so providers with idempotency support can
+                # suppress duplicate sends after an ambiguous network outcome.
+                idempotency_key=str(invitation_id),
             )
             delivery_result = self._provider.send_invitation(message)
             if not delivery_result.delivered:
