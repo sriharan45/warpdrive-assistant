@@ -1,0 +1,207 @@
+"""Phase 90 durable invitation delivery outbox regressions using isolated SQLite only."""
+from __future__ import annotations
+
+from datetime import timedelta
+from pathlib import Path
+import tempfile
+import unittest
+import uuid
+
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import select
+
+from backend.database import create_db_engine, create_session_factory
+from backend.email_service import InvitationDeliveryResult
+from backend.invitation_delivery_service import InvitationDeliveryDispatcher
+from backend.models import Invitation, InvitationDeliveryJob, User, utcnow
+from backend.security import hash_password, hash_token, generate_secure_token
+from backend.tenant_crypto import decrypt_invitation_token, encrypt_invitation_token
+
+ROOT = Path(__file__).resolve().parent.parent
+KEY = "phase90-test-encryption-key-material-at-least-32"
+
+
+class RecordingProvider:
+    provider_name = "test"
+
+    def __init__(self, *, fail_first: bool = False, report_not_delivered: bool = False) -> None:
+        self.messages = []
+        self.fail_first = fail_first
+        self.report_not_delivered = report_not_delivered
+
+    def send_invitation(self, message):
+        self.messages.append(message)
+        if self.fail_first and len(self.messages) == 1:
+            raise RuntimeError("synthetic provider outage")
+        return InvitationDeliveryResult(
+            provider_name=self.provider_name,
+            delivered=not self.report_not_delivered,
+        )
+
+
+class TestPhase90InvitationDeliveryOutbox(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db_url = f"sqlite:///{(Path(self.tmp.name) / 'phase90.sqlite').as_posix()}"
+        cfg = Config(str(ROOT / "alembic.ini"))
+        cfg.set_main_option("script_location", str(ROOT / "alembic"))
+        cfg.set_main_option("sqlalchemy.url", self.db_url)
+        command.upgrade(cfg, "head")
+        self.engine = create_db_engine(self.db_url)
+        self.factory = create_session_factory(self.engine)
+        self.admin_id = uuid.uuid4()
+        self.invitation_id = uuid.uuid4()
+        raw_token, token_hash = generate_secure_token(32)
+        self.raw_token = raw_token
+        with self.factory() as session:
+            admin = User(
+                id=self.admin_id,
+                email="admin@phase90.invalid",
+                password_hash=hash_password("Phase90AdminPass123!"),
+                full_name="Phase 90 Admin",
+                role="admin",
+            )
+            invitation = Invitation(
+                id=self.invitation_id,
+                email="employee@phase90.invalid",
+                token_hash=token_hash,
+                invited_by=self.admin_id,
+                expires_at=utcnow() + timedelta(hours=24),
+            )
+            session.add_all([admin, invitation])
+            session.flush()
+            session.add(
+                InvitationDeliveryJob(
+                    invitation_id=self.invitation_id,
+                    recipient_email=invitation.email,
+                    invited_by_email=admin.email,
+                    encrypted_token=encrypt_invitation_token(
+                        raw_token, key_material=KEY, invitation_id=self.invitation_id
+                    ),
+                    status="pending",
+                    attempts=0,
+                )
+            )
+            session.commit()
+
+    def tearDown(self) -> None:
+        self.engine.dispose()
+        self.tmp.cleanup()
+
+    def _dispatcher(self, provider):
+        return InvitationDeliveryDispatcher(
+            session_factory=self.factory,
+            provider=provider,
+            encryption_key=KEY,
+            frontend_base_url="https://employee.example.invalid",
+            poll_interval_seconds=60,
+        )
+
+    def test_encrypted_token_is_bound_to_invitation_and_not_stored_plaintext(self) -> None:
+        with self.factory() as session:
+            job = session.scalar(select(InvitationDeliveryJob))
+            self.assertIsNotNone(job)
+            self.assertNotIn(self.raw_token, job.encrypted_token)
+            self.assertEqual(
+                decrypt_invitation_token(
+                    job.encrypted_token, key_material=KEY, invitation_id=self.invitation_id
+                ),
+                self.raw_token,
+            )
+        with self.assertRaises(Exception):
+            decrypt_invitation_token(
+                encrypt_invitation_token(self.raw_token, key_material=KEY, invitation_id=self.invitation_id),
+                key_material=KEY,
+                invitation_id=uuid.uuid4(),
+            )
+
+    def test_delivery_success_clears_encrypted_token_after_commit(self) -> None:
+        provider = RecordingProvider()
+        result = self._dispatcher(provider).run_once()
+        self.assertEqual(result["delivered"], 1)
+        self.assertEqual(len(provider.messages), 1)
+        self.assertIn(self.raw_token, provider.messages[0].invitation_url)
+        with self.factory() as session:
+            job = session.scalar(select(InvitationDeliveryJob))
+            self.assertEqual(job.status, "delivered")
+            self.assertEqual(job.encrypted_token, "")
+            self.assertIsNotNone(job.delivered_at)
+
+    def test_transient_failure_is_retried_and_provider_false_is_failure(self) -> None:
+        provider = RecordingProvider(fail_first=True)
+        dispatcher = self._dispatcher(provider)
+        first = dispatcher.run_once()
+        self.assertEqual(first["failed"], 1)
+        with self.factory() as session:
+            job = session.scalar(select(InvitationDeliveryJob))
+            self.assertEqual(job.status, "failed")
+            self.assertEqual(job.attempts, 1)
+            self.assertIsNotNone(job.next_retry_at)
+            job.next_retry_at = utcnow() - timedelta(seconds=1)
+            session.commit()
+        second = dispatcher.run_once()
+        self.assertEqual(second["delivered"], 1)
+        with self.factory() as session:
+            job = session.scalar(select(InvitationDeliveryJob))
+            self.assertEqual(job.status, "delivered")
+            self.assertEqual(job.attempts, 2)
+
+        # A provider's explicit negative result is not treated as successful delivery.
+        with self.factory() as session:
+            raw, token_hash = generate_secure_token(32)
+            inv = Invitation(
+                id=uuid.uuid4(),
+                email="second@phase90.invalid",
+                token_hash=token_hash,
+                invited_by=self.admin_id,
+                expires_at=utcnow() + timedelta(hours=24),
+            )
+            session.add(inv)
+            session.flush()
+            session.add(InvitationDeliveryJob(
+                invitation_id=inv.id,
+                recipient_email=inv.email,
+                invited_by_email="admin@phase90.invalid",
+                encrypted_token=encrypt_invitation_token(raw, key_material=KEY, invitation_id=inv.id),
+                status="pending",
+                attempts=0,
+            ))
+            session.commit()
+        negative = self._dispatcher(RecordingProvider(report_not_delivered=True)).run_once()
+        self.assertEqual(negative["failed"], 1)
+
+    def test_stale_lease_at_retry_ceiling_is_closed_without_delivery(self) -> None:
+        provider = RecordingProvider()
+        with self.factory() as session:
+            job = session.scalar(select(InvitationDeliveryJob))
+            job.status = "in_progress"
+            job.attempts = 5
+            job.locked_at = utcnow() - timedelta(hours=1)
+            session.commit()
+        result = self._dispatcher(provider).run_once()
+        self.assertEqual(result["delivered"], 0)
+        self.assertEqual(provider.messages, [])
+        with self.factory() as session:
+            job = session.scalar(select(InvitationDeliveryJob))
+            self.assertEqual(job.status, "failed")
+            self.assertEqual(job.last_error, "attempts_exhausted")
+            self.assertEqual(job.encrypted_token, "")
+
+    def test_revoked_invitation_is_not_delivered(self) -> None:
+        provider = RecordingProvider()
+        with self.factory() as session:
+            invitation = session.get(Invitation, self.invitation_id)
+            invitation.revoked_at = utcnow()
+            session.commit()
+        result = self._dispatcher(provider).run_once()
+        self.assertEqual(result["delivered"], 0)
+        self.assertEqual(provider.messages, [])
+        with self.factory() as session:
+            job = session.scalar(select(InvitationDeliveryJob))
+            self.assertEqual(job.last_error, "invitation_inactive")
+            self.assertEqual(job.encrypted_token, "")
+
+
+if __name__ == "__main__":
+    unittest.main()

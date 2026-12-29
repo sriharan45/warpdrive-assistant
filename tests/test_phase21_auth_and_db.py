@@ -115,6 +115,7 @@ class TestDatabaseAndAlembicMigrations(unittest.TestCase):
                         "tenant_provisioning_jobs",
                         "admin_mfa_recovery_codes",
                         "security_rate_limit_events",
+                        "invitation_delivery_jobs",
                     },
                 )
 

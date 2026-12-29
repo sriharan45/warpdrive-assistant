@@ -665,3 +665,13 @@ Production `MEMORY_ENABLED=false` remains unchanged. Automated/Preview test data
 - SQLAlchemy commit failures attempt rollback and return a sanitized HTTP 503.
 - The tenant-provisioning dispatcher is woken only after a successful invitation-acceptance commit.
 - Existing invitation-delivery provider ordering is unchanged; delivery/outbox redesign is out of scope. No Production or Preview database access, migrations, deployments, secrets, environment variables, or user data changes.
+
+
+## Phase 90 — Encrypted invitation delivery outbox
+
+- Invitation creation now persists an encrypted delivery-outbox row in the same transaction as the invitation and audit record; the provider is never called before that commit.
+- Raw invitation tokens remain SHA-256 hashed in the invitation table and are separately AES-GCM encrypted in the outbox with invitation-ID associated data. The dispatcher clears encrypted token material after successful delivery or when an invitation is accepted, revoked, or expired.
+- A bounded lifespan-managed worker atomically claims jobs, recovers stale leases, retries transient provider failures with exponential backoff, caps attempts at five, and logs only exception class names.
+- Synthetic SQLite/Alembic tests cover token confidentiality and invitation binding, success, retry, explicit provider-negative results, and suppression for revoked invitations. Migration 20261229_0009 adds the outbox table.
+- Delivery is at-least-once across the narrow crash window after a provider accepts a message but before the outbox success commit. A future external provider should use the invitation/job ID as its idempotency key where supported. No paid service or live email is used in this phase.
+- Migration is code-only and not applied to Production or Preview. Production MEMORY_ENABLED=false, synthetic-only tests, and strict ₹0 recurring spend remain unchanged.
