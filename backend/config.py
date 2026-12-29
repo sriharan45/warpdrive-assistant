@@ -238,7 +238,7 @@ class BackendSettings:
     invitation_token_expire_hours: int = 72
     frontend_base_url: str = "http://localhost:5173"
     cookie_secure: bool = False
-    expose_dev_invite_url: bool = True
+    expose_dev_invite_url: bool = False
     login_max_attempts: int = 5
     login_window_seconds: int = 300
     document_storage_provider: str = "local"
@@ -684,7 +684,7 @@ def load_backend_settings(config_path: str | Path | None = None) -> BackendSetti
         expose_dev_invite_url=(
             _parse_bool("EXPOSE_DEV_INVITE_URL", os.environ["EXPOSE_DEV_INVITE_URL"])
             if "EXPOSE_DEV_INVITE_URL" in os.environ
-            else _parse_bool("expose_dev_invite_url", raw.get("expose_dev_invite_url", True))
+            else _parse_bool("expose_dev_invite_url", raw.get("expose_dev_invite_url", False))
         ),
         login_max_attempts=(
             _parse_int_env("LOGIN_MAX_ATTEMPTS", os.environ["LOGIN_MAX_ATTEMPTS"])

@@ -306,7 +306,7 @@ Root `.env` sits at `C:\TinyLM\.env` (Git-ignored by `.gitignore`). `load_projec
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | Access JWT TTL (`15`) | Optional | `config.py`, `auth_routes.py` | `15` |
 | `REFRESH_TOKEN_EXPIRE_DAYS` | Refresh session TTL (`7`) | Optional | `config.py`, `auth_routes.py` | `7` |
 | `INVITATION_TOKEN_EXPIRE_HOURS` | Invite/activation expiry (`72`) | Optional | `config.py`, `admin_employee_routes.py` | `72` |
-| `EXPOSE_DEV_INVITE_URL` | Return dev invite URL on legacy `/invitations` | Optional (`true`) | `config.py`, `lifespan.py` | `false` |
+| `EXPOSE_DEV_INVITE_URL` | Return dev invite URL on legacy `/invitations` | Optional (`false`, fail-closed) | `config.py`, `lifespan.py` | `false` |
 | `LOGIN_MAX_ATTEMPTS` / `LOGIN_WINDOW_SECONDS` | Brute-force lockout (`5` / `300s`) | Optional | `config.py`, `auth_routes.py` | `5` / `300` |
 | `LOCAL_DOCUMENT_STORAGE_DIR` | Local store dir when `DOCUMENT_STORAGE_PROVIDER=local` | Optional (`data/document_store`) | `config.py`, `LocalDocumentStorage` | `data/document_store` |
 | `MAX_UPLOAD_FILE_BYTES` | Upload size cap (`15728640` = 15 MB) | Optional | `config.py`, `app.py`, `storage.py` | `15728640` |
