@@ -34,6 +34,7 @@ from backend.app import create_app
 from backend.auth_routes import _commit_auth_transaction
 from backend.config import BackendSettings
 from backend.database import create_db_engine, create_session_factory
+from backend.deletion_service import offboard_employee_permanently
 from backend.embeddings import DeterministicHashEmbeddingProvider
 from backend.llm_provider import LLMGenerationRequest, LLMGenerationResult
 from backend.mfa import (
@@ -816,6 +817,171 @@ class TestPhase52SecurityHardening(unittest.TestCase):
                 client.get("/api/auth/me", headers={"Authorization": f"Bearer {bob_tok}"}).status_code,
                 200,
             )
+
+    def test_07_offboarding_failure_keeps_employee_suspended_and_retryable(self) -> None:
+        from backend.deletion_service import _apply_tenant_step
+
+        zero_counts = {
+            "conversations": 0,
+            "messages": 0,
+            "citations": 0,
+            "feedback": 0,
+            "permanent_memories": 0,
+            "temporary_memories": 0,
+            "private_notes": 0,
+        }
+        with self.factory() as session:
+            employee = session.get(User, self.emp_a_id)
+            admin = session.get(User, self.admin_id)
+            self.assertIsNotNone(employee)
+            self.assertIsNotNone(admin)
+            session.add(
+                RefreshToken(
+                    user_id=employee.id,
+                    token_hash=hash_token("phase52-offboarding-retry-token"),
+                    expires_at=datetime.now(timezone.utc) + timedelta(days=1),
+                )
+            )
+            session.commit()
+
+            with patch(
+                "backend.deletion_service._apply_tenant_step",
+                side_effect=RuntimeError("synthetic tenant purge failure"),
+            ):
+                with self.assertRaises(RuntimeError):
+                    offboard_employee_permanently(
+                        session,
+                        employee_id=employee.id,
+                        admin_user=admin,
+                        settings=BackendSettings(
+                            database_url=self.db_url,
+                            jwt_secret=self.jwt_secret,
+                            tenant_secret_encryption_key=TEST_TENANT_ENCRYPTION_KEY,
+                        ),
+                        tenant_manager=None,
+                        dry_run=False,
+                    )
+
+            session.expire_all()
+            suspended = session.get(User, self.emp_a_id)
+            self.assertIsNotNone(suspended)
+            self.assertFalse(suspended.is_active)
+            token = session.scalar(
+                select(RefreshToken).where(RefreshToken.user_id == self.emp_a_id)
+            )
+            self.assertIsNotNone(token.revoked_at)
+
+            # A retry can complete the tenant stage and finish control-plane deletion.
+            with patch(
+                "backend.deletion_service._apply_tenant_step",
+                return_value=(zero_counts, None),
+            ):
+                result = offboard_employee_permanently(
+                    session,
+                    employee_id=self.emp_a_id,
+                    admin_user=admin,
+                    settings=BackendSettings(
+                        database_url=self.db_url,
+                        jwt_secret=self.jwt_secret,
+                        tenant_secret_encryption_key=TEST_TENANT_ENCRYPTION_KEY,
+                    ),
+                    tenant_manager=None,
+                    dry_run=False,
+                )
+            self.assertFalse(result.dry_run)
+            self.assertIsNone(session.get(User, self.emp_a_id))
+
+    def test_08_post_commit_neon_project_deletion_is_retryable(self) -> None:
+        zero_counts = {
+            "conversations": 0,
+            "messages": 0,
+            "citations": 0,
+            "feedback": 0,
+            "permanent_memories": 0,
+            "temporary_memories": 0,
+            "private_notes": 0,
+        }
+        delete_calls: list[str] = []
+
+        def fail_neon_delete(project_id: str) -> bool:
+            delete_calls.append(project_id)
+            raise RuntimeError("synthetic Neon deletion failure")
+
+        neon_client = SimpleNamespace(delete_project=fail_neon_delete)
+        with self.factory() as session:
+            admin = session.get(User, self.admin_id)
+            self.assertIsNotNone(admin)
+            with patch(
+                "backend.deletion_service._apply_tenant_step",
+                return_value=(zero_counts, "synthetic-neon-project"),
+            ):
+                result = offboard_employee_permanently(
+                    session,
+                    employee_id=self.emp_a_id,
+                    admin_user=admin,
+                    settings=BackendSettings(
+                        database_url=self.db_url,
+                        jwt_secret=self.jwt_secret,
+                        tenant_secret_encryption_key=TEST_TENANT_ENCRYPTION_KEY,
+                    ),
+                    tenant_manager=None,
+                    neon_client=neon_client,
+                    dry_run=False,
+                    delete_neon_project=True,
+                )
+
+            # Control-plane deletion commits before the external Neon request.
+            self.assertFalse(result.neon_project_deleted)
+            self.assertIsNone(session.get(User, self.emp_a_id))
+            deletion_event = session.scalar(
+                select(AuditLog).where(
+                    AuditLog.action == "employee.neon_project_deletion",
+                    AuditLog.target_id == str(self.emp_a_id),
+                )
+            )
+            self.assertIsNotNone(deletion_event)
+            self.assertEqual(deletion_event.metadata_json["status"], "pending")
+            self.assertEqual(delete_calls, ["synthetic-neon-project"])
+
+        def succeed_neon_delete(project_id: str) -> bool:
+            delete_calls.append(project_id)
+            return True
+
+        neon_client.delete_project = succeed_neon_delete
+        with self.factory() as session:
+            admin = session.get(User, self.admin_id)
+            self.assertIsNotNone(admin)
+            result = offboard_employee_permanently(
+                session,
+                employee_id=self.emp_a_id,
+                admin_user=admin,
+                settings=BackendSettings(
+                    database_url=self.db_url,
+                    jwt_secret=self.jwt_secret,
+                    tenant_secret_encryption_key=TEST_TENANT_ENCRYPTION_KEY,
+                ),
+                tenant_manager=None,
+                neon_client=neon_client,
+                dry_run=False,
+                # A retry of an existing pending task must not need this flag again.
+                delete_neon_project=False,
+            )
+            self.assertTrue(result.already_deleted)
+            self.assertTrue(result.neon_project_deleted)
+            self.assertEqual(result.neon_project_id, "synthetic-neon-project")
+            self.assertEqual(
+                delete_calls,
+                ["synthetic-neon-project", "synthetic-neon-project"],
+            )
+            deletion_event = session.scalar(
+                select(AuditLog).where(
+                    AuditLog.action == "employee.neon_project_deletion",
+                    AuditLog.target_id == str(self.emp_a_id),
+                )
+            )
+            self.assertIsNotNone(deletion_event)
+            self.assertEqual(deletion_event.metadata_json["status"], "completed")
+            self.assertTrue(deletion_event.metadata_json["deleted"])
 
     def test_07_hsts_header_behind_proxy_preserves_cors_and_cache_rules(self) -> None:
         app = self._build_app()
