@@ -657,3 +657,11 @@ Production `MEMORY_ENABLED=false` remains unchanged. Automated/Preview test data
 - Admin MFA setup, confirmation, recovery-code regeneration, and disable use the guarded commit path.
 - Session-rotation refresh cookies are deferred until after the transaction commits successfully, preventing clients from receiving a refresh token for an uncommitted session.
 - Added a synthetic regression for commit and rollback failure handling. No Production or Preview database access, deployments, secrets, environment variables, or user data changes.
+
+
+## Phase 89 — Invitation lifecycle transaction fail-closed handling
+
+- Admin invitation creation, revocation, and employee invitation acceptance now use the shared guarded authentication commit boundary.
+- SQLAlchemy commit failures attempt rollback and return a sanitized HTTP 503.
+- The tenant-provisioning dispatcher is woken only after a successful invitation-acceptance commit.
+- Existing invitation-delivery provider ordering is unchanged; delivery/outbox redesign is out of scope. No Production or Preview database access, migrations, deployments, secrets, environment variables, or user data changes.
