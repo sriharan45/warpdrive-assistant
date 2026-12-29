@@ -221,6 +221,7 @@ Operational release controls and recovery evidence are documented in:
 - [Phase 83 rate-limiter flush failure regression](PHASE83_RATE_LIMITER_FLUSH_FAILURE.md).
 - [Phase 85 refresh-token database failure handling](PHASE85_REFRESH_TOKEN_DB_FAILURES.md).
 - [Phase 86 refresh-token rollback failure regression](PHASE86_REFRESH_ROLLBACK_FAILURE.md).
+- [Phase 87 logout database failure handling](PHASE87_LOGOUT_DB_FAILURES.md).
 - [Phase 84 Phase 83 release evidence synchronization](PHASE84_PHASE83_RELEASE_SYNC.md).
 
 ### Outstanding acceptance items
