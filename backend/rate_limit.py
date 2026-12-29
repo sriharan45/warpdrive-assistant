@@ -125,7 +125,16 @@ class _DatabaseRateLimiterMixin:
                 raise RateLimitUnavailableError("Security rate limiter database is temporarily unavailable.") from exc
             finally:
                 if session is not None:
-                    session.close()
+                    try:
+                        session.close()
+                    except SQLAlchemyError as close_exc:
+                        logger.warning(
+                            "Distributed rate-limiter session close error: %s",
+                            type(close_exc).__name__,
+                        )
+                        raise RateLimitUnavailableError(
+                            "Security rate limiter database is temporarily unavailable."
+                        ) from close_exc
 
 
 class DistributedSlidingWindowLimiter(_DatabaseRateLimiterMixin):
