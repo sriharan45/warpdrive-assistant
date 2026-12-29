@@ -269,6 +269,37 @@ class TestPhase90InvitationDeliveryOutbox(unittest.TestCase):
         self.assertEqual(len(provider.messages), 1)
         self.assertEqual(calls["count"], 2)
 
+    def test_wake_during_delivery_tick_triggers_another_prompt_poll(self) -> None:
+        dispatcher = self._dispatcher(RecordingProvider())
+        first_tick = threading.Event()
+        release_first_tick = threading.Event()
+        second_tick = threading.Event()
+        calls = {"count": 0}
+
+        def controlled_tick():
+            calls["count"] += 1
+            if calls["count"] == 1:
+                first_tick.set()
+                release_first_tick.wait(timeout=2)
+            elif calls["count"] == 2:
+                second_tick.set()
+
+        with patch.object(dispatcher, "run_once", side_effect=controlled_tick):
+            dispatcher.start()
+            try:
+                self.assertTrue(first_tick.wait(timeout=1))
+                # This signal arrives while the first tick is active. It must
+                # remain pending and trigger the next tick without poll delay.
+                dispatcher.wake()
+                release_first_tick.set()
+                self.assertTrue(second_tick.wait(timeout=1))
+            finally:
+                release_first_tick.set()
+                dispatcher.stop(timeout=1)
+
+        self.assertGreaterEqual(calls["count"], 2)
+        self.assertFalse(dispatcher.is_running)
+
     def test_concurrent_start_calls_create_only_one_worker(self) -> None:
         dispatcher = self._dispatcher(RecordingProvider())
         caller_count = 6
