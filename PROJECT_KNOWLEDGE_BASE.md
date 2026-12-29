@@ -592,3 +592,11 @@ Production `MEMORY_ENABLED=false` remains unchanged. Automated/Preview test data
 - Latest runtime backend code: Phase 76 `945237e`. Latest frontend Production code: Phase 68 `360830d` for both Admin and Employee portals.
 - The remaining operational gates are unchanged: Preview deployment/live tests require an authorized operator to confirm the hidden Preview `DATABASE_URL` points to the dedicated Preview Neon branch; an existing Employee must perform their own Production pilot; the optional direct live Production cross-tenant probe remains unperformed; temporary-memory cleanup waits until `2027-01-20T13:41:40Z` and must be authorized if the row still exists; portable encrypted `pg_dump` remains deferred.
 - Production `MEMORY_ENABLED=false` remains unchanged. Do not create Production test identities or write Production test data. Keep all tests synthetic and preserve the strict ₹0 recurring-cost constraint.
+
+
+## 18. Phase 83 rate-limiter flush failure regression — 2026-12-29
+
+- Added a synthetic SQLAlchemy failure test for the explicit `Session.flush()` call in the distributed login limiter's failed-attempt recording path.
+- The test verifies `POST /api/auth/login` returns sanitized HTTP 503 / `service_unavailable` / `Cache-Control: no-store`, does not expose the simulated DB error, attempts rollback, and closes both the preliminary `is_blocked` Session and the failed `record_failure` Session.
+- The pending limiter event is checked after the request to confirm it was not persisted after flush failure.
+- Test-only change using the existing synthetic SQLite fixture. No runtime code, Production identities/data/schema/secrets/environment, Preview deployment, or paid services are changed. Production `MEMORY_ENABLED=false` and strict ₹0 recurring spend remain unchanged.
