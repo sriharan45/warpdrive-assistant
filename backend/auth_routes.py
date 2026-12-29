@@ -880,19 +880,30 @@ def logout(
     )
     raw_token = body_token or cookie_token
 
-    if raw_token:
-        token_hash = hash_token(raw_token)
-        existing = session.scalar(select(RefreshToken).where(RefreshToken.token_hash == token_hash))
-        if existing is not None and existing.revoked_at is None:
-            existing.revoked_at = utcnow()
-            _record_audit(
-                session,
-                action="auth.logout",
-                actor_user_id=existing.user_id,
-                target_type="refresh_token",
-                target_id=str(existing.id),
-            )
-            session.commit()
+    try:
+        if raw_token:
+            token_hash = hash_token(raw_token)
+            existing = session.scalar(select(RefreshToken).where(RefreshToken.token_hash == token_hash))
+            if existing is not None and existing.revoked_at is None:
+                existing.revoked_at = utcnow()
+                _record_audit(
+                    session,
+                    action="auth.logout",
+                    actor_user_id=existing.user_id,
+                    target_type="refresh_token",
+                    target_id=str(existing.id),
+                )
+                session.commit()
+    except SQLAlchemyError:
+        try:
+            session.rollback()
+        except SQLAlchemyError:
+            # Keep logout's database outage response sanitized even if cleanup fails.
+            pass
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Authentication service is temporarily unavailable. Please retry shortly.",
+        ) from None
 
     _clear_refresh_cookie(response, settings)
     return LogoutResponse(logged_out=True)
