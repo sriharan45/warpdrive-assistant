@@ -543,3 +543,10 @@ Production `MEMORY_ENABLED=false` remains unchanged. Automated/Preview test data
 - Preview live tests remain blocked until an authorized operator confirms the separate Preview Render service's hidden `DATABASE_URL` targets the dedicated Preview Neon database/branch. Do not deploy, migrate, or provision Preview resources before that confirmation.
 - Existing Employee-owned Production pilot remains human-dependent; direct Production cross-tenant probe remains optional/unperformed; temporary-memory cleanup must wait until `2027-01-20T13:41:40Z` (2027-01-20 19:11:40 IST) and require authorized access if the row still exists; portable encrypted `pg_dump` remains deferred.
 - Continue synthetic-only automated and Preview testing, preserve the strict ₹0 recurring-cost goal, and do not enable Production memory without separate privacy/retention approval.
+
+
+## 14. Phase 78 rate-limiter consumer coverage — 2026-12-29
+
+- Added endpoint-level SQLAlchemy outage regressions for employee email check, employee activation and employee memory list, which consume the shared distributed limiter implementations through distinct application state instances.
+- Tests assert fail-closed HTTP 503, `service_unavailable`, `Cache-Control: no-store`, and absence of simulated database error text. They use only the existing synthetic SQLite test harness.
+- This is test-only; no application runtime code, Production setting/data/schema/secret, Preview resource, or paid plan is changed. Production `MEMORY_ENABLED=false` and ₹0 recurring-spend guardrails remain unchanged.
