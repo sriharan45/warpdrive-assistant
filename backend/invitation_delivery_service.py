@@ -224,6 +224,13 @@ class InvitationDeliveryDispatcher:
             return _commit_or_rollback(session)
 
     def run_once(self) -> dict[str, int]:
+        # A missing key is a configuration outage, not a delivery attempt.
+        # Do not claim jobs or consume their retry budget when tokens cannot
+        # possibly be decrypted; leave them pending for recovery after config.
+        if not self._encryption_key:
+            logger.error("Invitation delivery paused: encryption key is not configured")
+            return {"checked": 0, "delivered": 0, "failed": 0, "skipped": 0}
+
         now = utcnow()
         with self._session_factory() as session:
             candidates = session.scalars(
