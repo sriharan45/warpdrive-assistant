@@ -12,9 +12,9 @@
 - Service plan: Free; automatic deployment is enabled for commits to `master`.
 - Production Preview generation and pull-request previews are disabled on this service.
 - Application-code baseline: `1f4ad2d658d8766a12abaef7795997a8bcc0a336`.
-- Deployment for that commit: `dep-dcpr08ut77fs73al6340`; it was queued and then started automatically after PR #109 merged. At the time this status snapshot was prepared, its final state had not yet been confirmed.
-- Previous deployment: `dep-dcpqv7dckfvc73bsqhog`, commit `11a22ff609f5d97dc36deeab0a23f25e163e41e4`, reported **Live**.
-- The previous deploy logs showed the replacement Uvicorn process starting successfully and the configured `GET /health/live` check returning HTTP 200.
+- Deployment for that commit: `dep-dcpr08ut77fs73al6340`; Render reports **Live**.
+- The replacement Uvicorn instance completed application startup and logged `GET /health/live` returning HTTP 200 immediately after deployment.
+- Previous deployment: `dep-dcpqv7dckfvc73bsqhog`, commit `11a22ff609f5d97dc36deeab0a23f25e163e41e4`, also reported **Live** before the latest rollout.
 - No manual deployment was triggered. No Preview deployment, production schema migration, tenant provisioning, or real employee offboarding was executed as part of these changes.
 
 ### Vercel Production frontends
@@ -85,7 +85,7 @@ Preview target confirmation is not a current release gate because Preview is not
 
 ## 7. Completion decision
 
-The PR-level automated verification for the latest security changes passed. Production deployment of the latest master code commit was still in progress at the time of this snapshot, and post-merge master workflows had not all completed. The project is **not yet accepted for unrestricted real-company-data use** because the human, privacy and independent-security gates above remain open.
+The PR-level automated verification and post-merge master workflows for `1f4ad2d` all completed successfully: Phase 42 product quality gate, Python/JavaScript CodeQL, and dependency/static security scans. Render reports the Production deployment for `1f4ad2d` **Live**, with application startup complete and `/health/live` returning HTTP 200. The project is **not yet accepted for unrestricted real-company-data use** because the human, privacy and independent-security gates above remain open.
 
 Continue to preserve:
 
