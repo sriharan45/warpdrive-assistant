@@ -932,5 +932,64 @@ class TestPhase52SecurityHardening(unittest.TestCase):
             self.assertNotIn("simulated session pool checkout failure", login_retry_res.text)
 
 
+    def test_09_rate_limiter_session_close_database_error_fails_closed(self) -> None:
+        app = self._build_app()
+        with TestClient(app) as client:
+            login_res = client.post(
+                "/api/auth/login",
+                json={"email": "alice.p52@warpdrive.invalid", "password": "AliceStrong123"},
+            )
+            self.assertEqual(login_res.status_code, 200)
+            token = login_res.json()["access_token"]
+            headers = {"Authorization": f"Bearer {token}"}
+
+            session_factory = self.factory
+
+            class _CloseFailingSession:
+                def __init__(self) -> None:
+                    self._session = session_factory()
+
+                def __getattr__(self, name):
+                    return getattr(self._session, name)
+
+                def close(self) -> None:
+                    self._session.close()
+                    raise SQLAlchemyError("simulated DB connection return failure")
+
+            def close_failing_factory_provider():
+                return lambda: _CloseFailingSession()
+
+            app.state.chat_rate_limiter = DistributedSlidingWindowLimiter(
+                max_requests=5,
+                window_seconds=60,
+                session_factory_provider=close_failing_factory_provider,
+                fallback_in_memory_only_when_unconfigured=False,
+            )
+            chat_res = client.post(
+                "/api/chat/ask",
+                headers=headers,
+                json={"question": "What is the remote work policy?"},
+            )
+            self.assertEqual(chat_res.status_code, 503)
+            self.assertEqual(chat_res.headers.get("cache-control"), "no-store")
+            self.assertEqual(chat_res.json().get("error_code"), "service_unavailable")
+            self.assertNotIn("simulated DB connection return failure", chat_res.text)
+
+            app.state.login_rate_limiter = DistributedLoginRateLimiter(
+                max_attempts=5,
+                window_seconds=60,
+                session_factory_provider=close_failing_factory_provider,
+                fallback_in_memory_only_when_unconfigured=False,
+            )
+            login_retry_res = client.post(
+                "/api/auth/login",
+                json={"email": "alice.p52@warpdrive.invalid", "password": "AliceStrong123"},
+            )
+            self.assertEqual(login_retry_res.status_code, 503)
+            self.assertEqual(login_retry_res.headers.get("cache-control"), "no-store")
+            self.assertEqual(login_retry_res.json().get("error_code"), "service_unavailable")
+            self.assertNotIn("simulated DB connection return failure", login_retry_res.text)
+
+
 if __name__ == "__main__":
     unittest.main()
