@@ -1373,5 +1373,65 @@ class TestPhase52SecurityHardening(unittest.TestCase):
 
 
 
+    def test_16_refresh_token_rollback_failure_still_fails_closed(self) -> None:
+        """A rollback cleanup error must not leak or replace the sanitized refresh 503."""
+        app = self._build_app()
+        with TestClient(app, raise_server_exceptions=False) as client:
+            login_res = client.post(
+                "/api/auth/login",
+                json={"email": "alice.p52@warpdrive.invalid", "password": "AliceStrong123"},
+            )
+            self.assertEqual(login_res.status_code, 200, login_res.text)
+            raw_refresh = login_res.cookies.get("warpdrive_refresh_token")
+            self.assertIsNotNone(raw_refresh)
+            client.cookies.set("warpdrive_refresh_token", raw_refresh, path="/api/auth")
+
+            session_factory = self.factory
+            calls = {"flush": 0, "rollback": 0, "close": 0}
+
+            class _FlushAndRollbackFailingSession:
+                def __init__(self) -> None:
+                    self._session = session_factory()
+
+                def __getattr__(self, name):
+                    return getattr(self._session, name)
+
+                def flush(self) -> None:
+                    calls["flush"] += 1
+                    raise SQLAlchemyError("simulated refresh flush failure")
+
+                def rollback(self) -> None:
+                    calls["rollback"] += 1
+                    if calls["rollback"] == 1:
+                        raise SQLAlchemyError("simulated refresh rollback cleanup failure")
+                    self._session.rollback()
+
+                def close(self) -> None:
+                    calls["close"] += 1
+                    self._session.close()
+
+            app.state.db_session_factory = lambda: _FlushAndRollbackFailingSession()
+            response = client.post("/api/auth/refresh", json={})
+
+            self.assertEqual(response.status_code, 503, response.text)
+            self.assertEqual(response.headers.get("cache-control"), "no-store")
+            self.assertEqual(response.json().get("error_code"), "service_unavailable")
+            self.assertNotIn("simulated refresh", response.text)
+            self.assertNotIn("set-cookie", response.headers)
+            self.assertEqual(calls["flush"], 1)
+            # The route's rollback fails once; the dependency cleanup retries it.
+            self.assertEqual(calls["rollback"], 2)
+            self.assertEqual(calls["close"], 1)
+
+            app.state.db_session_factory = session_factory
+            with session_factory() as verification_session:
+                rows = verification_session.scalars(
+                    select(RefreshToken).where(RefreshToken.user_id == self.emp_a_id)
+                ).all()
+                self.assertEqual(len(rows), 1)
+                self.assertIsNone(rows[0].revoked_at)
+                self.assertIsNone(rows[0].replaced_by_token_id)
+
+
 if __name__ == "__main__":
     unittest.main()
