@@ -276,3 +276,6 @@ No open-source license has been assigned yet. All rights remain with the project
 
 
 - Phase 95: invitation outbox SQLAlchemy failures are isolated per candidate so one failed job does not abort the rest of the bounded delivery batch.
+
+
+- Phase 96: invitation delivery worker shutdown retains a live thread reference when bounded join times out, preventing a subsequent start from creating a duplicate worker. Synthetic regression verifies timeout, no duplicate start, and eventual cleanup. No Production/Preview operation or configuration change.
