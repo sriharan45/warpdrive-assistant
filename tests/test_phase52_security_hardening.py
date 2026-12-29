@@ -29,6 +29,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from backend.app import create_app
+from backend.auth_routes import _commit_auth_transaction
 from backend.config import BackendSettings
 from backend.database import create_db_engine, create_session_factory
 from backend.embeddings import DeterministicHashEmbeddingProvider
@@ -1498,6 +1499,31 @@ class TestPhase52SecurityHardening(unittest.TestCase):
                         )
                         self.assertIsNotNone(row)
                         self.assertIsNone(row.revoked_at)
+
+
+    def test_18_auth_transaction_commit_failure_fails_closed(self) -> None:
+        """MFA/session-rotation commits must return sanitized 503 and attempt rollback."""
+        calls = {"commit": 0, "rollback": 0}
+
+        class _CommitFailingSession:
+            def commit(self) -> None:
+                calls["commit"] += 1
+                raise SQLAlchemyError("simulated MFA commit failure")
+
+            def rollback(self) -> None:
+                calls["rollback"] += 1
+                raise SQLAlchemyError("simulated rollback failure")
+
+        from fastapi import HTTPException
+        with self.assertRaises(HTTPException) as raised:
+            _commit_auth_transaction(_CommitFailingSession())
+
+        self.assertEqual(raised.exception.status_code, 503)
+        self.assertEqual(
+            raised.exception.detail,
+            "Authentication service is temporarily unavailable. Please retry shortly.",
+        )
+        self.assertEqual(calls, {"commit": 1, "rollback": 1})
 
 
 if __name__ == "__main__":
