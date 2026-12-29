@@ -991,5 +991,70 @@ class TestPhase52SecurityHardening(unittest.TestCase):
             self.assertNotIn("simulated DB connection return failure", login_retry_res.text)
 
 
+    def test_10_rate_limiter_database_outage_covers_employee_and_memory_routes(self) -> None:
+        """All endpoint families using distributed limiters must fail closed on DB outages."""
+        app = self._build_app(memory_enabled=True)
+        with TestClient(app) as client:
+            login_res = client.post(
+                "/api/auth/login",
+                json={"email": "alice.p52@warpdrive.invalid", "password": "AliceStrong123"},
+            )
+            self.assertEqual(login_res.status_code, 200, login_res.text)
+            headers = {"Authorization": f"Bearer {login_res.json()['access_token']}"}
+
+            def failing_factory_provider():
+                raise SQLAlchemyError("simulated shared rate limiter database outage")
+
+            # Public onboarding email checks use their own distributed sliding-window limiter.
+            app.state.employee_check_rate_limiter = DistributedSlidingWindowLimiter(
+                max_requests=30,
+                window_seconds=60,
+                session_factory_provider=failing_factory_provider,
+                fallback_in_memory_only_when_unconfigured=False,
+            )
+            check_email_res = client.post(
+                "/api/auth/employee/check-email",
+                json={"email": "alice.p52@warpdrive.invalid"},
+            )
+            self.assertEqual(check_email_res.status_code, 503)
+            self.assertEqual(check_email_res.headers.get("cache-control"), "no-store")
+            self.assertEqual(check_email_res.json().get("error_code"), "service_unavailable")
+            self.assertNotIn("simulated shared rate limiter database outage", check_email_res.text)
+
+            # Activation uses the shared login limiter before it reads invitation state.
+            app.state.login_rate_limiter = DistributedLoginRateLimiter(
+                max_attempts=5,
+                window_seconds=300,
+                session_factory_provider=failing_factory_provider,
+                fallback_in_memory_only_when_unconfigured=False,
+            )
+            activate_res = client.post(
+                "/api/auth/employee/activate",
+                json={
+                    "email": "new.employee.p52@warpdrive.invalid",
+                    "activation_code": "WD-BAD-CODE",
+                    "full_name": "New Synthetic Employee",
+                    "password": "NewEmployeeStrong123",
+                },
+            )
+            self.assertEqual(activate_res.status_code, 503)
+            self.assertEqual(activate_res.headers.get("cache-control"), "no-store")
+            self.assertEqual(activate_res.json().get("error_code"), "service_unavailable")
+            self.assertNotIn("simulated shared rate limiter database outage", activate_res.text)
+
+            # Employee memory routes use a separate distributed sliding-window limiter.
+            app.state.memory_rate_limiter = DistributedSlidingWindowLimiter(
+                max_requests=60,
+                window_seconds=60,
+                session_factory_provider=failing_factory_provider,
+                fallback_in_memory_only_when_unconfigured=False,
+            )
+            memories_res = client.get("/api/memories", headers=headers)
+            self.assertEqual(memories_res.status_code, 503)
+            self.assertEqual(memories_res.headers.get("cache-control"), "no-store")
+            self.assertEqual(memories_res.json().get("error_code"), "service_unavailable")
+            self.assertNotIn("simulated shared rate limiter database outage", memories_res.text)
+
+
 if __name__ == "__main__":
     unittest.main()
