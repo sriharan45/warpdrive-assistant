@@ -77,7 +77,13 @@ class _DatabaseRateLimiterMixin:
         self._global_cleanup_counter = 0
 
     def _get_session_factory(self) -> sessionmaker[Session] | None:
-        factory = self._factory_provider()
+        try:
+            factory = self._factory_provider()
+        except SQLAlchemyError as exc:
+            logger.warning("Distributed rate-limiter factory provider error: %s", type(exc).__name__)
+            raise RateLimitUnavailableError(
+                "Security rate limiter database is temporarily unavailable."
+            ) from exc
         if factory is None and not self._fallback_allowed:
             raise RateLimitUnavailableError("Rate limiter database is unavailable.")
         return factory
@@ -92,8 +98,11 @@ class _DatabaseRateLimiterMixin:
         prune_all = (self._global_cleanup_counter % 50) == 0
 
         with self._mem_lock:
-            session = factory()
+            session: Session | None = None
             try:
+                # Session creation can itself fail (for example, during pool checkout).
+                # Keep it inside the guarded block so acquisition errors also fail closed.
+                session = factory()
                 _acquire_bucket_lock(session, bucket_key)
                 _prune_expired_events(session, bucket_key, now)
                 if prune_all:
@@ -104,11 +113,19 @@ class _DatabaseRateLimiterMixin:
                 session.commit()
                 return result
             except SQLAlchemyError as exc:
-                session.rollback()
+                if session is not None:
+                    try:
+                        session.rollback()
+                    except SQLAlchemyError as rollback_exc:
+                        logger.warning(
+                            "Distributed rate-limiter rollback error: %s",
+                            type(rollback_exc).__name__,
+                        )
                 logger.warning("Distributed rate-limiter DB error: %s", type(exc).__name__)
                 raise RateLimitUnavailableError("Security rate limiter database is temporarily unavailable.") from exc
             finally:
-                session.close()
+                if session is not None:
+                    session.close()
 
 
 class DistributedSlidingWindowLimiter(_DatabaseRateLimiterMixin):

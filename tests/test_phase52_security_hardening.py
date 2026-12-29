@@ -881,5 +881,56 @@ class TestPhase52SecurityHardening(unittest.TestCase):
             self.assertEqual(r_api.headers.get("cache-control"), "no-store")
 
 
+    def test_08_rate_limiter_provider_and_session_acquisition_errors_fail_closed(self) -> None:
+        app = self._build_app()
+        with TestClient(app) as client:
+            login_res = client.post(
+                "/api/auth/login",
+                json={"email": "alice.p52@warpdrive.invalid", "password": "AliceStrong123"},
+            )
+            self.assertEqual(login_res.status_code, 200)
+            token = login_res.json()["access_token"]
+            headers = {"Authorization": f"Bearer {token}"}
+
+            def failing_factory_provider():
+                raise SQLAlchemyError("simulated factory-provider connection failure")
+
+            app.state.chat_rate_limiter = DistributedSlidingWindowLimiter(
+                max_requests=5,
+                window_seconds=60,
+                session_factory_provider=failing_factory_provider,
+                fallback_in_memory_only_when_unconfigured=False,
+            )
+            chat_res = client.post(
+                "/api/chat/ask",
+                headers=headers,
+                json={"question": "What is the remote work policy?"},
+            )
+            self.assertEqual(chat_res.status_code, 503)
+            self.assertEqual(chat_res.headers.get("cache-control"), "no-store")
+            self.assertEqual(chat_res.json().get("error_code"), "service_unavailable")
+            self.assertNotIn("simulated factory-provider connection failure", chat_res.text)
+
+            def session_factory_provider():
+                def failing_session_factory():
+                    raise SQLAlchemyError("simulated session pool checkout failure")
+                return failing_session_factory
+
+            app.state.login_rate_limiter = DistributedLoginRateLimiter(
+                max_attempts=5,
+                window_seconds=60,
+                session_factory_provider=session_factory_provider,
+                fallback_in_memory_only_when_unconfigured=False,
+            )
+            login_retry_res = client.post(
+                "/api/auth/login",
+                json={"email": "alice.p52@warpdrive.invalid", "password": "AliceStrong123"},
+            )
+            self.assertEqual(login_retry_res.status_code, 503)
+            self.assertEqual(login_retry_res.headers.get("cache-control"), "no-store")
+            self.assertEqual(login_retry_res.json().get("error_code"), "service_unavailable")
+            self.assertNotIn("simulated session pool checkout failure", login_retry_res.text)
+
+
 if __name__ == "__main__":
     unittest.main()
