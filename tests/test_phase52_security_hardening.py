@@ -1344,7 +1344,7 @@ class TestPhase52SecurityHardening(unittest.TestCase):
         self.assertEqual(response.json().get("error_code"), "service_unavailable")
         self.assertNotIn(database_detail, response.text)
         self.assertNotIn(rollback_detail, response.text)
-        log_output = "\\n".join(captured.output)
+        log_output = " | ".join(captured.output)
         self.assertIn("Distributed rate-limiter rollback error: SQLAlchemyError", log_output)
         self.assertIn("Distributed rate-limiter DB error: SQLAlchemyError", log_output)
         self.assertNotIn(database_detail, log_output)
