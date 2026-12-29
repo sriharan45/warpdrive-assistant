@@ -1564,10 +1564,11 @@ class TestPhase52SecurityHardening(unittest.TestCase):
         calls = {"rollback": 0, "close": 0}
         database_detail = "postgresql://synthetic_user:synthetic_password@private-db.invalid/app"
         rollback_detail = "rollback credential token=synthetic-rollback-secret"
+        underlying_session_factory = self.factory
 
         class _SensitiveErrorSession:
             def __init__(self) -> None:
-                self._session = self.factory()
+                self._session = underlying_session_factory()
 
             def __getattr__(self, name):
                 return getattr(self._session, name)
