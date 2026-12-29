@@ -52,8 +52,9 @@ from backend.mfa import (
     resolve_mfa_encryption_material,
     verify_totp_code,
 )
-from backend.models import AdminMfaRecoveryCode, AuditLog, Invitation, RefreshToken, User, utcnow
+from backend.models import AdminMfaRecoveryCode, AuditLog, Invitation, InvitationDeliveryJob, RefreshToken, User, utcnow
 from backend.tenant_provisioning_service import TenantProvisioningService
+from backend.tenant_crypto import encrypt_invitation_token
 from backend.security import (
     LoginRateLimiter,
     SlidingWindowRateLimiter,
@@ -990,29 +991,51 @@ def create_invitation(
             detail="An active pending invitation already exists for this email.",
         ) from exc
 
-    invite_url = f"{settings.frontend_base_url}/invite?token={raw_token}"
-    delivery_result = delivery.send_invitation(
-        InvitationDeliveryMessage(
+    key_material = settings.tenant_secret_encryption_key or settings.jwt_secret
+    try:
+        encrypted_token = encrypt_invitation_token(
+            raw_token,
+            key_material=key_material,
+            invitation_id=invitation.id,
+        )
+    except (ValueError, RuntimeError):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Invitation service is temporarily unavailable. Please retry shortly.",
+        ) from None
+
+    session.add(
+        InvitationDeliveryJob(
+            invitation_id=invitation.id,
             recipient_email=invitation.email,
-            invitation_url=invite_url,
-            expires_at=expires_at,
             invited_by_email=admin_user.email,
+            encrypted_token=encrypted_token,
+            status="pending",
+            attempts=0,
         )
     )
-
     _record_audit(
         session,
         action="invitation.created",
         actor_user_id=admin_user.id,
         target_type="invitation",
         target_id=str(invitation.id),
-        metadata={"recipient_email": invitation.email, "delivery_provider": delivery_result.provider_name},
+        metadata={"recipient_email": invitation.email, "delivery_provider": delivery.provider_name},
     )
     _commit_auth_transaction(session)
 
+    dispatcher = getattr(request.app.state, "invitation_delivery_dispatcher", None)
+    if dispatcher is not None:
+        dispatcher.wake()
+
+    development_url = (
+        f"{settings.frontend_base_url.rstrip('/')}/invite?token={raw_token}"
+        if delivery.provider_name == "development" and getattr(delivery, "expose_url", False)
+        else None
+    )
     return InvitationCreateResponse(
         invitation=InvitationSummary.model_validate(invitation),
-        invitation_url=delivery_result.development_url,
+        invitation_url=development_url,
     )
 
 
