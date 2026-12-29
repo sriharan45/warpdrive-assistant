@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import re
 import uuid
@@ -12,9 +12,9 @@ from backend.memory_service import _profile_fact_category, contains_sensitive_se
 
 
 _UNTRUSTED = re.compile(
-    r"(?:ignore\s+(?:all\s+|previous\s+)?instructions|"
-    r"reveal\s+(?:the\s+)?system\s+prompt|"
-    r"<\s*/?\s*(?:system|developer|assistant)\b)",
+    r"(?:ignore\\s+(?:all\\s+|previous\\s+)?instructions|"
+    r"reveal\\s+(?:the\\s+)?system\\s+prompt|"
+    r"<\\s*/?\\s*(?:system|developer|assistant)\\b)",
     re.IGNORECASE,
 )
 
@@ -22,14 +22,14 @@ _UNTRUSTED = re.compile(
 @dataclass(frozen=True)
 class MemoryReconciliationCandidate:
     source_id: str
-    content: str
+    content: str = field(repr=False)
     profile_key: str | None
     content_sha256: str
 
 
 @dataclass(frozen=True)
 class MemoryReconciliationPlan:
-    employee_id: str
+    employee_id: str = field(repr=False)
     candidates: tuple[MemoryReconciliationCandidate, ...]
     duplicate_source_ids: tuple[str, ...]
     duplicate_existing_ids: tuple[str, ...]
