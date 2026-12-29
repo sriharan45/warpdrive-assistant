@@ -558,3 +558,37 @@ Production `MEMORY_ENABLED=false` remains unchanged. Automated/Preview test data
 - A valid short-lived challenge token is generated for a synthetic in-memory SQLite Admin fixture; the limiter's factory provider raises a simulated SQLAlchemy error before MFA user/secret verification proceeds.
 - The test requires sanitized HTTP 503, `service_unavailable`, `Cache-Control: no-store`, and no leakage of simulated database error text.
 - Test-only change. No production MFA users/challenges, credentials, data, schema, secrets, or environment settings are touched. Production `MEMORY_ENABLED=false` and the strict ₹0 recurring-cost constraint remain unchanged.
+
+
+## 16. Phase 80–81 rate-limiter transaction failure coverage — 2026-12-29
+
+### 16.1 Phase 80 rollback failure (PR #77)
+
+- Phase 80 PR #77 merged into protected `master` as `c72ecaee754a821439b2520967a06c41627a8195`.
+- The synthetic wrapper Session allows the limiter database operation to fail, then separately raises a second SQLAlchemy error from `rollback()`; `close()` still delegates to the real SQLite Session.
+- Chat and login endpoints both return sanitized HTTP 503 / `service_unavailable` / `Cache-Control: no-store`; neither query nor rollback error text is exposed. Tests verify rollback and close are attempted for both requests.
+- PR checks and post-merge master product quality, CodeQL (Python and JavaScript/TypeScript), npm audit, pip-audit and Bandit all passed.
+- Render Production deployment `dep-dcpkv0nb9u1s738k5jgg` reached **Live** on `c72ecaee`; application startup completed and `/health/live` returned HTTP 200.
+
+### 16.2 Phase 81 commit failure (PR #78)
+
+- Phase 81 PR #78 merged into protected `master` as `ebd48b018305c80f3c0e969ed53eea116f70b988`.
+- Synthetic chat and login tests now force `Session.commit()` to raise SQLAlchemyError after the limiter query/insert path. The wrapper delegates rollback/close to the real SQLite Session and counts each call.
+- Both routes return sanitized HTTP 503 / `service_unavailable` / `Cache-Control: no-store`; internal database error text is not returned. The chat test verifies the failed transaction did not persist a rate-limit event.
+- Post-merge master product quality gate, Python and JavaScript/TypeScript CodeQL, npm audit, pip-audit and Bandit all passed. Workflow runs: `52463118124` (quality gate), `52463118194` (CodeQL), and `52463118149` (dependency/security scans).
+- Render Production deployment `dep-dcpl0ubbc2fs73a031qg` reached **Live** on `ebd48b018305c80f3c0e969ed53eea116f70b988`; the replacement instance completed startup and `/health/live` returned HTTP 200.
+
+### 16.3 Runtime-versus-test scope
+
+- Phase 76 commit `945237e` remains the latest runtime application-code change. Phases 77–81 changed Markdown documentation and/or synthetic regression tests only.
+- The current Render master deployment is Phase 81 `ebd48b0`; it includes the Phase 76 runtime source plus the later test and documentation changes.
+- The Admin and Employee Vercel Production frontends remain on Phase 68 code SHA `360830d`; none of Phases 77–81 changed frontend source.
+- Production `MEMORY_ENABLED=false`, synthetic-only testing, and strict ₹0 recurring spend remain unchanged.
+
+## 17. Current release and acceptance handover — 2026-12-29
+
+- Current protected `master`: `ebd48b018305c80f3c0e969ed53eea116f70b988`; no open PRs were present when Phase 82 began.
+- Render Production: deployment `dep-dcpl0ubbc2fs73a031qg` is **Live** on the current master tip; application startup completed and health checks returned HTTP 200.
+- Latest runtime backend code: Phase 76 `945237e`. Latest frontend Production code: Phase 68 `360830d` for both Admin and Employee portals.
+- The remaining operational gates are unchanged: Preview deployment/live tests require an authorized operator to confirm the hidden Preview `DATABASE_URL` points to the dedicated Preview Neon branch; an existing Employee must perform their own Production pilot; the optional direct live Production cross-tenant probe remains unperformed; temporary-memory cleanup waits until `2027-01-20T13:41:40Z` and must be authorized if the row still exists; portable encrypted `pg_dump` remains deferred.
+- Production `MEMORY_ENABLED=false` remains unchanged. Do not create Production test identities or write Production test data. Keep all tests synthetic and preserve the strict ₹0 recurring-cost constraint.
