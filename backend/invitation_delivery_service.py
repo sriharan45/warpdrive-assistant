@@ -54,6 +54,22 @@ class InvitationDeliveryDispatcher:
 
     def _claim(self, session: Session, job_id: uuid.UUID, now) -> bool:
         stale_before = now - timedelta(seconds=self._lease_seconds)
+        current = session.get(InvitationDeliveryJob, job_id)
+        if (
+            current is not None
+            and current.status == "in_progress"
+            and current.locked_at is not None
+            and current.locked_at < stale_before
+            and int(current.attempts) >= self._max_attempts
+        ):
+            current.status = "failed"
+            current.encrypted_token = ""
+            current.last_error = "attempts_exhausted"
+            current.locked_at = None
+            current.next_retry_at = None
+            current.updated_at = now
+            session.commit()
+            return False
         result = session.execute(
             update(InvitationDeliveryJob)
             .where(
@@ -154,10 +170,10 @@ class InvitationDeliveryDispatcher:
             candidates = session.scalars(
                 select(InvitationDeliveryJob.id)
                 .where(
-                    InvitationDeliveryJob.attempts < self._max_attempts,
                     or_(
                         (
-                            InvitationDeliveryJob.status.in_(("pending", "failed"))
+                            (InvitationDeliveryJob.attempts < self._max_attempts)
+                            & InvitationDeliveryJob.status.in_(("pending", "failed"))
                             & (
                                 InvitationDeliveryJob.next_retry_at.is_(None)
                                 | (InvitationDeliveryJob.next_retry_at <= now)
@@ -168,7 +184,7 @@ class InvitationDeliveryDispatcher:
                             InvitationDeliveryJob.locked_at.is_(None)
                             | (InvitationDeliveryJob.locked_at < now - timedelta(seconds=self._lease_seconds))
                         ),
-                    ),
+                    )
                 )
                 .order_by(InvitationDeliveryJob.created_at.asc())
                 .limit(self._batch_limit)
