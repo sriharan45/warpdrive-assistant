@@ -34,3 +34,13 @@
 - No secret values or credentials were read.
 - Automated and Preview acceptance remains synthetic-data-only.
 - Existing Vercel Hobby, Render Free and Neon Free plans only; strict ₹0 recurring spend.
+
+
+## Superseding backend-release update — Phase 74 (2026-12-29)
+
+The statement above that no application-code change landed after Phase 68 was accurate when Phase 73 was prepared, but is superseded by Phase 74:
+
+- Phase 74 PR #71 merged as `3e183dff69fa4e210f4c6cb03ac3874f8ac7020e` and introduced backend rate-limiter session-acquisition error handling.
+- Render Production deployment `dep-dcpkc5q9lscs73eg4u8g` is **Live** on `3e183df`; startup completed and `/health/live` returned HTTP 200.
+- Phase 68 (`360830d`) remains the latest Vercel Admin/Employee frontend build. It is no longer the latest backend application-code revision.
+- Phase 74 tests and all post-merge quality/security workflows passed.
