@@ -1008,7 +1008,7 @@ def create_invitation(
         target_id=str(invitation.id),
         metadata={"recipient_email": invitation.email, "delivery_provider": delivery_result.provider_name},
     )
-    session.commit()
+    _commit_auth_transaction(session)
 
     return InvitationCreateResponse(
         invitation=InvitationSummary.model_validate(invitation),
@@ -1041,7 +1041,7 @@ def revoke_invitation(
         target_id=str(inv.id),
         metadata={"recipient_email": inv.email},
     )
-    session.commit()
+    _commit_auth_transaction(session)
     return InvitationSummary.model_validate(inv)
 
 
@@ -1148,7 +1148,7 @@ def accept_invitation(
         target_id=str(inv.id),
         metadata={"email": employee.email, "role": employee.role},
     )
-    session.commit()
+    _commit_auth_transaction(session)
     _wake_provisioning_dispatcher(request)
 
     return InvitationAcceptResponse(
