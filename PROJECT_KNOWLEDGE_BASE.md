@@ -649,3 +649,11 @@ Production `MEMORY_ENABLED=false` remains unchanged. Automated/Preview test data
 - The endpoint does not report successful logout or clear the browser cookie when database revocation cannot be confirmed.
 - Added synthetic SQLite regressions for lookup and commit failures, checking no-store headers, sanitized errors, rollback/session cleanup, absence of a replacement/clearing cookie, and preservation of the original token state.
 - No Production or Preview database access, migrations, deployments, user data, secrets, or environment variables were changed. Production MEMORY_ENABLED=false and strict ₹0 recurring spend remain unchanged.
+
+
+## Phase 88 — Admin MFA transaction fail-closed handling
+
+- Added a shared authentication transaction commit boundary that attempts rollback and returns a sanitized HTTP 503 on SQLAlchemy commit failure.
+- Admin MFA setup, confirmation, recovery-code regeneration, and disable use the guarded commit path.
+- Session-rotation refresh cookies are deferred until after the transaction commits successfully, preventing clients from receiving a refresh token for an uncommitted session.
+- Added a synthetic regression for commit and rollback failure handling. No Production or Preview database access, deployments, secrets, environment variables, or user data changes.
