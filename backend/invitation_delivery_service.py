@@ -57,7 +57,8 @@ class InvitationDeliveryDispatcher:
         self._lease_seconds = max(5, int(lease_seconds))
         self._batch_limit = max(1, min(int(batch_limit), 100))
         self._stop_event = threading.Event()
-        self._wake_event = threading.Event()
+        self._wake_condition = threading.Condition()
+        self._wake_generation = 0
         self._thread: threading.Thread | None = None
         self._lifecycle_lock = threading.Lock()
 
@@ -66,7 +67,11 @@ class InvitationDeliveryDispatcher:
         return self._thread is not None and self._thread.is_alive()
 
     def wake(self) -> None:
-        self._wake_event.set()
+        # A generation counter preserves a wake that arrives at any point,
+        # including while a delivery batch is running.
+        with self._wake_condition:
+            self._wake_generation += 1
+            self._wake_condition.notify_all()
 
     def _claim(self, session: Session, job_id: uuid.UUID, now) -> bool:
         stale_before = now - timedelta(seconds=self._lease_seconds)
@@ -262,11 +267,20 @@ class InvitationDeliveryDispatcher:
         return summary
 
     def _loop(self) -> None:
+        # Start with a sentinel so the worker performs an initial poll. A
+        # monotonically increasing generation avoids clearing a wake that
+        # races with the boundary between waiting and processing a batch.
+        observed_generation = -1
         while not self._stop_event.is_set():
-            self._wake_event.wait(self._poll_interval)
-            if self._stop_event.is_set():
-                break
-            self._wake_event.clear()
+            with self._wake_condition:
+                self._wake_condition.wait_for(
+                    lambda: self._stop_event.is_set()
+                    or self._wake_generation != observed_generation,
+                    timeout=self._poll_interval,
+                )
+                if self._stop_event.is_set():
+                    break
+                observed_generation = self._wake_generation
             try:
                 self.run_once()
             except Exception as exc:
@@ -279,7 +293,6 @@ class InvitationDeliveryDispatcher:
             if self.is_running:
                 return
             self._stop_event.clear()
-            self._wake_event.clear()
             thread = threading.Thread(
                 target=self._loop,
                 name="invitation-delivery-dispatcher",
@@ -291,7 +304,8 @@ class InvitationDeliveryDispatcher:
     def stop(self, timeout: float = 2.0) -> None:
         with self._lifecycle_lock:
             self._stop_event.set()
-            self._wake_event.set()
+            with self._wake_condition:
+                self._wake_condition.notify_all()
             thread = self._thread
             if thread is None:
                 return
