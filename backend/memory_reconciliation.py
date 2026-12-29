@@ -39,7 +39,6 @@ class MemoryReconciliationPlan:
     def report(self) -> dict[str, Any]:
         """Return a safe summary without exposing memory text."""
         return {
-            "employee_id": self.employee_id,
             "candidate_count": len(self.candidates),
             "duplicate_source_count": len(self.duplicate_source_ids),
             "duplicate_existing_count": len(self.duplicate_existing_ids),
