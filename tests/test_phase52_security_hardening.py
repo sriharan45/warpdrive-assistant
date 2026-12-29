@@ -605,7 +605,7 @@ class TestPhase52SecurityHardening(unittest.TestCase):
             app1.state.chat_rate_limiter = DistributedSlidingWindowLimiter(
                 max_requests=5,
                 window_seconds=60,
-                session_factory_provider=failing_rate_limit_session_factory,
+                session_factory_provider=lambda: failing_rate_limit_session_factory,
                 fallback_in_memory_only_when_unconfigured=False,
             )
             r_chat_db_503 = c1.post("/api/chat/ask", headers=h, json={"question": "Remote days?"})
@@ -617,7 +617,7 @@ class TestPhase52SecurityHardening(unittest.TestCase):
             app1.state.login_rate_limiter = DistributedLoginRateLimiter(
                 max_attempts=5,
                 window_seconds=60,
-                session_factory_provider=failing_rate_limit_session_factory,
+                session_factory_provider=lambda: failing_rate_limit_session_factory,
                 fallback_in_memory_only_when_unconfigured=False,
             )
             r_login_db_503 = c1.post(
