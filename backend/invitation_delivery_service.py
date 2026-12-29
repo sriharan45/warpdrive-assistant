@@ -245,14 +245,19 @@ class InvitationDeliveryDispatcher:
 
         summary = {"checked": len(candidates), "delivered": 0, "failed": 0, "skipped": 0}
         for job_id in candidates:
-            with self._session_factory() as claim_session:
-                if not self._claim(claim_session, job_id, utcnow()):
-                    summary["skipped"] += 1
-                    continue
-            if self._deliver(job_id):
-                summary["delivered"] += 1
-            else:
+            try:
+                with self._session_factory() as claim_session:
+                    if not self._claim(claim_session, job_id, utcnow()):
+                        summary["skipped"] += 1
+                        continue
+                if self._deliver(job_id):
+                    summary["delivered"] += 1
+                else:
+                    summary["failed"] += 1
+            except SQLAlchemyError as exc:
+                # Isolate one job's database outage so later candidates still run.
                 summary["failed"] += 1
+                logger.warning("Invitation delivery job database operation failed: %s", type(exc).__name__)
         return summary
 
     def _loop(self) -> None:

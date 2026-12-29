@@ -273,3 +273,6 @@ No open-source license has been assigned yet. All rights remain with the project
 
 
 - Phase 94: invitation worker state commits fail closed with rollback attempts; failed claims never invoke the provider and failed outcome commits remain recoverable through lease handling.
+
+
+- Phase 95: invitation outbox SQLAlchemy failures are isolated per candidate so one failed job does not abort the rest of the bounded delivery batch.

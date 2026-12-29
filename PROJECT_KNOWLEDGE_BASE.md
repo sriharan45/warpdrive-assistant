@@ -704,3 +704,9 @@ Production `MEMORY_ENABLED=false` remains unchanged. Automated/Preview test data
 
 - Worker state commits use a guarded SQLAlchemy transaction boundary with rollback attempt and sanitized exception-class logging. Failed claim commits do not invoke the provider; failed outcome commits do not report delivery success and leave lease recovery available.
 - Synthetic SQLite coverage injects a claim commit failure and verifies the job remains pending with zero attempts and no lease. No Production/Preview operation, migration, deployment, secret, environment variable, live email, paid service, or user data change.
+
+
+## Phase 95 — Invitation outbox per-job failure isolation
+
+- SQLAlchemy failures during one candidate's claim/delivery lifecycle are logged by exception class and isolated to that job; remaining candidates in the bounded batch continue processing.
+- Synthetic SQLite regression injects a failure on the first of two jobs and verifies the second is delivered. No Production/Preview operation, migration, deployment, secret, environment variable, live email, paid service, or user data change.

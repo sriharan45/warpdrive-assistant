@@ -226,6 +226,48 @@ class TestPhase90InvitationDeliveryOutbox(unittest.TestCase):
             self.assertEqual(job.attempts, 0)
             self.assertIsNone(job.locked_at)
 
+
+    def test_database_failure_for_one_job_does_not_abort_batch(self) -> None:
+        with self.factory() as session:
+            raw, token_hash = generate_secure_token(32)
+            second = Invitation(
+                id=uuid.uuid4(),
+                email="second-batch@phase90.invalid",
+                token_hash=token_hash,
+                invited_by=self.admin_id,
+                expires_at=utcnow() + timedelta(hours=24),
+            )
+            session.add(second)
+            session.flush()
+            session.add(InvitationDeliveryJob(
+                invitation_id=second.id,
+                recipient_email=second.email,
+                invited_by_email="admin@phase90.invalid",
+                encrypted_token=encrypt_invitation_token(raw, key_material=KEY, invitation_id=second.id),
+                status="pending",
+                attempts=0,
+            ))
+            session.commit()
+
+        provider = RecordingProvider()
+        dispatcher = self._dispatcher(provider)
+        original_claim = dispatcher._claim
+        calls = {"count": 0}
+
+        def fail_first_claim(session, job_id, now):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                raise SQLAlchemyError("synthetic isolated job failure")
+            return original_claim(session, job_id, now)
+
+        with patch.object(dispatcher, "_claim", side_effect=fail_first_claim):
+            result = dispatcher.run_once()
+
+        self.assertEqual(result["failed"], 1)
+        self.assertEqual(result["delivered"], 1)
+        self.assertEqual(len(provider.messages), 1)
+        self.assertEqual(calls["count"], 2)
+
     def test_stale_lease_at_retry_ceiling_is_closed_without_delivery(self) -> None:
         provider = RecordingProvider()
         with self.factory() as session:
