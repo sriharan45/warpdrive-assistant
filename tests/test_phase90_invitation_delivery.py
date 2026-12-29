@@ -167,6 +167,8 @@ class TestPhase90InvitationDeliveryOutbox(unittest.TestCase):
         dispatcher = self._dispatcher(provider)
         first = dispatcher.run_once()
         self.assertEqual(first["failed"], 1)
+        first_key = provider.messages[0].idempotency_key
+        self.assertEqual(first_key, str(self.invitation_id))
         with self.factory() as session:
             job = session.scalar(select(InvitationDeliveryJob))
             self.assertEqual(job.status, "failed")
@@ -176,6 +178,7 @@ class TestPhase90InvitationDeliveryOutbox(unittest.TestCase):
             session.commit()
         second = dispatcher.run_once()
         self.assertEqual(second["delivered"], 1)
+        self.assertEqual(provider.messages[1].idempotency_key, first_key)
         with self.factory() as session:
             job = session.scalar(select(InvitationDeliveryJob))
             self.assertEqual(job.status, "delivered")
