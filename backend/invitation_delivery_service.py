@@ -103,6 +103,8 @@ class InvitationDeliveryDispatcher:
         return True
 
     def _deliver(self, job_id: uuid.UUID) -> bool:
+        # Read and validate the payload in a short-lived DB session. Never hold a
+        # connection or transaction open while calling an external delivery provider.
         with self._session_factory() as session:
             job = session.get(InvitationDeliveryJob, job_id)
             if job is None or job.status != "in_progress":
@@ -123,45 +125,76 @@ class InvitationDeliveryDispatcher:
                 session.commit()
                 return False
 
-            try:
-                raw_token = decrypt_invitation_token(
-                    job.encrypted_token,
-                    key_material=self._encryption_key,
-                    invitation_id=job.invitation_id,
-                )
-                message = InvitationDeliveryMessage(
-                    recipient_email=job.recipient_email,
-                    invitation_url=f"{self._frontend_base_url}/invite?token={raw_token}",
-                    expires_at=invitation.expires_at,
-                    invited_by_email=job.invited_by_email,
-                )
-                delivery_result = self._provider.send_invitation(message)
-                if not delivery_result.delivered:
-                    raise RuntimeError("provider_not_delivered")
-            except Exception as exc:
-                attempts = int(job.attempts)
+            encrypted_token = job.encrypted_token
+            invitation_id = job.invitation_id
+            recipient_email = job.recipient_email
+            invited_by_email = job.invited_by_email
+            expires_at = invitation.expires_at
+            claimed_attempts = int(job.attempts)
+            claimed_locked_at = job.locked_at
+
+        try:
+            raw_token = decrypt_invitation_token(
+                encrypted_token,
+                key_material=self._encryption_key,
+                invitation_id=invitation_id,
+            )
+            message = InvitationDeliveryMessage(
+                recipient_email=recipient_email,
+                invitation_url=f"{self._frontend_base_url}/invite?token={raw_token}",
+                expires_at=expires_at,
+                invited_by_email=invited_by_email,
+            )
+            delivery_result = self._provider.send_invitation(message)
+            if not delivery_result.delivered:
+                raise RuntimeError("provider_not_delivered")
+        except Exception as exc:
+            with self._session_factory() as session:
+                job = session.get(InvitationDeliveryJob, job_id)
+                # A recovered lease may already belong to another worker. The
+                # stale worker must not overwrite that worker's newer state.
+                if (
+                    job is None
+                    or job.status != "in_progress"
+                    or int(job.attempts) != claimed_attempts
+                    or job.locked_at != claimed_locked_at
+                ):
+                    return False
+                now = utcnow()
                 job.status = "failed"
                 job.last_error = type(exc).__name__[:80]
                 job.locked_at = None
-                job.updated_at = utcnow()
+                job.updated_at = now
                 job.next_retry_at = (
-                    utcnow() + timedelta(seconds=min(3600, 30 * (2 ** max(0, attempts - 1))))
-                    if attempts < self._max_attempts
+                    now + timedelta(seconds=min(3600, 30 * (2 ** max(0, claimed_attempts - 1))))
+                    if claimed_attempts < self._max_attempts
                     else None
                 )
-                if attempts >= self._max_attempts:
+                if claimed_attempts >= self._max_attempts:
                     job.encrypted_token = ""
                 session.commit()
-                logger.warning("Invitation delivery attempt failed: %s", type(exc).__name__)
-                return False
+            logger.warning("Invitation delivery attempt failed: %s", type(exc).__name__)
+            return False
 
+        with self._session_factory() as session:
+            job = session.get(InvitationDeliveryJob, job_id)
+            # Do not let a worker whose lease was recovered mark another
+            # worker's delivery attempt as complete.
+            if (
+                job is None
+                or job.status != "in_progress"
+                or int(job.attempts) != claimed_attempts
+                or job.locked_at != claimed_locked_at
+            ):
+                return False
+            now = utcnow()
             job.status = "delivered"
-            job.delivered_at = utcnow()
+            job.delivered_at = now
             job.encrypted_token = ""
             job.last_error = None
             job.next_retry_at = None
             job.locked_at = None
-            job.updated_at = utcnow()
+            job.updated_at = now
             session.commit()
             return True
 
