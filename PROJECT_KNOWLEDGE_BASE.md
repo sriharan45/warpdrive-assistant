@@ -550,3 +550,11 @@ Production `MEMORY_ENABLED=false` remains unchanged. Automated/Preview test data
 - Added endpoint-level SQLAlchemy outage regressions for employee email check, employee activation and employee memory list, which consume the shared distributed limiter implementations through distinct application state instances.
 - Tests assert fail-closed HTTP 503, `service_unavailable`, `Cache-Control: no-store`, and absence of simulated database error text. They use only the existing synthetic SQLite test harness.
 - This is test-only; no application runtime code, Production setting/data/schema/secret, Preview resource, or paid plan is changed. Production `MEMORY_ENABLED=false` and ₹0 recurring-spend guardrails remain unchanged.
+
+
+## 15. Phase 79 Admin MFA rate-limiter outage regression — 2026-12-29
+
+- Added a synthetic endpoint-level test for `POST /api/auth/mfa/verify`, which shares the distributed login limiter but uses a distinct MFA challenge path.
+- A valid short-lived challenge token is generated for a synthetic in-memory SQLite Admin fixture; the limiter's factory provider raises a simulated SQLAlchemy error before MFA user/secret verification proceeds.
+- The test requires sanitized HTTP 503, `service_unavailable`, `Cache-Control: no-store`, and no leakage of simulated database error text.
+- Test-only change. No production MFA users/challenges, credentials, data, schema, secrets, or environment settings are touched. Production `MEMORY_ENABLED=false` and the strict ₹0 recurring-cost constraint remain unchanged.
