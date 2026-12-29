@@ -21,9 +21,9 @@
 
 ### Vercel Production frontends
 
-- Admin deployment `dpl_FHSDRCMhcBrHgeUtnhvP4YZqCPWT`: **READY**, code SHA `360830d`, canonical alias returned HTTP 200.
-- Employee deployment `dpl_H6rfN2AZNrGs2ASuoPJgZZS2qD5S`: **READY**, code SHA `360830d`, canonical alias returned HTTP 200.
-- Both frontend CSS assets returned HTTP 200 and contained the expected semantic background/foreground utilities and class-based dark-mode rules.
+- Admin deployment `dpl_FHSDRCMhcBrHgeUtnhvP4YZqCPWT`: **READY** in the 2026-12-29 Vercel API read-back, code SHA `360830d`; its canonical alias returned HTTP 200 in the 2026-12-28 release smoke check.
+- Employee deployment `dpl_H6rfN2AZNrGs2ASuoPJgZZS2qD5S`: **READY** in the 2026-12-29 Vercel API read-back, code SHA `360830d`; its canonical alias returned HTTP 200 in the 2026-12-28 release smoke check.
+- Both frontend CSS assets returned HTTP 200 in the 2026-12-28 smoke check and contained the expected semantic background/foreground utilities and class-based dark-mode rules.
 
 ## Documentation corrections
 
