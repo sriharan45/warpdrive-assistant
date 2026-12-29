@@ -341,7 +341,9 @@ def offboard_employee_permanently(
     if emp is None:
         neon_project_id = None
         neon_deleted = False
-        if delete_neon_project and not dry_run:
+        if not dry_run:
+            # The durable audit record itself proves an admin requested Neon
+            # cleanup earlier; retries must not depend on resending that flag.
             neon_project_id, neon_deleted = _attempt_neon_project_deletion(
                 control_session,
                 employee_id=employee_id,
