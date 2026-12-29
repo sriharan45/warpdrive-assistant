@@ -723,3 +723,11 @@ Production `MEMORY_ENABLED=false` remains unchanged. Automated/Preview test data
 - Phase 99: invitation outbox processing pauses safely when the encryption key is absent or empty; pending jobs are not claimed, provider calls are not made, and retry budgets are preserved until configuration is restored. Synthetic regression covers the no-key case. No Production/Preview operations or configuration changes.
 
 - Phase 100: synthetic regression verifies expired invitations are never delivered; the worker clears encrypted token material and leaves no retry or lease for inactive invitations. No Production/Preview operations or configuration changes.
+
+
+## Phase 101 — Invitation delivery retry-ceiling cleanup
+
+- Added a synthetic SQLite regression for a provider failure on the final allowed invitation-delivery attempt.
+- Verified the job remains failed, the attempt count reaches the configured ceiling, encrypted token material is cleared, and no retry or lease is scheduled.
+- A subsequent dispatcher poll does not reclaim the exhausted job or call the provider again.
+- Test-only change. No Production/Preview database, migration, deployment, secret, environment variable, live email, paid service, or user data change. Production `MEMORY_ENABLED=false` and strict ₹0 recurring spend remain unchanged.
