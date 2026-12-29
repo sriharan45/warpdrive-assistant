@@ -213,6 +213,7 @@ Operational release controls and recovery evidence are documented in:
 - [Phase 75 backend/frontend release split](PHASE75_BACKEND_FRONTEND_RELEASE_SPLIT.md).
 - [Phase 76 rate-limiter session cleanup failure handling](PHASE76_RATE_LIMITER_SESSION_CLOSE.md).
 - [Phase 77 backend release handover refresh](PHASE77_BACKEND_RELEASE_HANDOVER.md).
+- [Phase 78 rate-limiter consumer-route regression](PHASE78_RATE_LIMITER_CONSUMER_COVERAGE.md).
 
 ### Outstanding acceptance items
 
