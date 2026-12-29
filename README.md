@@ -287,3 +287,5 @@ No open-source license has been assigned yet. All rights remain with the project
 - Phase 98: invitation dispatcher wakeups use a condition-backed generation counter, preserving notifications that arrive during active delivery batches and coalescing repeated signals safely. Synthetic regression verifies a wake during a blocked tick triggers the next poll promptly. No Production/Preview operations or configuration changes.
 
 - Phase 99: invitation outbox processing pauses safely when the encryption key is absent or empty; pending jobs are not claimed, provider calls are not made, and retry budgets are preserved until configuration is restored. Synthetic regression covers the no-key case. No Production/Preview operations or configuration changes.
+
+- Phase 100: synthetic regression verifies expired invitations are never delivered; the worker clears encrypted token material and leaves no retry or lease for inactive invitations. No Production/Preview operations or configuration changes.

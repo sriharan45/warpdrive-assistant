@@ -430,6 +430,23 @@ class TestPhase90InvitationDeliveryOutbox(unittest.TestCase):
             self.assertEqual(job.attempts, 2)
             self.assertNotEqual(job.locked_at, None)
 
+    def test_expired_invitation_is_not_delivered(self) -> None:
+        provider = RecordingProvider()
+        with self.factory() as session:
+            invitation = session.get(Invitation, self.invitation_id)
+            invitation.expires_at = utcnow() - timedelta(seconds=1)
+            session.commit()
+
+        result = self._dispatcher(provider).run_once()
+        self.assertEqual(result["delivered"], 0)
+        self.assertEqual(provider.messages, [])
+        with self.factory() as session:
+            job = session.scalar(select(InvitationDeliveryJob))
+            self.assertEqual(job.last_error, "invitation_inactive")
+            self.assertEqual(job.encrypted_token, "")
+            self.assertIsNone(job.next_retry_at)
+            self.assertIsNone(job.locked_at)
+
     def test_revoked_invitation_is_not_delivered(self) -> None:
         provider = RecordingProvider()
         with self.factory() as session:
