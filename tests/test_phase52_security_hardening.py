@@ -1433,5 +1433,72 @@ class TestPhase52SecurityHardening(unittest.TestCase):
                 self.assertIsNone(rows[0].replaced_by_token_id)
 
 
+    def test_17_logout_database_failures_roll_back_and_fail_closed(self) -> None:
+        """Logout lookup and commit failures must not report success or leak DB details."""
+        app = self._build_app()
+        with TestClient(app, raise_server_exceptions=False) as client:
+            for failure_point in ("lookup", "commit"):
+                with self.subTest(failure_point=failure_point):
+                    login_res = client.post(
+                        "/api/auth/login",
+                        json={"email": "alice.p52@warpdrive.invalid", "password": "AliceStrong123"},
+                    )
+                    self.assertEqual(login_res.status_code, 200, login_res.text)
+                    raw_refresh = login_res.cookies.get("warpdrive_refresh_token")
+                    self.assertIsNotNone(raw_refresh)
+                    client.cookies.set("warpdrive_refresh_token", raw_refresh, path="/api/auth")
+
+                    session_factory = self.factory
+                    calls = {"failure": 0, "rollback": 0, "close": 0}
+
+                    class _LogoutFailingSession:
+                        def __init__(self) -> None:
+                            self._session = session_factory()
+
+                        def __getattr__(self, name):
+                            return getattr(self._session, name)
+
+                        def scalar(self, *args, **kwargs):
+                            if failure_point == "lookup" and calls["failure"] == 0:
+                                calls["failure"] += 1
+                                raise SQLAlchemyError("simulated logout lookup database failure")
+                            return self._session.scalar(*args, **kwargs)
+
+                        def commit(self) -> None:
+                            if failure_point == "commit" and calls["failure"] == 0:
+                                calls["failure"] += 1
+                                raise SQLAlchemyError("simulated logout commit database failure")
+                            self._session.commit()
+
+                        def rollback(self) -> None:
+                            calls["rollback"] += 1
+                            self._session.rollback()
+
+                        def close(self) -> None:
+                            calls["close"] += 1
+                            self._session.close()
+
+                    app.state.db_session_factory = lambda: _LogoutFailingSession()
+                    response = client.post("/api/auth/logout", json={})
+
+                    self.assertEqual(response.status_code, 503, response.text)
+                    self.assertEqual(response.headers.get("cache-control"), "no-store")
+                    self.assertEqual(response.json().get("error_code"), "service_unavailable")
+                    self.assertNotIn("simulated logout", response.text)
+                    self.assertNotIn("set-cookie", response.headers)
+                    self.assertEqual(calls["failure"], 1)
+                    self.assertGreaterEqual(calls["rollback"], 1)
+                    self.assertEqual(calls["close"], 1)
+
+                    app.state.db_session_factory = session_factory
+                    with session_factory() as verification_session:
+                        token_hash = hash_token(raw_refresh)
+                        row = verification_session.scalar(
+                            select(RefreshToken).where(RefreshToken.token_hash == token_hash)
+                        )
+                        self.assertIsNotNone(row)
+                        self.assertIsNone(row.revoked_at)
+
+
 if __name__ == "__main__":
     unittest.main()
