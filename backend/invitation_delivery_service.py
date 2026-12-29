@@ -149,6 +149,8 @@ class InvitationDeliveryDispatcher:
                     if attempts < self._max_attempts
                     else None
                 )
+                if attempts >= self._max_attempts:
+                    job.encrypted_token = ""
                 session.commit()
                 logger.warning("Invitation delivery attempt failed: %s", type(exc).__name__)
                 return False
