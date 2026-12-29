@@ -22,7 +22,8 @@ logger = logging.getLogger("tinylm.backend")
 def _commit_or_rollback(session: Session) -> bool:
     """Commit worker state or roll back safely when the database is unavailable."""
     try:
-        return _commit_or_rollback(session)
+        session.commit()
+        return True
     except SQLAlchemyError as exc:
         try:
             session.rollback()
@@ -114,8 +115,7 @@ class InvitationDeliveryDispatcher:
         )
         if int(result.rowcount or 0) != 1:
             return False
-        session.commit()
-        return True
+        return _commit_or_rollback(session)
 
     def _deliver(self, job_id: uuid.UUID) -> bool:
         # Read and validate the payload in a short-lived DB session. Never hold a
