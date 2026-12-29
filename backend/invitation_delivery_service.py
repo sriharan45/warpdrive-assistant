@@ -59,7 +59,7 @@ class InvitationDeliveryDispatcher:
             current is not None
             and current.status == "in_progress"
             and current.locked_at is not None
-            and current.locked_at < stale_before
+            and ensure_utc(current.locked_at) < ensure_utc(stale_before)
             and int(current.attempts) >= self._max_attempts
         ):
             current.status = "failed"
