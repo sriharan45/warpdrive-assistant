@@ -287,6 +287,11 @@ class InvitationDeliveryDispatcher:
         self._stop_event.set()
         self._wake_event.set()
         thread = self._thread
-        if thread is not None and thread.is_alive():
-            thread.join(timeout=timeout)
-        self._thread = None
+        if thread is None:
+            return
+        if thread.is_alive():
+            thread.join(timeout=max(0.0, timeout))
+        # Keep the live thread reference when shutdown times out. Clearing it
+        # would let start() create a second worker while the first still runs.
+        if not thread.is_alive():
+            self._thread = None
