@@ -633,3 +633,11 @@ Production `MEMORY_ENABLED=false` remains unchanged. Automated/Preview test data
 - Replacement refresh cookies are emitted only after successful transaction commit; failed rotation must leave the original token active and no replacement token persisted.
 - Added synthetic SQLite regression coverage for lookup, flush, and commit failures, including no-store headers, sanitized errors, rollback/session closure, and persisted token-state verification.
 - No Production or Preview database access, migrations, deployment, user data, secrets, or environment variables were changed. Production MEMORY_ENABLED=false and strict ₹0 recurring spend remain unchanged.
+
+
+## 21. Phase 86 refresh-token rollback failure regression — 2026-12-29
+
+- Added a synthetic SQLite endpoint regression where refresh-token rotation fails during flush and the route's first rollback attempt also raises SQLAlchemyError.
+- The database dependency's cleanup retry is verified to complete; the endpoint still returns sanitized HTTP 503 / `service_unavailable` / `Cache-Control: no-store`, with no internal database details and no replacement refresh cookie.
+- The original synthetic refresh token remains active and no replacement token is persisted.
+- Test-only change. No Production or Preview database access, migration, deployment, user data, secrets, or environment variables were changed. Production `MEMORY_ENABLED=false` and strict ₹0 recurring spend remain unchanged.
