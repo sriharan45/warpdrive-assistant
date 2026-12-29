@@ -254,6 +254,73 @@ def purge_employee_self_service_data(
     )
 
 
+def _attempt_neon_project_deletion(
+    control_session: Session,
+    *,
+    employee_id: uuid.UUID,
+    neon_client,
+) -> tuple[str | None, bool]:
+    """Retry a durable post-offboarding Neon deletion record without tenant credentials."""
+    deletion_event = control_session.scalar(
+        select(AuditLog)
+        .where(
+            AuditLog.action == "employee.neon_project_deletion",
+            AuditLog.target_id == str(employee_id),
+        )
+        .order_by(AuditLog.created_at.desc())
+    )
+    if deletion_event is None:
+        return None, False
+
+    metadata = dict(deletion_event.metadata_json or {})
+    project_id = str(metadata.get("neon_project_id") or "").strip()
+    if not project_id:
+        return None, False
+    if metadata.get("status") == "completed":
+        return project_id, bool(metadata.get("deleted", False))
+
+    delete_method = getattr(neon_client, "delete_project", None)
+    if not callable(delete_method):
+        return project_id, False
+
+    if metadata.get("status") != "pending":
+        metadata["status"] = "pending"
+        deletion_event.metadata_json = metadata
+        try:
+            control_session.commit()
+        except Exception as exc:
+            control_session.rollback()
+            logger.warning(
+                "Neon project offboarding cleanup remains pending (%s)",
+                type(exc).__name__,
+            )
+            return project_id, False
+
+    try:
+        deleted = bool(delete_method(project_id))
+    except Exception as exc:
+        control_session.rollback()
+        logger.warning(
+            "Neon project offboarding cleanup remains pending (%s)",
+            type(exc).__name__,
+        )
+        return project_id, False
+
+    metadata = dict(deletion_event.metadata_json or {})
+    metadata.update({"status": "completed", "deleted": deleted})
+    deletion_event.metadata_json = metadata
+    try:
+        control_session.commit()
+    except Exception as exc:
+        control_session.rollback()
+        logger.warning(
+            "Neon project deletion completed but audit acknowledgement remains pending (%s)",
+            type(exc).__name__,
+        )
+        return project_id, False
+    return project_id, deleted
+
+
 def offboard_employee_permanently(
     control_session: Session,
     *,
@@ -272,19 +339,54 @@ def offboard_employee_permanently(
         raise ValueError("Permanent employee offboarding applies only to employee accounts.")
 
     if emp is None:
+        neon_project_id = None
+        neon_deleted = False
+        if not dry_run:
+            # The durable audit record itself proves an admin requested Neon
+            # cleanup earlier; retries must not depend on resending that flag.
+            neon_project_id, neon_deleted = _attempt_neon_project_deletion(
+                control_session,
+                employee_id=employee_id,
+                neon_client=neon_client,
+            )
         return DeletionSummary(
             dry_run=dry_run,
             already_deleted=True,
             employee_id=employee_id,
+            neon_project_id=neon_project_id,
+            neon_project_deleted=neon_deleted,
         )
 
-    tenant_counts, neon_project_id = _apply_tenant_step(
-        control_session,
-        employee_id=emp.id,
-        settings=settings,
-        tenant_manager=tenant_manager,
-        dry_run=dry_run,
-    )
+    if dry_run:
+        tenant_counts, neon_project_id = _apply_tenant_step(
+            control_session,
+            employee_id=emp.id,
+            settings=settings,
+            tenant_manager=tenant_manager,
+            dry_run=True,
+        )
+    else:
+        # Stage 1: suspend access durably before touching either database. If a
+        # later tenant/Neon operation fails, the employee remains locked out and
+        # an administrator can safely retry the idempotent offboarding request.
+        emp.is_active = False
+        emp.token_version = int(emp.token_version) + 1
+        control_session.execute(
+            update(RefreshToken)
+            .where(RefreshToken.user_id == emp.id, RefreshToken.revoked_at.is_(None))
+            .values(revoked_at=utcnow())
+        )
+        control_session.commit()
+
+        # Stage 2: purge the isolated tenant database. Failure leaves the
+        # control-plane account suspended; a retry resumes this idempotent step.
+        tenant_counts, neon_project_id = _apply_tenant_step(
+            control_session,
+            employee_id=emp.id,
+            settings=settings,
+            tenant_manager=tenant_manager,
+            dry_run=False,
+        )
 
     usage_count = int(
         control_session.scalar(select(func.count()).select_from(UsageEvent).where(UsageEvent.employee_id == emp.id))
@@ -326,19 +428,10 @@ def offboard_employee_permanently(
             **tenant_counts,
         )
 
-    now = utcnow()
-    emp.is_active = False
-    emp.token_version = int(emp.token_version) + 1
-    control_session.execute(
-        update(RefreshToken)
-        .where(RefreshToken.user_id == emp.id, RefreshToken.revoked_at.is_(None))
-        .values(revoked_at=now)
-    )
-    control_session.flush()
-
+    # Stage 3: record external Neon cleanup for retry. The project is deleted
+    # only after the control-plane purge commits, so a DB failure can never leave
+    # a surviving employee mapping pointing at an already-deleted Neon project.
     neon_deleted = False
-    if delete_neon_project and neon_project_id and neon_client is not None and hasattr(neon_client, "delete_project"):
-        neon_deleted = bool(neon_client.delete_project(neon_project_id))
 
     # Clear legacy central tables if any historical pre-Phase-34 rows belong to this employee.
     legacy_conv_ids = list(
@@ -383,6 +476,20 @@ def offboard_employee_permanently(
                 row.metadata_json = meta
 
     control_session.delete(emp)
+    if neon_project_id:
+        control_session.add(
+            AuditLog(
+                actor_user_id=admin_user.id,
+                action="employee.neon_project_deletion",
+                target_type="user",
+                target_id=str(employee_id),
+                metadata_json={
+                    "neon_project_id": neon_project_id,
+                    "status": "pending" if delete_neon_project else "not_requested",
+                    "deleted": False,
+                },
+            )
+        )
     control_session.add(
         AuditLog(
             actor_user_id=admin_user.id,
@@ -392,12 +499,23 @@ def offboard_employee_permanently(
             metadata_json=sanitize_audit_metadata(
                 {
                     "neon_project_deleted": neon_deleted,
+                    "neon_project_delete_requested": bool(delete_neon_project),
                     **tenant_counts,
                 }
             ),
         )
     )
     control_session.commit()
+
+    # The control-plane deletion is now durable. Neon failure is recorded as a
+    # retryable pending task; repeating this endpoint retries it even though the
+    # employee account and tenant mapping have already been removed.
+    if delete_neon_project and neon_project_id:
+        _, neon_deleted = _attempt_neon_project_deletion(
+            control_session,
+            employee_id=employee_id,
+            neon_client=neon_client,
+        )
 
     return DeletionSummary(
         dry_run=False,
