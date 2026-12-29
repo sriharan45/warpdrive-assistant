@@ -1086,5 +1086,77 @@ class TestPhase52SecurityHardening(unittest.TestCase):
             self.assertNotIn("simulated MFA rate limiter database outage", response.text)
 
 
+    def test_12_rate_limiter_rollback_failure_still_fails_closed(self) -> None:
+        """Rollback cleanup errors must not mask the sanitized fail-closed response."""
+        app = self._build_app()
+        with TestClient(app) as client:
+            login_res = client.post(
+                "/api/auth/login",
+                json={"email": "alice.p52@warpdrive.invalid", "password": "AliceStrong123"},
+            )
+            self.assertEqual(login_res.status_code, 200, login_res.text)
+            headers = {"Authorization": f"Bearer {login_res.json()['access_token']}"}
+
+            session_factory = self.factory
+            calls = {"rollback": 0, "close": 0}
+
+            class _RollbackFailingSession:
+                def __init__(self) -> None:
+                    self._session = session_factory()
+
+                def __getattr__(self, name):
+                    return getattr(self._session, name)
+
+                def execute(self, *args, **kwargs):
+                    raise SQLAlchemyError("simulated rate limiter query failure")
+
+                def rollback(self) -> None:
+                    calls["rollback"] += 1
+                    raise SQLAlchemyError("simulated rollback cleanup failure")
+
+                def close(self) -> None:
+                    calls["close"] += 1
+                    self._session.close()
+
+            def failing_factory_provider():
+                return lambda: _RollbackFailingSession()
+
+            app.state.chat_rate_limiter = DistributedSlidingWindowLimiter(
+                max_requests=5,
+                window_seconds=60,
+                session_factory_provider=failing_factory_provider,
+                fallback_in_memory_only_when_unconfigured=False,
+            )
+            chat_res = client.post(
+                "/api/chat/ask",
+                headers=headers,
+                json={"question": "What is the remote work policy?"},
+            )
+            self.assertEqual(chat_res.status_code, 503)
+            self.assertEqual(chat_res.headers.get("cache-control"), "no-store")
+            self.assertEqual(chat_res.json().get("error_code"), "service_unavailable")
+            self.assertNotIn("simulated rate limiter query failure", chat_res.text)
+            self.assertNotIn("simulated rollback cleanup failure", chat_res.text)
+
+            app.state.login_rate_limiter = DistributedLoginRateLimiter(
+                max_attempts=5,
+                window_seconds=60,
+                session_factory_provider=failing_factory_provider,
+                fallback_in_memory_only_when_unconfigured=False,
+            )
+            login_retry_res = client.post(
+                "/api/auth/login",
+                json={"email": "alice.p52@warpdrive.invalid", "password": "AliceStrong123"},
+            )
+            self.assertEqual(login_retry_res.status_code, 503)
+            self.assertEqual(login_retry_res.headers.get("cache-control"), "no-store")
+            self.assertEqual(login_retry_res.json().get("error_code"), "service_unavailable")
+            self.assertNotIn("simulated rate limiter query failure", login_retry_res.text)
+            self.assertNotIn("simulated rollback cleanup failure", login_retry_res.text)
+
+            self.assertEqual(calls["rollback"], 2)
+            self.assertEqual(calls["close"], 2)
+
+
 if __name__ == "__main__":
     unittest.main()
