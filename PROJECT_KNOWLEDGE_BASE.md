@@ -691,3 +691,10 @@ Production `MEMORY_ENABLED=false` remains unchanged. Automated/Preview test data
 - Decryption retains compatibility with existing v1 outbox tokens encrypted using the former shared derivation, so pending jobs are not stranded during rollout.
 - Synthetic tests cover the v2 prefix, round-trip, invitation-bound authentication, and legacy v1 decryption. No migration is required because the encrypted-token field already stores a versioned prefix.
 - The existing master secret fallback remains unchanged in this phase; rotating TENANT_SECRET_ENCRYPTION_KEY still requires a separately planned key-rotation procedure for pending outbox jobs and tenant credentials. No Production/Preview operations or secret changes are made.
+
+
+## Phase 93 — Invitation delivery idempotency contract
+
+- Invitation provider messages now carry a stable idempotency key derived from the invitation UUID. The key remains identical across delivery retries, allowing a future provider integration to pass it through its supported idempotency header/API.
+- Synthetic SQLite coverage verifies retry attempts reuse the same key. The development provider does not claim external deduplication; delivery remains at-least-once unless a future provider explicitly honors idempotency keys.
+- No live email, paid provider, Production/Preview database, migration, deployment, secret, environment variable, or user data change.
