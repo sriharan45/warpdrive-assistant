@@ -710,3 +710,6 @@ Production `MEMORY_ENABLED=false` remains unchanged. Automated/Preview test data
 
 - SQLAlchemy failures during one candidate's claim/delivery lifecycle are logged by exception class and isolated to that job; remaining candidates in the bounded batch continue processing.
 - Synthetic SQLite regression injects a failure on the first of two jobs and verifies the second is delivered. No Production/Preview operation, migration, deployment, secret, environment variable, live email, paid service, or user data change.
+
+
+- Phase 96: invitation delivery worker shutdown retains a live thread reference when bounded join times out, preventing a subsequent start from creating a duplicate worker. Synthetic regression verifies timeout, no duplicate start, and eventual cleanup. No Production/Preview operation or configuration change.
