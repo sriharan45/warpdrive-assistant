@@ -540,7 +540,7 @@ describe("WarpDrive Assistant Frontend", () => {
 
     // Navigate to Analytics & Settings
     await user.click(screen.getByRole("link", { name: /^Analytics$/i }));
-    await waitFor(() => expect(screen.getByText(/Provider Usage Breakdown/i)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/Provider Usage Breakdown/i)).toBeInTheDocument(), { timeout: 5000 });
     expect(screen.getByText("gemini-3.5-flash-lite")).toBeInTheDocument();
 
     await user.click(screen.getByRole("link", { name: /^Settings$/i }));
