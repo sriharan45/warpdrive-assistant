@@ -171,6 +171,23 @@ class TestPhase90InvitationDeliveryOutbox(unittest.TestCase):
         negative = self._dispatcher(RecordingProvider(report_not_delivered=True)).run_once()
         self.assertEqual(negative["failed"], 1)
 
+    def test_stale_lease_at_retry_ceiling_is_closed_without_delivery(self) -> None:
+        provider = RecordingProvider()
+        with self.factory() as session:
+            job = session.scalar(select(InvitationDeliveryJob))
+            job.status = "in_progress"
+            job.attempts = 5
+            job.locked_at = utcnow() - timedelta(hours=1)
+            session.commit()
+        result = self._dispatcher(provider).run_once()
+        self.assertEqual(result["delivered"], 0)
+        self.assertEqual(provider.messages, [])
+        with self.factory() as session:
+            job = session.scalar(select(InvitationDeliveryJob))
+            self.assertEqual(job.status, "failed")
+            self.assertEqual(job.last_error, "attempts_exhausted")
+            self.assertEqual(job.encrypted_token, "")
+
     def test_revoked_invitation_is_not_delivered(self) -> None:
         provider = RecordingProvider()
         with self.factory() as session:
