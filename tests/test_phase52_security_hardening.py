@@ -963,7 +963,8 @@ class TestPhase52SecurityHardening(unittest.TestCase):
                 tenant_manager=None,
                 neon_client=neon_client,
                 dry_run=False,
-                delete_neon_project=True,
+                # A retry of an existing pending task must not need this flag again.
+                delete_neon_project=False,
             )
             self.assertTrue(result.already_deleted)
             self.assertTrue(result.neon_project_deleted)
