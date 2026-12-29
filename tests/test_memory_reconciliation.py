@@ -31,6 +31,18 @@ class TestMemoryReconciliationPlan(unittest.TestCase):
         self.assertNotIn("concise written updates", str(plan.report()))
         self.assertNotIn(self.employee_a, str(plan.report()))
 
+    def test_plan_repr_does_not_expose_memory_content_or_employee_id(self) -> None:
+        sensitive_fact = "Private employee preference: confidential-demo-value"
+        plan = plan_memory_reconciliation(
+            employee_id=self.employee_a,
+            source_records=[self.record(sensitive_fact)],
+            existing_records=[],
+        )
+        rendered = repr(plan)
+        self.assertNotIn(sensitive_fact, rendered)
+        self.assertNotIn(self.employee_a, rendered)
+        self.assertNotIn(sensitive_fact, repr(plan.candidates[0]))
+
     def test_existing_exact_duplicate_is_skipped_case_insensitively(self) -> None:
         plan = plan_memory_reconciliation(
             employee_id=self.employee_a,
