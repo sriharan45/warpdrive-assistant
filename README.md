@@ -220,6 +220,7 @@ Operational release controls and recovery evidence are documented in:
 - [Phase 82 release and acceptance synchronization](PHASE82_RELEASE_ACCEPTANCE_SYNC.md).
 - [Phase 83 rate-limiter flush failure regression](PHASE83_RATE_LIMITER_FLUSH_FAILURE.md).
 - [Phase 84 Phase 83 release evidence synchronization](PHASE84_PHASE83_RELEASE_SYNC.md).
+- [Phase 85 rate-limiter log redaction regression](PHASE85_RATE_LIMITER_LOG_REDACTION.md).
 
 ### Outstanding acceptance items
 
