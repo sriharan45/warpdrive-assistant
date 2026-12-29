@@ -257,3 +257,5 @@ This project is developed as a personal learning and engineering exercise to exp
 ## License
 
 No open-source license has been assigned yet. All rights remain with the project author unless a license is added.
+
+- Phase 88: Admin MFA transaction commits fail closed with sanitized service-unavailable responses; rotated refresh cookies are emitted only after successful commit.
