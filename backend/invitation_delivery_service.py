@@ -59,6 +59,7 @@ class InvitationDeliveryDispatcher:
         self._stop_event = threading.Event()
         self._wake_event = threading.Event()
         self._thread: threading.Thread | None = None
+        self._lifecycle_lock = threading.Lock()
 
     @property
     def is_running(self) -> bool:
@@ -272,26 +273,31 @@ class InvitationDeliveryDispatcher:
                 logger.warning("Invitation delivery dispatcher tick failed: %s", type(exc).__name__)
 
     def start(self) -> None:
-        if self.is_running:
-            return
-        self._stop_event.clear()
-        self._wake_event.clear()
-        self._thread = threading.Thread(
-            target=self._loop,
-            name="invitation-delivery-dispatcher",
-            daemon=True,
-        )
-        self._thread.start()
+        # Serialize lifecycle transitions: simultaneous callers must not both
+        # observe an absent/dead worker and create separate dispatcher threads.
+        with self._lifecycle_lock:
+            if self.is_running:
+                return
+            self._stop_event.clear()
+            self._wake_event.clear()
+            thread = threading.Thread(
+                target=self._loop,
+                name="invitation-delivery-dispatcher",
+                daemon=True,
+            )
+            self._thread = thread
+            thread.start()
 
     def stop(self, timeout: float = 2.0) -> None:
-        self._stop_event.set()
-        self._wake_event.set()
-        thread = self._thread
-        if thread is None:
-            return
-        if thread.is_alive():
-            thread.join(timeout=max(0.0, timeout))
-        # Keep the live thread reference when shutdown times out. Clearing it
-        # would let start() create a second worker while the first still runs.
-        if not thread.is_alive():
-            self._thread = None
+        with self._lifecycle_lock:
+            self._stop_event.set()
+            self._wake_event.set()
+            thread = self._thread
+            if thread is None:
+                return
+            if thread.is_alive():
+                thread.join(timeout=max(0.0, timeout))
+            # Keep the live thread reference when shutdown times out. Clearing
+            # it would let start() create a second worker while the first runs.
+            if not thread.is_alive():
+                self._thread = None
