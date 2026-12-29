@@ -120,7 +120,9 @@ class InvitationDeliveryDispatcher:
                     expires_at=invitation.expires_at,
                     invited_by_email=job.invited_by_email,
                 )
-                self._provider.send_invitation(message)
+                delivery_result = self._provider.send_invitation(message)
+                if not delivery_result.delivered:
+                    raise RuntimeError("provider_not_delivered")
             except Exception as exc:
                 attempts = int(job.attempts)
                 job.status = "failed"
