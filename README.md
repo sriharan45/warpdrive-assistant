@@ -192,11 +192,11 @@ Historical test reports are snapshots of the tests executed at the time; they ar
 
 The provider state below was rechecked on **2026-12-29**. A healthy deployment does not by itself mean that all human acceptance checks are complete.
 
-- **Backend / Render Production:** [Production API](https://warpdrive-assistant.onrender.com). Service `warpdrive-assistant` deploys from `master`, remains on the Free plan, and uses `/health/live`. Phase 74 deployment `dep-dcpkc5q9lscs73eg4u8g` is **Live** on backend commit `3e183dff69fa4e210f4c6cb03ac3874f8ac7020e` (2026-12-29); the new instance completed startup and Render logs show `/health/live` returning HTTP 200.
+- **Backend / Render Production:** [Production API](https://warpdrive-assistant.onrender.com). Service `warpdrive-assistant` deploys from `master`, remains on the Free plan, and uses `/health/live`. Phase 76 deployment `dep-dcpkjv7b9u1s738jolr0` is **Live** on backend commit `945237e2209032512b9b6509b9fbc0005f7b3794` (2026-12-29); the new instance completed startup and Render logs show `/health/live` returning HTTP 200.
 - **Admin portal / Vercel:** [Admin Production Portal](https://warpdrive-assistant-frontend.vercel.app). Production deployment `dpl_FHSDRCMhcBrHgeUtnhvP4YZqCPWT` is **READY** on application-code commit `360830d82df3575d95d45cb3bb75bc8e50494b9d`.
 - **Employee portal / Vercel:** [Employee Production Portal](https://warpdrive-assistant-web.vercel.app). Production deployment `dpl_H6rfN2AZNrGs2ASuoPJgZZS2qD5S` is **READY** on the same application-code commit.
 - **Frontend verification:** Both canonical Production aliases and their CSS assets returned HTTP 200 in the 2026-12-28 release smoke check; the 2026-12-29 Vercel API read-back still reports both deployments **READY**. The CSS includes the expected Tailwind semantic background/foreground utilities and class-based dark-mode rules.
-- **Code versus documentation revisions:** Phase 74 (`3e183df`) is the latest backend application-code release, adding fail-closed handling for rate-limiter session acquisition errors. Phases 69–73 were documentation/test-only. Phase 68 (`360830d`) remains the latest Vercel Admin/Employee frontend release; both frontend Production deployments remain READY on that SHA. Render's Phase 74 backend deployment is Live on `3e183df`.
+- **Code versus documentation revisions:** Phase 76 (`945237e`) is the latest backend application-code release. Phases 74 and 76 harden the distributed rate limiter so SQLAlchemy failures during provider lookup, Session acquisition, and Session cleanup return sanitized HTTP 503 responses. Phase 75 is documentation-only. Phase 68 (`360830d`) remains the latest Vercel Admin/Employee frontend release; both frontend Production deployments remain READY on that SHA. Render's Phase 76 backend deployment is Live on `945237e`.
 - **Data architecture:** Neon PostgreSQL hosts the control plane and physically separate employee tenant databases. Automated and Preview acceptance work must continue to use synthetic identities and data.
 - **Production memory:** Employee memory remains explicitly disabled (`MEMORY_ENABLED=false`); do not enable it without a separate privacy, retention, and product-acceptance decision.
 - **Preview access:** Vercel Authentication protects Preview deployments. The separate Render Preview service (`warpdrive-assistant-preview`) is on `master` with Auto-Deploy disabled; its last Live deployment remains Phase 56 commit `1f235199`. Its environment key inventory includes `DATABASE_URL`, `NEON_API_KEY`, and `GEMINI_API_KEY`, but values are hidden, so the actual `DATABASE_URL` target has not been independently verified as Preview-only. Do not manually deploy or run provisioning tests until an authorized operator confirms in the Render Dashboard that it points to the dedicated Preview Neon branch/database. Production aliases are publicly reachable, while application-level Admin/Employee authentication protects privileged routes and APIs.
@@ -211,6 +211,8 @@ Operational release controls and recovery evidence are documented in:
 - [Phase 73 acceptance backlog refresh](PHASE73_ACCEPTANCE_BACKLOG_REFRESH.md).
 - [Phase 74 rate-limiter acquisition failure hardening](PHASE74_RATE_LIMITER_ACQUISITION_FAILURES.md).
 - [Phase 75 backend/frontend release split](PHASE75_BACKEND_FRONTEND_RELEASE_SPLIT.md).
+- [Phase 76 rate-limiter session cleanup failure handling](PHASE76_RATE_LIMITER_SESSION_CLOSE.md).
+- [Phase 77 backend release handover refresh](PHASE77_BACKEND_RELEASE_HANDOVER.md).
 
 ### Outstanding acceptance items
 
