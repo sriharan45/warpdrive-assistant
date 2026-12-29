@@ -1239,5 +1239,64 @@ class TestPhase52SecurityHardening(unittest.TestCase):
                 self.assertEqual(int(persisted or 0), 0)
 
 
+    def test_14_rate_limiter_flush_failure_fails_closed(self) -> None:
+        """Login limiter flush errors must fail closed and roll back the pending event."""
+        app = self._build_app()
+        with TestClient(app) as client:
+            session_factory = self.factory
+            calls = {"flush": 0, "rollback": 0, "close": 0}
+
+            class _FlushFailingSession:
+                def __init__(self) -> None:
+                    self._session = session_factory()
+
+                def __getattr__(self, name):
+                    return getattr(self._session, name)
+
+                def flush(self) -> None:
+                    calls["flush"] += 1
+                    raise SQLAlchemyError("simulated rate limiter flush failure")
+
+                def rollback(self) -> None:
+                    calls["rollback"] += 1
+                    self._session.rollback()
+
+                def close(self) -> None:
+                    calls["close"] += 1
+                    self._session.close()
+
+            def failing_factory_provider():
+                return lambda: _FlushFailingSession()
+
+            app.state.login_rate_limiter = DistributedLoginRateLimiter(
+                max_attempts=5,
+                window_seconds=300,
+                session_factory_provider=failing_factory_provider,
+                fallback_in_memory_only_when_unconfigured=False,
+            )
+            response = client.post(
+                "/api/auth/login",
+                json={"email": "alice.p52@warpdrive.invalid", "password": "IncorrectSyntheticPassword"},
+            )
+            self.assertEqual(response.status_code, 503)
+            self.assertEqual(response.headers.get("cache-control"), "no-store")
+            self.assertEqual(response.json().get("error_code"), "service_unavailable")
+            self.assertNotIn("simulated rate limiter flush failure", response.text)
+
+            # is_blocked opens/closes one read-only Session; record_failure opens
+            # a second Session, whose pending event is rolled back after flush fails.
+            self.assertEqual(calls["flush"], 1)
+            self.assertEqual(calls["rollback"], 1)
+            self.assertEqual(calls["close"], 2)
+
+            with session_factory() as verification_session:
+                persisted = verification_session.scalar(
+                    select(func.count())
+                    .select_from(SecurityRateLimitEvent)
+                    .where(SecurityRateLimitEvent.bucket_key.like("%|alice.p52@warpdrive.invalid"))
+                )
+                self.assertEqual(int(persisted or 0), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

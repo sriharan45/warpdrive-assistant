@@ -218,6 +218,7 @@ Operational release controls and recovery evidence are documented in:
 - [Phase 80 rate-limiter rollback failure regression](PHASE80_RATE_LIMITER_ROLLBACK_FAILURE.md).
 - [Phase 81 rate-limiter transaction commit failure regression](PHASE81_RATE_LIMITER_COMMIT_FAILURE.md).
 - [Phase 82 release and acceptance synchronization](PHASE82_RELEASE_ACCEPTANCE_SYNC.md).
+- [Phase 83 rate-limiter flush failure regression](PHASE83_RATE_LIMITER_FLUSH_FAILURE.md).
 
 ### Outstanding acceptance items
 
