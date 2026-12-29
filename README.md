@@ -289,3 +289,5 @@ No open-source license has been assigned yet. All rights remain with the project
 - Phase 99: invitation outbox processing pauses safely when the encryption key is absent or empty; pending jobs are not claimed, provider calls are not made, and retry budgets are preserved until configuration is restored. Synthetic regression covers the no-key case. No Production/Preview operations or configuration changes.
 
 - Phase 100: synthetic regression verifies expired invitations are never delivered; the worker clears encrypted token material and leaves no retry or lease for inactive invitations. No Production/Preview operations or configuration changes.
+
+- Phase 101: synthetic SQLite regression verifies a provider failure at the configured retry ceiling clears encrypted invitation-token material, schedules no retry or lease, and is not claimed again. No Production/Preview operations or configuration changes.
