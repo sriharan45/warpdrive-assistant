@@ -853,7 +853,7 @@ class TestPhase52SecurityHardening(unittest.TestCase):
                         session,
                         employee_id=employee.id,
                         admin_user=admin,
-                        settings=self._build_app().state.settings if False else BackendSettings(
+                        settings=BackendSettings(
                             database_url=self.db_url,
                             jwt_secret=self.jwt_secret,
                             tenant_secret_encryption_key=TEST_TENANT_ENCRYPTION_KEY,
