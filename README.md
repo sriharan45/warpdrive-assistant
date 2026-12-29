@@ -291,3 +291,8 @@ No open-source license has been assigned yet. All rights remain with the project
 - Phase 100: synthetic regression verifies expired invitations are never delivered; the worker clears encrypted token material and leaves no retry or lease for inactive invitations. No Production/Preview operations or configuration changes.
 
 - Phase 101: synthetic SQLite regression verifies a provider failure at the configured retry ceiling clears encrypted invitation-token material, schedules no retry or lease, and is not claimed again. No Production/Preview operations or configuration changes.
+
+
+## Final security audit
+
+- Added synthetic regression coverage proving rate-limiter database and rollback exception details are excluded from API responses and application logs; only exception class names are logged. No Production/Preview operations or configuration changes.
