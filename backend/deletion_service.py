@@ -278,13 +278,36 @@ def offboard_employee_permanently(
             employee_id=employee_id,
         )
 
-    tenant_counts, neon_project_id = _apply_tenant_step(
-        control_session,
-        employee_id=emp.id,
-        settings=settings,
-        tenant_manager=tenant_manager,
-        dry_run=dry_run,
-    )
+    if dry_run:
+        tenant_counts, neon_project_id = _apply_tenant_step(
+            control_session,
+            employee_id=emp.id,
+            settings=settings,
+            tenant_manager=tenant_manager,
+            dry_run=True,
+        )
+    else:
+        # Stage 1: suspend access durably before touching either database. If a
+        # later tenant/Neon operation fails, the employee remains locked out and
+        # an administrator can safely retry the idempotent offboarding request.
+        emp.is_active = False
+        emp.token_version = int(emp.token_version) + 1
+        control_session.execute(
+            update(RefreshToken)
+            .where(RefreshToken.user_id == emp.id, RefreshToken.revoked_at.is_(None))
+            .values(revoked_at=utcnow())
+        )
+        control_session.commit()
+
+        # Stage 2: purge the isolated tenant database. Failure leaves the
+        # control-plane account suspended; a retry resumes this idempotent step.
+        tenant_counts, neon_project_id = _apply_tenant_step(
+            control_session,
+            employee_id=emp.id,
+            settings=settings,
+            tenant_manager=tenant_manager,
+            dry_run=False,
+        )
 
     usage_count = int(
         control_session.scalar(select(func.count()).select_from(UsageEvent).where(UsageEvent.employee_id == emp.id))
@@ -326,16 +349,8 @@ def offboard_employee_permanently(
             **tenant_counts,
         )
 
-    now = utcnow()
-    emp.is_active = False
-    emp.token_version = int(emp.token_version) + 1
-    control_session.execute(
-        update(RefreshToken)
-        .where(RefreshToken.user_id == emp.id, RefreshToken.revoked_at.is_(None))
-        .values(revoked_at=now)
-    )
-    control_session.flush()
-
+    # Stage 3: optionally decommission the isolated Neon project only after
+    # tenant data purge succeeded. The account is already durably suspended.
     neon_deleted = False
     if delete_neon_project and neon_project_id and neon_client is not None and hasattr(neon_client, "delete_project"):
         neon_deleted = bool(neon_client.delete_project(neon_project_id))
