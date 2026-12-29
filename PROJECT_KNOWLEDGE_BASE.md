@@ -600,3 +600,28 @@ Production `MEMORY_ENABLED=false` remains unchanged. Automated/Preview test data
 - The test verifies `POST /api/auth/login` returns sanitized HTTP 503 / `service_unavailable` / `Cache-Control: no-store`, does not expose the simulated DB error, attempts rollback, and closes both the preliminary `is_blocked` Session and the failed `record_failure` Session.
 - The pending limiter event is checked after the request to confirm it was not persisted after flush failure.
 - Test-only change using the existing synthetic SQLite fixture. No runtime code, Production identities/data/schema/secrets/environment, Preview deployment, or paid services are changed. Production `MEMORY_ENABLED=false` and strict ₹0 recurring spend remain unchanged.
+
+
+## 19. Phase 83 flush-failure release and current production state — 2026-12-29
+
+### 19.1 Phase 83 merge and regression
+
+- Phase 83 PR #80 merged into protected `master` as `5c1c0b2414db061ae86e0d6bcf2aecc2a708cca0`.
+- The new synthetic regression forces `Session.flush()` to raise SQLAlchemyError while the login limiter records an intentionally failed login attempt for the in-memory SQLite Alice fixture.
+- The endpoint returns sanitized HTTP 503 / `service_unavailable` / `Cache-Control: no-store`; internal DB error text is absent; rollback is attempted; both the read-only `is_blocked` Session and failed `record_failure` Session are closed; and no failed-attempt event persists.
+- All five post-merge master checks passed: product quality gate, Python CodeQL, JavaScript/TypeScript CodeQL, npm audit, pip-audit and Bandit.
+- Render Production deployment `dep-dcpl8v49v7es73f2j3ug` reached **Live** on Phase 83 master. The replacement instance logged application startup complete, Uvicorn running, and `/health/live` HTTP 200.
+
+### 19.2 Current runtime/source split
+
+- Latest runtime backend application-code change remains Phase 76 commit `945237e2209032512b9b6509b9fbc0005f7b3794`. Phases 77–83 are documentation and regression tests only.
+- Current Render master deployment is Phase 83 `5c1c0b2`, with Phase 76 runtime source plus subsequent test/documentation files.
+- Admin and Employee Vercel Production builds remain on Phase 68 SHA `360830d82df3575d95d45cb3bb75bc8e50494b9d`; Phases 77–83 changed no frontend source.
+
+### 19.3 Acceptance and guardrails
+
+- Preview live acceptance remains blocked until an authorized operator verifies the separate Preview Render service's hidden `DATABASE_URL` targets the dedicated Preview Neon database/branch.
+- An existing Employee must perform their own Production sign-in, first grounded interaction and sign-out; do not collect their credentials or create a Production test user.
+- The optional live Production cross-tenant negative probe remains unperformed pending an authorized non-invasive test plan.
+- The recorded temporary-memory cleanup check remains after `2027-01-20T13:41:40Z` (2027-01-20 19:11:40 IST), only if the row still exists and access is authorized.
+- Portable encrypted `pg_dump` remains deferred. Production `MEMORY_ENABLED=false` and strict ₹0 recurring spend remain unchanged; keep automated tests synthetic-only.
