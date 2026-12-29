@@ -641,3 +641,11 @@ Production `MEMORY_ENABLED=false` remains unchanged. Automated/Preview test data
 - The database dependency's cleanup retry is verified to complete; the endpoint still returns sanitized HTTP 503 / `service_unavailable` / `Cache-Control: no-store`, with no internal database details and no replacement refresh cookie.
 - The original synthetic refresh token remains active and no replacement token is persisted.
 - Test-only change. No Production or Preview database access, migration, deployment, user data, secrets, or environment variables were changed. Production `MEMORY_ENABLED=false` and strict ₹0 recurring spend remain unchanged.
+
+
+## 22. Phase 87 logout database failure handling — 2026-12-29
+
+- Hardened POST /api/auth/logout so SQLAlchemy failures during refresh-token lookup, audit persistence, or revocation commit trigger a rollback attempt and a sanitized HTTP 503 response.
+- The endpoint does not report successful logout or clear the browser cookie when database revocation cannot be confirmed.
+- Added synthetic SQLite regressions for lookup and commit failures, checking no-store headers, sanitized errors, rollback/session cleanup, absence of a replacement/clearing cookie, and preservation of the original token state.
+- No Production or Preview database access, migrations, deployments, user data, secrets, or environment variables were changed. Production MEMORY_ENABLED=false and strict ₹0 recurring spend remain unchanged.
