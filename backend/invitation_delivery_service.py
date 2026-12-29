@@ -8,6 +8,7 @@ from typing import Callable
 import uuid
 
 from sqlalchemy import or_, select, update
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.email_service import InvitationDeliveryMessage, InvitationDeliveryProvider
@@ -16,6 +17,20 @@ from backend.security import ensure_utc
 from backend.tenant_crypto import decrypt_invitation_token
 
 logger = logging.getLogger("tinylm.backend")
+
+
+def _commit_or_rollback(session: Session) -> bool:
+    """Commit worker state or roll back safely when the database is unavailable."""
+    try:
+        session.commit()
+        return True
+    except SQLAlchemyError as exc:
+        try:
+            session.rollback()
+        except SQLAlchemyError:
+            pass
+        logger.warning("Invitation delivery state commit failed: %s", type(exc).__name__)
+        return False
 
 
 class InvitationDeliveryDispatcher:
@@ -67,7 +82,8 @@ class InvitationDeliveryDispatcher:
             current.locked_at = None
             current.next_retry_at = None
             current.updated_at = now
-            session.commit()
+            if not _commit_or_rollback(session):
+                return False
             return False
         result = session.execute(
             update(InvitationDeliveryJob)
@@ -99,8 +115,7 @@ class InvitationDeliveryDispatcher:
         )
         if int(result.rowcount or 0) != 1:
             return False
-        session.commit()
-        return True
+        return _commit_or_rollback(session)
 
     def _deliver(self, job_id: uuid.UUID) -> bool:
         # Read and validate the payload in a short-lived DB session. Never hold a
@@ -122,7 +137,8 @@ class InvitationDeliveryDispatcher:
                 job.next_retry_at = None
                 job.locked_at = None
                 job.updated_at = utcnow()
-                session.commit()
+                if not _commit_or_rollback(session):
+                    return False
                 return False
 
             encrypted_token = job.encrypted_token
@@ -175,7 +191,8 @@ class InvitationDeliveryDispatcher:
                 )
                 if claimed_attempts >= self._max_attempts:
                     job.encrypted_token = ""
-                session.commit()
+                if not _commit_or_rollback(session):
+                    return False
             logger.warning("Invitation delivery attempt failed: %s", type(exc).__name__)
             return False
 
@@ -198,8 +215,7 @@ class InvitationDeliveryDispatcher:
             job.next_retry_at = None
             job.locked_at = None
             job.updated_at = now
-            session.commit()
-            return True
+            return _commit_or_rollback(session)
 
     def run_once(self) -> dict[str, int]:
         now = utcnow()

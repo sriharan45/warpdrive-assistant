@@ -698,3 +698,9 @@ Production `MEMORY_ENABLED=false` remains unchanged. Automated/Preview test data
 - Invitation provider messages now carry a stable idempotency key derived from the invitation UUID. The key remains identical across delivery retries, allowing a future provider integration to pass it through its supported idempotency header/API.
 - Synthetic SQLite coverage verifies retry attempts reuse the same key. The development provider does not claim external deduplication; delivery remains at-least-once unless a future provider explicitly honors idempotency keys.
 - No live email, paid provider, Production/Preview database, migration, deployment, secret, environment variable, or user data change.
+
+
+## Phase 94 — Invitation worker transaction fail-closed handling
+
+- Worker state commits use a guarded SQLAlchemy transaction boundary with rollback attempt and sanitized exception-class logging. Failed claim commits do not invoke the provider; failed outcome commits do not report delivery success and leave lease recovery available.
+- Synthetic SQLite coverage injects a claim commit failure and verifies the job remains pending with zero attempts and no lease. No Production/Preview operation, migration, deployment, secret, environment variable, live email, paid service, or user data change.

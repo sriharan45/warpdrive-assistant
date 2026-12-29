@@ -270,3 +270,6 @@ No open-source license has been assigned yet. All rights remain with the project
 
 
 - Phase 93: invitation delivery messages carry a stable invitation-scoped idempotency key across retries; external providers can forward it to suppress duplicate sends where supported. At-least-once semantics remain.
+
+
+- Phase 94: invitation worker state commits fail closed with rollback attempts; failed claims never invoke the provider and failed outcome commits remain recoverable through lease handling.

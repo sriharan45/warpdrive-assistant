@@ -12,6 +12,9 @@ import uuid
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
+from unittest.mock import patch
+from sqlalchemy.orm import Session
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from backend.database import create_db_engine, create_session_factory
@@ -207,6 +210,21 @@ class TestPhase90InvitationDeliveryOutbox(unittest.TestCase):
             session.commit()
         negative = self._dispatcher(RecordingProvider(report_not_delivered=True)).run_once()
         self.assertEqual(negative["failed"], 1)
+
+
+    def test_claim_commit_failure_rolls_back_and_leaves_job_pending(self) -> None:
+        dispatcher = self._dispatcher(RecordingProvider())
+        with self.factory() as session:
+            job = session.scalar(select(InvitationDeliveryJob))
+            job_id = job.id
+            with patch.object(Session, "commit", side_effect=SQLAlchemyError("synthetic commit failure")):
+                claimed = dispatcher._claim(session, job_id, utcnow())
+            self.assertFalse(claimed)
+        with self.factory() as session:
+            job = session.get(InvitationDeliveryJob, job_id)
+            self.assertEqual(job.status, "pending")
+            self.assertEqual(job.attempts, 0)
+            self.assertIsNone(job.locked_at)
 
     def test_stale_lease_at_retry_ceiling_is_closed_without_delivery(self) -> None:
         provider = RecordingProvider()
