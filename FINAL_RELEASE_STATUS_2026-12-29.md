@@ -11,10 +11,9 @@
 - Service: `warpdrive-assistant` (`srv-dc8lb9c9v7es739i00lg`).
 - Service plan: Free; automatic deployment is enabled for commits to `master`.
 - Production Preview generation and pull-request previews are disabled on this service.
-- Application-code baseline: `1f4ad2d658d8766a12abaef7795997a8bcc0a336`.
-- Deployment for that commit: `dep-dcpr08ut77fs73al6340`; Render reports **Live**.
-- The replacement Uvicorn instance completed application startup and logged `GET /health/live` returning HTTP 200 immediately after deployment.
-- Previous deployment: `dep-dcpqv7dckfvc73bsqhog`, commit `11a22ff609f5d97dc36deeab0a23f25e163e41e4`, also reported **Live** before the latest rollout.
+- Application-code baseline: `4d80c4083278f0730d0d74cec5af4d1deae8ac6d`.
+- Deployment for that commit: `dep-dcps0grbc2fs73aabj3g`; Render reports **Live** after the automatic master-branch deploy.
+- Post-merge Phase 42 quality gate, dependency/static security scans, and Python/JavaScript CodeQL all completed successfully for this commit.
 - No manual deployment was triggered. No Preview deployment, production schema migration, tenant provisioning, or real employee offboarding was executed as part of these changes.
 
 ### Vercel Production frontends
@@ -28,7 +27,8 @@
 - **PR #104** — hid employee memory content and employee UUIDs from default reconciliation object representations; added regression coverage.
 - **PR #106** — reconciliation reports now use opaque ordinal source IDs, accept only the supported profile-key allowlist, and reuse the central prompt-injection detector.
 - **PR #107** — rejects policy, entitlement, approval and advance-notice claims from personal memory candidates, matching the migration runbook.
-- **PR #109** — makes employee offboarding retry-safe across control-plane and tenant deletion stages. Account suspension and token revocation commit first; tenant purge is retryable; control-plane cleanup commits before external Neon project deletion; pending Neon deletion is recorded for safe retry.\n- **PR #111** — makes development invitation URL exposure fail closed: the dataclass default and missing JSON-config fallback are now `false`; `.env.example` documents `EXPOSE_DEV_INVITE_URL=false`; explicit opt-in remains test-covered.
+- **PR #109** — makes employee offboarding retry-safe across control-plane and tenant deletion stages. Account suspension and token revocation commit first; tenant purge is retryable; control-plane cleanup commits before external Neon project deletion; pending Neon deletion is recorded for safe retry.
+- **PR #111** — makes development invitation URL exposure fail closed: the dataclass default and missing JSON-config fallback are now `false`; `.env.example` documents `EXPOSE_DEV_INVITE_URL=false`; explicit opt-in remains test-covered.
 
 The audited application-code baseline is master commit `4d80c408`. This release-status document is maintained separately as a documentation-only change.
 
