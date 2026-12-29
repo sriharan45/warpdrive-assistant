@@ -12,8 +12,9 @@
 - Service plan: Free; automatic deployment is enabled for commits to `master`.
 - Production Preview generation and pull-request previews are disabled on this service.
 - Application-code baseline: `4d80c4083278f0730d0d74cec5af4d1deae8ac6d`.
-- Deployment for that commit: `dep-dcps0grbc2fs73aabj3g`; Render reports **Live** after the automatic master-branch deploy.
-- Post-merge Phase 42 quality gate, dependency/static security scans, and Python/JavaScript CodeQL all completed successfully for this commit.
+- Historical application-code deployment: `dep-dcps0grbc2fs73aabj3g` for commit `4d80c408`; it was Live after PR #111 and was later superseded by the documentation-only master deployment below.
+- Current Render deployment: `dep-dcps3e29lscs73erbqjg` for documentation-only master commit `2f8d08b3432e8c870697f495c2ce8953af0b0015`; Render reports **Live**. The running application code remains the `4d80c408` baseline because PR #112 changed only this release-status document.
+- Post-merge Phase 42 quality gate, dependency/static security scans, and Python/JavaScript CodeQL all completed successfully for application commit `4d80c408`. The same three workflows also completed successfully on documentation-only master commit `2f8d08b`.
 - No manual deployment was triggered. No Preview deployment, production schema migration, tenant provisioning, or real employee offboarding was executed as part of these changes.
 
 ### Vercel Production frontends
@@ -30,7 +31,7 @@
 - **PR #109** — makes employee offboarding retry-safe across control-plane and tenant deletion stages. Account suspension and token revocation commit first; tenant purge is retryable; control-plane cleanup commits before external Neon project deletion; pending Neon deletion is recorded for safe retry.
 - **PR #111** — makes development invitation URL exposure fail closed: the dataclass default and missing JSON-config fallback are now `false`; `.env.example` documents `EXPOSE_DEV_INVITE_URL=false`; explicit opt-in remains test-covered.
 
-The audited application-code baseline is master commit `4d80c408`. This release-status document is maintained separately as a documentation-only change.
+The audited application-code baseline is commit `4d80c408` (PR #111). Current master is `2f8d08b` (PR #112), a documentation-only commit; no application source changed in PR #112.
 
 ## 2. CI and automated verification
 
@@ -85,7 +86,7 @@ Preview target confirmation is not a current release gate because Preview is not
 
 ## 7. Completion decision
 
-The PR-level automated verification and post-merge master workflows for `4d80c408` all completed successfully: Phase 42 product quality gate, Python/JavaScript CodeQL, and dependency/static security scans. Render reports the Production deployment for `4d80c408` **Live**. The service remains on the Free plan with automatic master-branch deployment and Preview generation disabled. The project is **not yet accepted for unrestricted real-company-data use** because the human, privacy and independent-security gates above remain open.
+The PR-level automated verification and post-merge master workflows for application commit `4d80c408` all completed successfully: Phase 42 product quality gate, Python/JavaScript CodeQL, and dependency/static security scans. The subsequent documentation-only master commit `2f8d08b` also passed all three master workflows and is deployed by Render as `dep-dcps3e29lscs73erbqjg` (**Live**). The Admin and Employee Vercel Production deployments remain **READY** on frontend commit `360830d`. The service remains on the Free plan with automatic master-branch deployment and Preview generation disabled. The project is **not yet accepted for unrestricted real-company-data use** because the human, privacy and independent-security gates above remain open.
 
 Continue to preserve:
 
