@@ -410,7 +410,7 @@ Root `.env` sits at `C:\TinyLM\.env` (Git-ignored by `.gitignore`). `load_projec
 
 ### 9.1 Merged dependency and frontend migration phases
 
-The Phase 68 application release commit is `360830d82df3575d95d45cb3bb75bc8e50494b9d`. Phase 69's documentation-only closeout is merged as `a79fe6bb4466a5f28801eb2e556020bf0aaeffa7` and is the current protected `master` tip; no application source changed after the Phase 68 code release.
+The Phase 68 application release commit is `360830d82df3575d95d45cb3bb75bc8e50494b9d`. Phase 69's documentation-only closeout is merged as `a79fe6bb4466a5f28801eb2e556020bf0aaeffa7`; Phase 70's acceptance-backlog reconciliation then merged as `1374ee5d57dd31d1fabfdcb5d1251a975d7d5572`, the current protected `master` tip. No application source changed after the Phase 68 code release.
 
 | Phase | Pull request | Merge commit | Verified change |
 |---|---:|---|---|
@@ -425,7 +425,7 @@ Every merged phase passed its required pull-request validation. Phase 68's post-
 
 ### 9.2 Verified hosting state
 
-- Render Production service `warpdrive-assistant` is on master commit `360830d`; deployment `dep-dcp60jc9v7es73ead310` reached `live` on 2026-12-28. Application startup completed and `/health/live` returned HTTP 200.
+- Render Production service `warpdrive-assistant` auto-deployed the documentation-only master tip `1374ee5d57dd31d1fabfdcb5d1251a975d7d5572` as deployment `dep-dcp66l942hec73e5ob1g`, which reached `live` on 2026-12-28. Its application code is unchanged from Phase 68 commit `360830d82df3575d95d45cb3bb75bc8e50494b9d`; startup completed and `/health/live` returned HTTP 200.
 - Vercel Admin Production deployment `dpl_FHSDRCMhcBrHgeUtnhvP4YZqCPWT` and Employee Production deployment `dpl_H6rfN2AZNrGs2ASuoPJgZZS2qD5S` both reached `READY` on the same master commit.
 - Both canonical Vercel Production aliases returned HTTP 200. Their CSS assets returned HTTP 200 and contain the expected semantic background/foreground utilities and class-based dark-mode rules.
 - The two matching Vercel Preview builds were separately verified as `READY` before the Production rollout.
