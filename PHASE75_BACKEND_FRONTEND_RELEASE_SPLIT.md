@@ -24,3 +24,8 @@
 - No secrets, Render environment values, Vercel settings, or paid services were changed.
 - Render Free, Vercel Hobby and Neon Free remain in place; strict ₹0 recurring cost.
 - Preview DB target, Employee-owned Production pilot, optional live cross-tenant probe, expiry cleanup after 2027-01-20 19:11:40 IST, and deferred encrypted database dumps remain as documented.
+
+
+## Superseding release note — Phase 76 (2026-12-29)
+
+This report's Phase 74 backend release statement records the state at the Phase 75 verification point. It is superseded as the current backend release by Phase 76 PR #73, merged as `945237e2209032512b9b6509b9fbc0005f7b3794`. Phase 76 additionally handles SQLAlchemy exceptions during rate-limiter Session close/release. Render Production deployment `dep-dcpkjv7b9u1s738jolr0` is Live on `945237e`; post-merge quality gate, CodeQL, npm audit, pip-audit and Bandit passed. The Admin and Employee frontend Production builds remain on Phase 68 SHA `360830d` because Phase 76 changed no frontend source.
