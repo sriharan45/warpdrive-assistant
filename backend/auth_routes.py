@@ -39,7 +39,7 @@ from backend.auth_schemas import (
 )
 from backend.config import BackendSettings
 from backend.database import get_db_session
-from backend.email_service import InvitationDeliveryMessage, InvitationDeliveryProvider
+from backend.email_service import InvitationDeliveryProvider
 from backend.mfa import (
     build_otpauth_uri,
     create_mfa_challenge_token,
