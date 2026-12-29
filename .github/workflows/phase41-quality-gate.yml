@@ -57,6 +57,11 @@ jobs:
             tests/test_phase51_rag_evaluation.py \
             tests/test_phase52_security_hardening.py
 
+      - name: Run Phase 90 invitation delivery outbox regressions
+        env:
+          PYTHONPATH: .
+        run: python -m pytest -q tests/test_phase90_invitation_delivery.py
+
       - name: Run Phase 61 Admin Analytics SQL aggregation regression
         env:
           PYTHONPATH: .
