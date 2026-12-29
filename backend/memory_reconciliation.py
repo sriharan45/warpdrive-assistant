@@ -21,13 +21,13 @@ _ALLOWED_PROFILE_KEYS = frozenset(
 
 
 _POLICY_LIKE = re.compile(
-    r"\\b(?:"
-    r"(?:company|warpdrive|hr|official|internal|leave|attendance)\\s+(?:policy|policies|rules?|guidelines?|handbook)|"
-    r"(?:policy|policies|handbook)\\s+(?:states?|requires?|provides?|allows?|grants?|specifies?|caps?)|"
-    r"employees?\\s+(?:receive|get|are\\s+entitled|earn|accrue)|"
-    r"entitlements?|allowances?|stipends?|reimbursements?|manager\\s+approval|approval\\s+(?:is\\s+)?required|"
-    r"advance\\s+notice"
-    r")\\b",
+    r"\b(?:"
+    r"(?:company|warpdrive|hr|official|internal|leave|attendance)\s+(?:policy|policies|rules?|guidelines?|handbook)|"
+    r"(?:policy|policies|handbook)\s+(?:states?|requires?|provides?|allows?|grants?|specifies?|caps?)|"
+    r"employees?\s+(?:receive|get|are\s+entitled|earn|accrue)|"
+    r"entitlements?|allowances?|stipends?|reimbursements?|manager\s+approval|approval\s+(?:is\s+)?required|"
+    r"advance\s+notice"
+    r")\b",
     re.IGNORECASE,
 )
 
