@@ -13,6 +13,7 @@ from fastapi import FastAPI
 from backend.config import BackendSettings, load_backend_settings
 from backend.database import check_db_health, create_db_engine, create_session_factory
 from backend.email_service import DevelopmentInvitationDelivery
+from backend.invitation_delivery_service import InvitationDeliveryDispatcher
 from backend.embeddings import create_embedding_provider
 from backend.llm_provider import create_llm_provider
 from backend.memory_classifier import MemoryClassifier
@@ -110,6 +111,7 @@ def create_lifespan(
         app.state.invitation_delivery = DevelopmentInvitationDelivery(
             expose_url=resolved_settings.expose_dev_invite_url
         )
+        app.state.invitation_delivery_dispatcher = None
         app.state.document_storage = None
         app.state.storage_error = None
         app.state.embedding_provider = None
@@ -242,6 +244,16 @@ def create_lifespan(
         app.state.tenant_provisioning_service = prov_service
         app.state.tenant_client_manager = TenantClientManager(settings=resolved_settings)
 
+        if app.state.db_session_factory is not None:
+            invitation_dispatcher = InvitationDeliveryDispatcher(
+                session_factory=app.state.db_session_factory,
+                provider=app.state.invitation_delivery,
+                encryption_key=resolved_settings.tenant_secret_encryption_key or resolved_settings.jwt_secret,
+                frontend_base_url=resolved_settings.frontend_base_url,
+            )
+            invitation_dispatcher.start()
+            app.state.invitation_delivery_dispatcher = invitation_dispatcher
+
         if (
             resolved_settings.tenant_provisioning_dispatcher_enabled
             and neon_client is not None
@@ -280,6 +292,14 @@ def create_lifespan(
         try:
             yield
         finally:
+            active_invitation_dispatcher = getattr(app.state, "invitation_delivery_dispatcher", None)
+            app.state.invitation_delivery_dispatcher = None
+            if active_invitation_dispatcher is not None:
+                try:
+                    active_invitation_dispatcher.stop(timeout=2.0)
+                except Exception as exc:
+                    logger.warning("Error stopping invitation delivery dispatcher: %s", type(exc).__name__)
+
             active_dispatcher = getattr(app.state, "tenant_provisioning_dispatcher", None)
             app.state.tenant_provisioning_dispatcher = None
             if active_dispatcher is not None:
