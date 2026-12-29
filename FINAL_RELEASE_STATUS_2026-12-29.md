@@ -41,7 +41,7 @@ Pre-merge CI passed for each of PRs #106, #107 and #109:
 - Dependency/static security scans (pip-audit, Bandit and npm audit).
 - Employee-memory regression workflow.
 
-The post-merge master workflows for `1f4ad2d` were still running when this snapshot was drafted; the dependency/security workflow had passed. Confirm the final master workflow state before treating the release audit as closed.
+The post-merge master workflows for `1f4ad2d` all completed successfully: Phase 42 product quality gate, Python and JavaScript/TypeScript CodeQL, and dependency/static security scans (pip-audit, Bandit and npm audit).
 
 The quality gate includes backend compilation and regression suites, invitation outbox tests, frontend tests and a production frontend build. Automated synthetic tests do not replace human acceptance or an independent penetration test.
 
