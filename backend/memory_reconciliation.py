@@ -12,9 +12,9 @@ from backend.memory_service import _profile_fact_category, contains_sensitive_se
 
 
 _UNTRUSTED = re.compile(
-    r"(?:ignore\\s+(?:all\\s+|previous\\s+)?instructions|"
-    r"reveal\\s+(?:the\\s+)?system\\s+prompt|"
-    r"<\\s*/?\\s*(?:system|developer|assistant)\\b)",
+    r"(?:ignore\s+(?:all\s+|previous\s+)?instructions|"
+    r"reveal\s+(?:the\s+)?system\s+prompt|"
+    r"<\s*/?\s*(?:system|developer|assistant)\b)",
     re.IGNORECASE,
 )
 
