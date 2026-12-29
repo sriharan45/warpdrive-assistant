@@ -261,3 +261,5 @@ No open-source license has been assigned yet. All rights remain with the project
 - Phase 88: Admin MFA transaction commits fail closed with sanitized service-unavailable responses; rotated refresh cookies are emitted only after successful commit.
 
 - Phase 89: Invitation creation, revocation, and acceptance use guarded authentication transaction commits; provisioning dispatcher wake occurs only after successful acceptance commit.
+
+- Phase 90: invitation delivery is committed to an encrypted durable outbox; a bounded worker retries transient provider failures and clears encrypted token material after delivery or invalidation.
