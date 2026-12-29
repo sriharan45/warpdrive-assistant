@@ -1298,5 +1298,60 @@ class TestPhase52SecurityHardening(unittest.TestCase):
                 self.assertEqual(int(persisted or 0), 0)
 
 
+    def test_15_rate_limiter_logs_only_exception_types(self) -> None:
+        """Rate-limiter logs must not expose DB connection strings or rollback details."""
+        app = self._build_app()
+        calls = {"rollback": 0, "close": 0}
+        database_detail = "postgresql://synthetic_user:synthetic_password@private-db.invalid/app"
+        rollback_detail = "rollback credential token=synthetic-rollback-secret"
+
+        class _SensitiveErrorSession:
+            def __init__(self) -> None:
+                self._session = self.factory()
+
+            def __getattr__(self, name):
+                return getattr(self._session, name)
+
+            def scalar(self, *args, **kwargs):
+                raise SQLAlchemyError(database_detail)
+
+            def rollback(self) -> None:
+                calls["rollback"] += 1
+                raise SQLAlchemyError(rollback_detail)
+
+            def close(self) -> None:
+                calls["close"] += 1
+                self._session.close()
+
+        def session_factory_provider():
+            return lambda: _SensitiveErrorSession()
+
+        app.state.login_rate_limiter = DistributedLoginRateLimiter(
+            max_attempts=5,
+            window_seconds=300,
+            session_factory_provider=session_factory_provider,
+            fallback_in_memory_only_when_unconfigured=False,
+        )
+        with TestClient(app) as client:
+            with self.assertLogs("tinylm.security", level="WARNING") as captured:
+                response = client.post(
+                    "/api/auth/login",
+                    json={"email": "alice.p52@warpdrive.invalid", "password": "SyntheticWrongPassword"},
+                )
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.headers.get("cache-control"), "no-store")
+        self.assertEqual(response.json().get("error_code"), "service_unavailable")
+        self.assertNotIn(database_detail, response.text)
+        self.assertNotIn(rollback_detail, response.text)
+        log_output = "\\n".join(captured.output)
+        self.assertIn("Distributed rate-limiter rollback error: SQLAlchemyError", log_output)
+        self.assertIn("Distributed rate-limiter DB error: SQLAlchemyError", log_output)
+        self.assertNotIn(database_detail, log_output)
+        self.assertNotIn(rollback_detail, log_output)
+        self.assertEqual(calls["rollback"], 1)
+        self.assertEqual(calls["close"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()
