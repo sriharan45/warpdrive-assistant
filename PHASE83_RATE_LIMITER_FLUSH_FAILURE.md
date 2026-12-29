@@ -29,3 +29,11 @@ The failed-login path calls `DistributedLoginRateLimiter.record_failure()`, whic
 - Preview resources and hosting configuration are untouched.
 - Production `MEMORY_ENABLED=false` remains unchanged.
 - Strict ₹0 recurring spend is preserved.
+
+
+## Merge, post-merge CI and deployment evidence — 2026-12-29
+
+- PR #80 merged into protected `master` as `5c1c0b2414db061ae86e0d6bcf2aecc2a708cca0`.
+- All five post-merge checks passed: product quality gate, Python CodeQL, JavaScript/TypeScript CodeQL, npm audit, and Python audit/Bandit.
+- Render Production deployment `dep-dcpl8v49v7es73f2j3ug` reached **Live** on Phase 83 master. The replacement instance logged application startup complete, Uvicorn running, and `/health/live` HTTP 200.
+- Phase 83 changed only the synthetic test suite and Markdown documentation. No runtime code, Production data/schema, secrets, environment variables, hosting settings, or paid services changed.
