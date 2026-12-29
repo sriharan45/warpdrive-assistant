@@ -6,6 +6,7 @@ import base64
 import os
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 import uuid
 
@@ -267,6 +268,35 @@ class TestPhase90InvitationDeliveryOutbox(unittest.TestCase):
         self.assertEqual(result["delivered"], 1)
         self.assertEqual(len(provider.messages), 1)
         self.assertEqual(calls["count"], 2)
+
+    def test_shutdown_timeout_keeps_live_worker_and_prevents_duplicate_start(self) -> None:
+        dispatcher = self._dispatcher(RecordingProvider())
+        entered = threading.Event()
+        release = threading.Event()
+
+        def blocked_tick():
+            entered.set()
+            release.wait(timeout=2)
+
+        with patch.object(dispatcher, "run_once", side_effect=blocked_tick):
+            dispatcher.start()
+            dispatcher.wake()
+            self.assertTrue(entered.wait(timeout=1))
+            original_thread = dispatcher._thread
+            try:
+                dispatcher.stop(timeout=0.01)
+                self.assertTrue(dispatcher.is_running)
+                self.assertIs(dispatcher._thread, original_thread)
+
+                # A timed-out stop must not make start() spawn a second worker.
+                dispatcher.start()
+                self.assertIs(dispatcher._thread, original_thread)
+            finally:
+                release.set()
+                dispatcher.stop(timeout=1)
+
+        self.assertFalse(dispatcher.is_running)
+        self.assertIsNone(dispatcher._thread)
 
     def test_stale_lease_at_retry_ceiling_is_closed_without_delivery(self) -> None:
         provider = RecordingProvider()
