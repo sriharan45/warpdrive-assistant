@@ -269,6 +269,40 @@ class TestPhase90InvitationDeliveryOutbox(unittest.TestCase):
         self.assertEqual(len(provider.messages), 1)
         self.assertEqual(calls["count"], 2)
 
+    def test_concurrent_start_calls_create_only_one_worker(self) -> None:
+        dispatcher = self._dispatcher(RecordingProvider())
+        caller_count = 6
+        barrier = threading.Barrier(caller_count + 1)
+        entered = threading.Event()
+        release = threading.Event()
+        loop_calls = []
+
+        def blocked_loop():
+            loop_calls.append(threading.current_thread())
+            entered.set()
+            release.wait(timeout=2)
+
+        callers = [
+            threading.Thread(target=lambda: (barrier.wait(), dispatcher.start()))
+            for _ in range(caller_count)
+        ]
+        try:
+            with patch.object(dispatcher, "_loop", side_effect=blocked_loop):
+                for caller in callers:
+                    caller.start()
+                barrier.wait()
+                for caller in callers:
+                    caller.join(timeout=1)
+                self.assertTrue(all(not caller.is_alive() for caller in callers))
+                self.assertTrue(entered.wait(timeout=1))
+                self.assertEqual(len(loop_calls), 1)
+                self.assertIs(dispatcher._thread, loop_calls[0])
+        finally:
+            release.set()
+            dispatcher.stop(timeout=1)
+
+        self.assertFalse(dispatcher.is_running)
+
     def test_shutdown_timeout_keeps_live_worker_and_prevents_duplicate_start(self) -> None:
         dispatcher = self._dispatcher(RecordingProvider())
         entered = threading.Event()
