@@ -29,6 +29,7 @@ class TestMemoryReconciliationPlan(unittest.TestCase):
         self.assertEqual(len(plan.candidates), 1)
         self.assertEqual(plan.candidates[0].content, "I prefer concise written updates.")
         self.assertNotIn("concise written updates", str(plan.report()))
+        self.assertNotIn(self.employee_a, str(plan.report()))
 
     def test_existing_exact_duplicate_is_skipped_case_insensitively(self) -> None:
         plan = plan_memory_reconciliation(
