@@ -63,7 +63,7 @@ from backend.rate_limit import (
     prune_expired_rate_limit_events,
 )
 from backend.reset_admin_mfa import reset_admin_mfa_by_email
-from backend.security import hash_password
+from backend.security import hash_password, hash_token
 from backend.storage import build_safe_storage_key
 from backend.temporary_memory_service import TemporaryMemoryItem, TemporaryMemoryService
 from backend.tenant_crypto import encrypt_tenant_uri
