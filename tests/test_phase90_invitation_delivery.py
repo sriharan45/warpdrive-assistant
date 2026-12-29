@@ -25,13 +25,16 @@ KEY = "phase90-test-encryption-key-material-at-least-32"
 class RecordingProvider:
     provider_name = "test"
 
-    def __init__(self, *, fail_first: bool = False, report_not_delivered: bool = False) -> None:
+    def __init__(self, *, fail_first: bool = False, report_not_delivered: bool = False, on_send=None) -> None:
         self.messages = []
         self.fail_first = fail_first
         self.report_not_delivered = report_not_delivered
+        self.on_send = on_send
 
     def send_invitation(self, message):
         self.messages.append(message)
+        if self.on_send is not None:
+            self.on_send()
         if self.fail_first and len(self.messages) == 1:
             raise RuntimeError("synthetic provider outage")
         return InvitationDeliveryResult(
@@ -187,6 +190,29 @@ class TestPhase90InvitationDeliveryOutbox(unittest.TestCase):
             self.assertEqual(job.status, "failed")
             self.assertEqual(job.last_error, "attempts_exhausted")
             self.assertEqual(job.encrypted_token, "")
+
+    def test_stale_worker_cannot_overwrite_a_recovered_lease(self) -> None:
+        def recover_lease():
+            with self.factory() as session:
+                job = session.scalar(select(InvitationDeliveryJob))
+                job.attempts += 1
+                job.locked_at = utcnow() + timedelta(seconds=1)
+                session.commit()
+
+        provider = RecordingProvider(on_send=recover_lease)
+        dispatcher = self._dispatcher(provider)
+        with self.factory() as session:
+            job = session.scalar(select(InvitationDeliveryJob))
+            self.assertTrue(dispatcher._claim(session, job.id, utcnow()))
+            job_id = job.id
+
+        delivered = dispatcher._deliver(job_id)
+        self.assertFalse(delivered)
+        with self.factory() as session:
+            job = session.get(InvitationDeliveryJob, job_id)
+            self.assertEqual(job.status, "in_progress")
+            self.assertEqual(job.attempts, 2)
+            self.assertNotEqual(job.locked_at, None)
 
     def test_revoked_invitation_is_not_delivered(self) -> None:
         provider = RecordingProvider()
