@@ -1586,13 +1586,15 @@ class TestPhase52SecurityHardening(unittest.TestCase):
         def session_factory_provider():
             return lambda: _SensitiveErrorSession()
 
-        app.state.login_rate_limiter = DistributedLoginRateLimiter(
-            max_attempts=5,
-            window_seconds=300,
-            session_factory_provider=session_factory_provider,
-            fallback_in_memory_only_when_unconfigured=False,
-        )
         with TestClient(app) as client:
+            # The application lifespan initializes its default limiter on startup,
+            # so install the fault-injection limiter after TestClient enters lifespan.
+            app.state.login_rate_limiter = DistributedLoginRateLimiter(
+                max_attempts=5,
+                window_seconds=300,
+                session_factory_provider=session_factory_provider,
+                fallback_in_memory_only_when_unconfigured=False,
+            )
             with self.assertLogs("tinylm.security", level="WARNING") as captured:
                 response = client.post(
                     "/api/auth/login",
