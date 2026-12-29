@@ -943,9 +943,11 @@ class TestPhase52SecurityHardening(unittest.TestCase):
             token = login_res.json()["access_token"]
             headers = {"Authorization": f"Bearer {token}"}
 
+            session_factory = self.factory
+
             class _CloseFailingSession:
                 def __init__(self) -> None:
-                    self._session = self.factory()
+                    self._session = session_factory()
 
                 def __getattr__(self, name):
                     return getattr(self._session, name)
