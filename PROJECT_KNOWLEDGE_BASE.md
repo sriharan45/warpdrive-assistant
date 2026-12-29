@@ -683,3 +683,11 @@ Production `MEMORY_ENABLED=false` remains unchanged. Automated/Preview test data
 - Delivery completion and failure updates reopen a fresh session and verify the job is still in progress with the same attempt count and lease timestamp. A stale worker cannot overwrite the state owned by a worker that recovered its lease.
 - Added a synthetic regression that simulates lease recovery during provider execution and verifies the original worker cannot mark the recovered job delivered.
 - Provider delivery remains at-least-once; this change protects database resource usage and state ownership but does not claim exactly-once email delivery. No Production or Preview database, migration, deployment, secret, environment variable, or user data was changed.
+
+
+## Phase 92 — Invitation token key-domain separation
+
+- New invitation outbox tokens use a dedicated HKDF salt and info context, separating their AES-GCM key from the tenant database URI encryption key even when the same configured master secret is used.
+- Decryption retains compatibility with existing v1 outbox tokens encrypted using the former shared derivation, so pending jobs are not stranded during rollout.
+- Synthetic tests cover the v2 prefix, round-trip, invitation-bound authentication, and legacy v1 decryption. No migration is required because the encrypted-token field already stores a versioned prefix.
+- The existing master secret fallback remains unchanged in this phase; rotating TENANT_SECRET_ENCRYPTION_KEY still requires a separately planned key-rotation procedure for pending outbox jobs and tenant credentials. No Production/Preview operations or secret changes are made.
