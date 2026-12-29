@@ -282,3 +282,6 @@ No open-source license has been assigned yet. All rights remain with the project
 
 
 - Phase 97: invitation dispatcher start/stop transitions are serialized with a lifecycle lock. Concurrent start callers cannot create duplicate worker loops; timed-out shutdown continues to retain the live worker reference. Synthetic concurrency and shutdown-timeout regressions cover both protections. No Production/Preview operations or configuration changes.
+
+
+- Phase 98: invitation dispatcher wakeups use a condition-backed generation counter, preserving notifications that arrive during active delivery batches and coalescing repeated signals safely. Synthetic regression verifies a wake during a blocked tick triggers the next poll promptly. No Production/Preview operations or configuration changes.
