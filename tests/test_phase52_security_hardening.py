@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import io
 from pathlib import Path
+from types import SimpleNamespace
 import sys
 import tempfile
 import unittest
@@ -575,24 +576,75 @@ class TestPhase52SecurityHardening(unittest.TestCase):
             r_chat_429 = c1.post("/api/chat/ask", headers=h, json={"question": "Remote days?"})
             self.assertEqual(r_chat_429.status_code, 429)
 
-            # Limiter DB outage fails closed cleanly with HTTP 503 + Cache-Control: no-store
-            with patch.object(
-                app1.state.chat_rate_limiter,
-                "_run_db_op",
-                side_effect=SQLAlchemyError("db connection lost"),
-            ):
-                pass  # Direct DB exception path verified via limiter helper below
+            # A real SQLAlchemy failure inside the limiter's DB transaction must roll back,
+            # close the session, and fail closed as a sanitized HTTP 503.
+            failed_sessions = []
 
-            broken_limiter = DistributedSlidingWindowLimiter(
+            class _FailingRateLimitSession:
+                def __init__(self) -> None:
+                    self.rolled_back = False
+                    self.closed = False
+
+                def get_bind(self):
+                    return SimpleNamespace(dialect=SimpleNamespace(name="sqlite"))
+
+                def execute(self, *_args, **_kwargs):
+                    raise SQLAlchemyError("simulated database connection failure")
+
+                def rollback(self) -> None:
+                    self.rolled_back = True
+
+                def close(self) -> None:
+                    self.closed = True
+
+            def failing_rate_limit_session_factory():
+                failed_session = _FailingRateLimitSession()
+                failed_sessions.append(failed_session)
+                return failed_session
+
+            app1.state.chat_rate_limiter = DistributedSlidingWindowLimiter(
+                max_requests=5,
+                window_seconds=60,
+                session_factory_provider=lambda: failing_rate_limit_session_factory,
+                fallback_in_memory_only_when_unconfigured=False,
+            )
+            r_chat_db_503 = c1.post("/api/chat/ask", headers=h, json={"question": "Remote days?"})
+            self.assertEqual(r_chat_db_503.status_code, 503)
+            self.assertEqual(r_chat_db_503.headers.get("cache-control"), "no-store")
+            self.assertEqual(r_chat_db_503.json().get("error_code"), "service_unavailable")
+            self.assertNotIn("simulated database connection failure", r_chat_db_503.text)
+
+            app1.state.login_rate_limiter = DistributedLoginRateLimiter(
+                max_attempts=5,
+                window_seconds=60,
+                session_factory_provider=lambda: failing_rate_limit_session_factory,
+                fallback_in_memory_only_when_unconfigured=False,
+            )
+            r_login_db_503 = c1.post(
+                "/api/auth/login",
+                json={"email": "alice.p52@warpdrive.invalid", "password": "AliceStrong123"},
+            )
+            self.assertEqual(r_login_db_503.status_code, 503)
+            self.assertEqual(r_login_db_503.headers.get("cache-control"), "no-store")
+            self.assertEqual(r_login_db_503.json().get("error_code"), "service_unavailable")
+            self.assertNotIn("simulated database connection failure", r_login_db_503.text)
+
+            self.assertEqual(len(failed_sessions), 2)
+            self.assertTrue(all(s.rolled_back for s in failed_sessions))
+            self.assertTrue(all(s.closed for s in failed_sessions))
+
+            # A missing limiter database configuration must also fail closed rather than
+            # silently falling back to this process's in-memory counter.
+            unconfigured_limiter = DistributedSlidingWindowLimiter(
                 max_requests=5,
                 window_seconds=60,
                 session_factory_provider=lambda: None,
                 fallback_in_memory_only_when_unconfigured=False,
             )
-            app1.state.chat_rate_limiter = broken_limiter
-            r_503 = c1.post("/api/chat/ask", headers=h, json={"question": "Remote days?"})
-            self.assertEqual(r_503.status_code, 503)
-            self.assertEqual(r_503.headers.get("cache-control"), "no-store")
+            app1.state.chat_rate_limiter = unconfigured_limiter
+            r_unconfigured_503 = c1.post("/api/chat/ask", headers=h, json={"question": "Remote days?"})
+            self.assertEqual(r_unconfigured_503.status_code, 503)
+            self.assertEqual(r_unconfigured_503.headers.get("cache-control"), "no-store")
 
         # Concurrent multi-session atomic burst test
         limiter_a = DistributedSlidingWindowLimiter(max_requests=4, window_seconds=60, session_factory_provider=self.factory)
