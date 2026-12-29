@@ -492,3 +492,28 @@ These are acceptance/operational follow-ups, not failures of the dependency/fron
 5. **Portable encrypted `pg_dump` archives:** remain deferred for the synthetic-data demo stage; provider-side Neon snapshots and isolated restore checks remain the interim posture. Never create unencrypted local dumps.
 
 Production `MEMORY_ENABLED=false` remains unchanged. Automated/Preview test data remains synthetic-only, and strict ₹0 recurring-cost guardrails remain in force.
+
+
+## 12. Backend and frontend release split — 2026-12-29
+
+### 12.1 Phase 74 application-code release
+
+- Phase 74 PR #71 merged as `3e183dff69fa4e210f4c6cb03ac3874f8ac7020e`.
+- The backend distributed-rate-limiter mixin now converts SQLAlchemy failures from both the session-factory provider and the session factory/pool-checkout step into the existing `RateLimitUnavailableError`. Session creation is inside the guarded database-operation block; rollback and close are conditional on a Session having been created.
+- Endpoint-level regressions verify chat provider failure and login session-creation failure both return sanitized HTTP 503, `service_unavailable`, and `Cache-Control: no-store`, without disclosing underlying DB exception messages.
+- PR and post-merge master quality gate, employee-memory tests, Python/JavaScript CodeQL, npm audit, pip-audit and Bandit all passed.
+- Render Production deployment `dep-dcpkc5q9lscs73eg4u8g` reached **Live** on `3e183dff69fa4e210f4c6cb03ac3874f8ac7020e`. New instance startup completed and Render logs recorded `GET /health/live` HTTP 200. Production service remains Free, one instance, auto-deploy from `master`, health path `/health/live`.
+
+### 12.2 Separate frontend release state
+
+- The latest backend application-code release is now Phase 74 commit `3e183df`.
+- The latest Admin/Employee frontend production build remains Phase 68 commit `360830d82df3575d95d45cb3bb75bc8e50494b9d`; Phase 74 changed only backend rate-limiter code, tests and documentation, not frontend source.
+- Admin deployment `dpl_FHSDRCMhcBrHgeUtnhvP4YZqCPWT` and Employee deployment `dpl_H6rfN2AZNrGs2ASuoPJgZZS2qD5S` remain the previously verified READY deployments on `360830d`.
+
+### 12.3 Safety and acceptance
+
+- Production `MEMORY_ENABLED=false` remains unchanged.
+- No Production database rows, schema, employee accounts, documents, or chat messages were changed by Phase 74.
+- No secret values or environment variables were changed; Render remains on the existing Free plan and strict ₹0 recurring-cost guardrails.
+- Preview service `srv-dcicvcmgekts73ekei10` remains gated until its hidden `DATABASE_URL` target is confirmed as the dedicated Preview Neon database in Render Dashboard. Do not run Preview migrations/provisioning before confirmation.
+- Existing Employee Production pilot remains human-dependent; the recorded temporary-memory expiry remains `2027-01-20T13:41:40Z` (2027-01-20 19:11:40 IST); optional live cross-tenant probe remains unperformed; portable encrypted dumps remain deferred.
