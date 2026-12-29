@@ -713,3 +713,6 @@ Production `MEMORY_ENABLED=false` remains unchanged. Automated/Preview test data
 
 
 - Phase 96: invitation delivery worker shutdown retains a live thread reference when bounded join times out, preventing a subsequent start from creating a duplicate worker. Synthetic regression verifies timeout, no duplicate start, and eventual cleanup. No Production/Preview operation or configuration change.
+
+
+- Phase 97: invitation dispatcher start/stop transitions are serialized with a lifecycle lock. Concurrent start callers cannot create duplicate worker loops; timed-out shutdown continues to retain the live worker reference. Synthetic concurrency and shutdown-timeout regressions cover both protections. No Production/Preview operations or configuration changes.
