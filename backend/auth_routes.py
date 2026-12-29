@@ -8,7 +8,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy import select, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from backend.auth_dependencies import get_current_user, require_admin
@@ -769,78 +769,91 @@ def refresh_tokens(
     if not raw_token:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired refresh token.")
 
-    token_hash = hash_token(raw_token)
-    existing = session.scalar(select(RefreshToken).where(RefreshToken.token_hash == token_hash))
-    if existing is None:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired refresh token.")
+    try:
+        token_hash = hash_token(raw_token)
+        existing = session.scalar(select(RefreshToken).where(RefreshToken.token_hash == token_hash))
+        if existing is None:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired refresh token.")
 
-    now = utcnow()
-    if existing.revoked_at is not None or existing.replaced_by_token_id is not None:
-        # Refresh-token reuse detected: revoke all active sessions for this user immediately.
-        session.execute(
-            update(RefreshToken)
-            .where(RefreshToken.user_id == existing.user_id, RefreshToken.revoked_at.is_(None))
-            .values(revoked_at=now)
+        now = utcnow()
+        if existing.revoked_at is not None or existing.replaced_by_token_id is not None:
+            # Refresh-token reuse detected: revoke all active sessions for this user immediately.
+            session.execute(
+                update(RefreshToken)
+                .where(RefreshToken.user_id == existing.user_id, RefreshToken.revoked_at.is_(None))
+                .values(revoked_at=now)
+            )
+            _record_audit(
+                session,
+                action="auth.refresh_reuse_detected",
+                actor_user_id=existing.user_id,
+                target_type="refresh_token",
+                target_id=str(existing.id),
+                metadata={"revoked_all_active_tokens": True},
+            )
+            session.commit()
+            _clear_refresh_cookie(response, settings)
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired refresh token.")
+
+        if ensure_utc(existing.expires_at) <= now:
+            existing.revoked_at = now
+            _record_audit(
+                session,
+                action="auth.refresh_expired",
+                actor_user_id=existing.user_id,
+                target_type="refresh_token",
+                target_id=str(existing.id),
+            )
+            session.commit()
+            _clear_refresh_cookie(response, settings)
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired refresh token.")
+
+        user = session.scalar(select(User).where(User.id == existing.user_id))
+        if user is None or not user.is_active:
+            existing.revoked_at = now
+            session.commit()
+            _clear_refresh_cookie(response, settings)
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired refresh token.")
+
+        new_raw, new_hash = generate_secure_token(32)
+        new_row = RefreshToken(
+            user_id=user.id,
+            token_hash=new_hash,
+            expires_at=now + timedelta(days=settings.refresh_token_expire_days),
+        )
+        session.add(new_row)
+        session.flush()
+
+        existing.revoked_at = now
+        existing.replaced_by_token_id = new_row.id
+
+        access_token, expires_in = create_access_token(
+            user_id=user.id,
+            role=user.role,
+            token_version=user.token_version,
+            jwt_secret=jwt_secret,
+            expires_minutes=settings.access_token_expire_minutes,
         )
         _record_audit(
             session,
-            action="auth.refresh_reuse_detected",
-            actor_user_id=existing.user_id,
+            action="auth.refresh_rotated",
+            actor_user_id=user.id,
             target_type="refresh_token",
-            target_id=str(existing.id),
-            metadata={"revoked_all_active_tokens": True},
+            target_id=str(new_row.id),
         )
         session.commit()
-        _clear_refresh_cookie(response, settings)
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired refresh token.")
-
-    if ensure_utc(existing.expires_at) <= now:
-        existing.revoked_at = now
-        _record_audit(
-            session,
-            action="auth.refresh_expired",
-            actor_user_id=existing.user_id,
-            target_type="refresh_token",
-            target_id=str(existing.id),
-        )
-        session.commit()
-        _clear_refresh_cookie(response, settings)
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired refresh token.")
-
-    user = session.scalar(select(User).where(User.id == existing.user_id))
-    if user is None or not user.is_active:
-        existing.revoked_at = now
-        session.commit()
-        _clear_refresh_cookie(response, settings)
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired refresh token.")
-
-    new_raw, new_hash = generate_secure_token(32)
-    new_row = RefreshToken(
-        user_id=user.id,
-        token_hash=new_hash,
-        expires_at=now + timedelta(days=settings.refresh_token_expire_days),
-    )
-    session.add(new_row)
-    session.flush()
-
-    existing.revoked_at = now
-    existing.replaced_by_token_id = new_row.id
-
-    access_token, expires_in = create_access_token(
-        user_id=user.id,
-        role=user.role,
-        token_version=user.token_version,
-        jwt_secret=jwt_secret,
-        expires_minutes=settings.access_token_expire_minutes,
-    )
-    _record_audit(
-        session,
-        action="auth.refresh_rotated",
-        actor_user_id=user.id,
-        target_type="refresh_token",
-        target_id=str(new_row.id),
-    )
-    session.commit()
+    except SQLAlchemyError:
+        # A failed lookup/flush/commit must not issue a replacement cookie or leave
+        # the old token revoked while its replacement is uncommitted.
+        try:
+            session.rollback()
+        except SQLAlchemyError:
+            # Preserve the sanitized service-unavailable response if cleanup also fails.
+            pass
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Authentication service is temporarily unavailable. Please retry shortly.",
+        ) from None
 
     _set_refresh_cookie(response, new_raw, settings)
     return RefreshResponse(

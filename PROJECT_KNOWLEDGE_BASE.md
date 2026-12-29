@@ -625,3 +625,11 @@ Production `MEMORY_ENABLED=false` remains unchanged. Automated/Preview test data
 - The optional live Production cross-tenant negative probe remains unperformed pending an authorized non-invasive test plan.
 - The recorded temporary-memory cleanup check remains after `2027-01-20T13:41:40Z` (2027-01-20 19:11:40 IST), only if the row still exists and access is authorized.
 - Portable encrypted `pg_dump` remains deferred. Production `MEMORY_ENABLED=false` and strict ₹0 recurring spend remain unchanged; keep automated tests synthetic-only.
+
+
+## 20. Phase 85 refresh-token database failure handling — 2026-12-29
+
+- Hardened POST /api/auth/refresh so SQLAlchemy failures during token lookup, replacement-token flush, rotation/audit persistence, or commit trigger a rollback attempt and sanitized HTTP 503 response.
+- Replacement refresh cookies are emitted only after successful transaction commit; failed rotation must leave the original token active and no replacement token persisted.
+- Added synthetic SQLite regression coverage for lookup, flush, and commit failures, including no-store headers, sanitized errors, rollback/session closure, and persisted token-state verification.
+- No Production or Preview database access, migrations, deployment, user data, secrets, or environment variables were changed. Production MEMORY_ENABLED=false and strict ₹0 recurring spend remain unchanged.
