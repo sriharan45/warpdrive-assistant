@@ -390,6 +390,33 @@ class TestPhase90InvitationDeliveryOutbox(unittest.TestCase):
         self.assertFalse(dispatcher.is_running)
         self.assertIsNone(dispatcher._thread)
 
+    def test_provider_failure_at_retry_ceiling_clears_token_and_stops_retries(self) -> None:
+        provider = RecordingProvider(fail_first=True)
+        dispatcher = InvitationDeliveryDispatcher(
+            session_factory=self.factory,
+            provider=provider,
+            encryption_key=KEY,
+            frontend_base_url="https://employee.example.invalid",
+            poll_interval_seconds=60,
+            max_attempts=1,
+        )
+
+        first = dispatcher.run_once()
+        self.assertEqual(first["failed"], 1)
+        self.assertEqual(len(provider.messages), 1)
+        with self.factory() as session:
+            job = session.scalar(select(InvitationDeliveryJob))
+            self.assertEqual(job.status, "failed")
+            self.assertEqual(job.attempts, 1)
+            self.assertEqual(job.last_error, "RuntimeError")
+            self.assertEqual(job.encrypted_token, "")
+            self.assertIsNone(job.next_retry_at)
+            self.assertIsNone(job.locked_at)
+
+        second = dispatcher.run_once()
+        self.assertEqual(second["checked"], 0)
+        self.assertEqual(len(provider.messages), 1)
+
     def test_stale_lease_at_retry_ceiling_is_closed_without_delivery(self) -> None:
         provider = RecordingProvider()
         with self.factory() as session:
