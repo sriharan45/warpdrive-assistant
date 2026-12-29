@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from datetime import timedelta
+import base64
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -10,13 +12,14 @@ import uuid
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import select
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from backend.database import create_db_engine, create_session_factory
 from backend.email_service import InvitationDeliveryResult
 from backend.invitation_delivery_service import InvitationDeliveryDispatcher
 from backend.models import Invitation, InvitationDeliveryJob, User, utcnow
 from backend.security import hash_password, hash_token, generate_secure_token
-from backend.tenant_crypto import decrypt_invitation_token, encrypt_invitation_token
+from backend.tenant_crypto import _derive_aes_key, decrypt_invitation_token, encrypt_invitation_token
 
 ROOT = Path(__file__).resolve().parent.parent
 KEY = "phase90-test-encryption-key-material-at-least-32"
@@ -118,6 +121,34 @@ class TestPhase90InvitationDeliveryOutbox(unittest.TestCase):
                 key_material=KEY,
                 invitation_id=uuid.uuid4(),
             )
+
+    def test_invitation_tokens_use_separate_key_domain_and_read_legacy_v1(self) -> None:
+        encrypted = encrypt_invitation_token(
+            self.raw_token, key_material=KEY, invitation_id=self.invitation_id
+        )
+        self.assertTrue(encrypted.startswith("aesgcm:invitation:v2:"))
+        self.assertEqual(
+            decrypt_invitation_token(
+                encrypted, key_material=KEY, invitation_id=self.invitation_id
+            ),
+            self.raw_token,
+        )
+
+        # Recreate a pre-Phase-92 v1 ciphertext using the former shared key derivation.
+        nonce = os.urandom(12)
+        aad = f"invitation:{self.invitation_id}".encode("utf-8")
+        ciphertext = AESGCM(_derive_aes_key(KEY)).encrypt(
+            nonce, self.raw_token.encode("utf-8"), aad
+        )
+        legacy = "aesgcm:invitation:v1:" + base64.urlsafe_b64encode(
+            nonce + ciphertext
+        ).decode("ascii")
+        self.assertEqual(
+            decrypt_invitation_token(
+                legacy, key_material=KEY, invitation_id=self.invitation_id
+            ),
+            self.raw_token,
+        )
 
     def test_delivery_success_clears_encrypted_token_after_commit(self) -> None:
         provider = RecordingProvider()
