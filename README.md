@@ -265,3 +265,5 @@ No open-source license has been assigned yet. All rights remain with the project
 - Phase 90: invitation delivery is committed to an encrypted durable outbox; a bounded worker retries transient provider failures and clears encrypted token material after delivery or invalidation.
 
 - Phase 91: invitation delivery provider calls run outside database sessions; stale workers cannot overwrite a recovered delivery lease.
+
+- Phase 92: invitation outbox tokens use a purpose-separated AES-GCM key derivation; legacy v1 tokens remain decryptable during pending-job compatibility.
