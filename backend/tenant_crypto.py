@@ -98,3 +98,39 @@ def decrypt_tenant_uri(
     if not decoded:
         raise TenantEncryptionDecryptError("Decrypted tenant URI is empty.")
     return decoded
+
+
+_INVITATION_TOKEN_PREFIX = "aesgcm:invitation:v1:"
+
+
+def encrypt_invitation_token(raw_token: str, *, key_material: str | None, invitation_id: str | uuid.UUID) -> str:
+    """Encrypt a raw invitation token with AES-GCM and invitation-scoped associated data."""
+    token = str(raw_token or "").strip()
+    if not token:
+        raise ValueError("Invitation token cannot be empty.")
+    key = _derive_aes_key(key_material)
+    nonce = os.urandom(12)
+    aad = f"invitation:{uuid.UUID(str(invitation_id))}".encode("utf-8")
+    ciphertext = AESGCM(key).encrypt(nonce, token.encode("utf-8"), aad)
+    encoded = base64.urlsafe_b64encode(nonce + ciphertext).decode("ascii")
+    return f"{_INVITATION_TOKEN_PREFIX}{encoded}"
+
+
+def decrypt_invitation_token(encrypted_token: str, *, key_material: str | None, invitation_id: str | uuid.UUID) -> str:
+    """Authenticate and decrypt a token only for its owning invitation record."""
+    token = str(encrypted_token or "").strip()
+    if not token.startswith(_INVITATION_TOKEN_PREFIX):
+        raise TenantEncryptionDecryptError("Encrypted invitation token format is invalid.")
+    key = _derive_aes_key(key_material)
+    try:
+        payload = base64.urlsafe_b64decode(token[len(_INVITATION_TOKEN_PREFIX):].encode("ascii"))
+        if len(payload) < 13:
+            raise ValueError("truncated")
+        aad = f"invitation:{uuid.UUID(str(invitation_id))}".encode("utf-8")
+        plaintext = AESGCM(key).decrypt(payload[:12], payload[12:], aad)
+        decoded = plaintext.decode("utf-8").strip()
+        if not decoded:
+            raise ValueError("empty")
+        return decoded
+    except Exception as exc:
+        raise TenantEncryptionDecryptError("Encrypted invitation token could not be authenticated.") from exc
