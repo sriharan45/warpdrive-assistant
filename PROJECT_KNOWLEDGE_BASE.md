@@ -465,3 +465,30 @@ These are acceptance/operational follow-ups, not failures of the dependency/fron
 - Phase 57 tests verify the exact expiry boundary and employee-scoped cleanup in a synthetic in-memory database. They do not claim that a real Production temporary-memory row has reached expiry or that live Production cleanup has executed.
 - The existing Production employee-memory flag remains `MEMORY_ENABLED=false`. Do not enable it or create Production test identities as part of these documentation/backlog tasks.
 - Phase 70 makes no application, API, database, secret, environment-variable, hosting, or paid-plan changes.
+
+
+## 11. Release and acceptance handover — 2026-12-29
+
+### 11.1 Phase 71 and Phase 72 merge/deployment evidence
+
+- Phase 71 PR #68 merged as `94741deabc2716fc9fc41e9e9508947ca90cf27b`. It reconciled stale deployment claims across the README and knowledge base and added a deployment truth handover.
+- Phase 72 PR #69 merged as `e97681f7b1f74ea6bb816850a4eb37d21bb0beb6`. It adds a deterministic simulated SQLAlchemy query failure to the Phase 52 security tests for both chat request and login failed-attempt limiters.
+- The Phase 72 regression asserts sanitized HTTP 503 responses, `service_unavailable` error codes, `Cache-Control: no-store`, rollback, and session closure. The protected quality gate passed: the main consolidated security/backend group reported 67 passed, with four additional targeted SQL aggregation/body replay checks passing; 16 frontend tests and the production Vite build succeeded. Python/JavaScript CodeQL, npm audit, pip-audit and Bandit passed.
+- Render Production deployment `dep-dcpk4u0m7kps73b07rf0` reached **Live** on `e97681f`. The new instance completed application startup and Render logs recorded `GET /health/live` returning HTTP 200. This is a test/documentation-only commit; Phase 68 (`360830d`) remains the latest application-code release.
+- Production remains on Render Free, one instance, auto-deploy from `master`, health path `/health/live`. No Production environment value, secret, database, tenant, or employee data was changed in Phases 71–72.
+
+### 11.2 Preview environment status — read-only recheck
+
+- The separate Render service `warpdrive-assistant-preview` (`srv-dcicvcmgekts73ekei10`) remains on branch `master`, Free plan, Singapore region, with Auto-Deploy disabled. Its most recent Live deployment is `1f235199fc97ae1eff013cfeaabf9cd2199f58e8` (Phase 56 route-loading resilience), older than current master.
+- The service environment key-name inventory includes `DATABASE_URL`, `GEMINI_API_KEY`, `NEON_API_KEY`, `NEON_ORG_ID`, `NEON_PG_VERSION`, `NEON_REGION_ID`, and tenant provisioning flags. Values were not read.
+- Because the actual `DATABASE_URL` target cannot be confirmed from the key-name inventory, do not trigger a Preview deployment, migration, employee activation/provisioning, document upload, or Gemini acceptance test until an authorized operator confirms in the Render Dashboard that it points to the dedicated Preview Neon project/branch, not Production.
+
+### 11.3 Remaining acceptance items
+
+1. **Existing Employee Production smoke test:** one authorized existing employee must use their own private credentials to sign in, complete a first document-grounded interaction, and sign out. No credentials should be shared with automation; do not create a Production test identity.
+2. **Preview live end-to-end acceptance:** blocked pending direct confirmation that the hidden Preview `DATABASE_URL` targets the dedicated Preview Neon database. After confirmation, update/deploy the Preview service manually and use synthetic accounts/documents only.
+3. **Direct cross-tenant Production negative probe:** optional and unperformed; automated cross-employee API and memory owner-isolation regressions already exist. Only run a direct live probe with a specific authorized, non-invasive test plan.
+4. **Temporary-memory expiry:** the recorded temporary-memory row's `expires_at` is `2027-01-20T13:41:40Z` (2027-01-20 19:11:40 IST). Verify actual cleanup only after that deadline, and only if the row still exists and access is authorized.
+5. **Portable encrypted `pg_dump` archives:** remain deferred for the synthetic-data demo stage; provider-side Neon snapshots and isolated restore checks remain the interim posture. Never create unencrypted local dumps.
+
+Production `MEMORY_ENABLED=false` remains unchanged. Automated/Preview test data remains synthetic-only, and strict ₹0 recurring-cost guardrails remain in force.
