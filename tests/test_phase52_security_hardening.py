@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ast
+
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import io
@@ -1524,6 +1526,36 @@ class TestPhase52SecurityHardening(unittest.TestCase):
             "Authentication service is temporarily unavailable. Please retry shortly.",
         )
         self.assertEqual(calls, {"commit": 1, "rollback": 1})
+
+
+    def test_19_invitation_lifecycle_uses_guarded_commit_before_dispatch(self) -> None:
+        """Invitation write routes must use guarded commits and dispatch only after acceptance commits."""
+        source = (PROJECT_ROOT / "backend" / "auth_routes.py").read_text(encoding="utf-8")
+        module = ast.parse(source)
+        functions = {
+            node.name: node
+            for node in module.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
+        for name in ("create_invitation", "revoke_invitation", "accept_invitation"):
+            with self.subTest(route=name):
+                calls = [
+                    node.func.id
+                    for node in ast.walk(functions[name])
+                    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                ]
+                self.assertIn("_commit_auth_transaction", calls)
+                self.assertNotIn("commit", calls)
+
+        accept_calls = [
+            node.func.id
+            for node in ast.walk(functions["accept_invitation"])
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        ]
+        self.assertLess(
+            accept_calls.index("_commit_auth_transaction"),
+            accept_calls.index("_wake_provisioning_dispatcher"),
+        )
 
 
 if __name__ == "__main__":
