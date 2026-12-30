@@ -489,5 +489,31 @@ class TestPhase90InvitationDeliveryOutbox(unittest.TestCase):
             self.assertEqual(job.encrypted_token, "")
 
 
+    def test_provider_exception_details_are_not_persisted_or_logged(self) -> None:
+        sensitive_marker = "synthetic-recipient-token-secret"
+
+        class LeakyProvider:
+            provider_name = "test"
+
+            def send_invitation(self, message):
+                raise RuntimeError(f"provider rejected payload: {sensitive_marker}")
+
+        dispatcher = self._dispatcher(LeakyProvider())
+        with patch("backend.invitation_delivery_service.logger.warning") as warning:
+            result = dispatcher.run_once()
+
+        self.assertEqual(result["failed"], 1)
+        warning.assert_called_once()
+        logged = " ".join(str(part) for part in warning.call_args.args)
+        self.assertNotIn(sensitive_marker, logged)
+        with self.factory() as session:
+            job = session.scalar(select(InvitationDeliveryJob))
+            self.assertEqual(job.status, "failed")
+            self.assertEqual(job.last_error, "RuntimeError")
+            self.assertNotIn(sensitive_marker, job.last_error)
+            self.assertIsNotNone(job.next_retry_at)
+            self.assertTrue(job.encrypted_token)
+
+
 if __name__ == "__main__":
     unittest.main()
