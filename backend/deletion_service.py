@@ -43,6 +43,10 @@ from backend.tenant_router import TenantClientManager
 logger = logging.getLogger("tinylm.deletion")
 
 
+class TenantDataPurgeUnavailableError(RuntimeError):
+    """Raised when tenant data exists but its database cannot be reached for a safe purge."""
+
+
 @dataclass
 class DeletionSummary:
     dry_run: bool
@@ -184,17 +188,10 @@ def _apply_tenant_step(
 
     neon_project_id = mapping.neon_project_id
     if not mapping.encrypted_connection_uri:
-        return (
-            {
-                "conversations": 0,
-                "messages": 0,
-                "citations": 0,
-                "feedback": 0,
-                "permanent_memories": 0,
-                "temporary_memories": 0,
-                "private_notes": 0,
-            },
-            neon_project_id,
+        # Never report a successful zero-count purge when the tenant DB still exists
+        # but its connection material is missing. Offboarding must remain retryable.
+        raise TenantDataPurgeUnavailableError(
+            "Employee tenant database connection is unavailable; data purge was not performed."
         )
 
     if not dry_run and tenant_manager is not None:
