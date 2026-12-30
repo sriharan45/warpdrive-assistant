@@ -47,6 +47,10 @@ _SENSITIVE_METADATA_KEYS = frozenset(
     }
 )
 
+_SENSITIVE_METADATA_KEYS_NORMALIZED = frozenset(
+    re.sub(r"[^a-z0-9]", "", item) for item in _SENSITIVE_METADATA_KEYS
+)
+
 # Balanced Argon2id parameters suitable for CPU-only 512 MB cloud containers and OWASP guidance.
 _ARGON2_HASHER = PasswordHasher(
     time_cost=2,
@@ -217,6 +221,17 @@ def decode_access_token(token: str, jwt_secret: str) -> dict[str, Any]:
     return payload
 
 
+def _sanitize_audit_metadata_value(value: Any) -> Any:
+    """Recursively sanitize dictionaries at any depth inside audit metadata containers."""
+    if isinstance(value, dict):
+        return sanitize_audit_metadata(value)
+    if isinstance(value, list):
+        return [_sanitize_audit_metadata_value(item) for item in value]
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value
+    return str(value)
+
+
 def sanitize_audit_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
     """Recursively strip or redact secret/token/password keys before persisting audit logs."""
     if not metadata:
@@ -228,16 +243,15 @@ def sanitize_audit_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
     for key, val in metadata.items():
         key_str = str(key)
         lowered = key_str.lower()
-        if lowered in _SENSITIVE_METADATA_KEYS or any(
-            frag in lowered for frag in ("password", "secret", "token", "api_key", "authorization")
+        normalized_key = re.sub(r"[^a-z0-9]", "", lowered)
+        if normalized_key in _SENSITIVE_METADATA_KEYS_NORMALIZED or any(
+            frag in normalized_key for frag in ("password", "secret", "token", "apikey", "authorization")
         ):
             cleaned[key_str] = "[REDACTED]"
         elif isinstance(val, dict):
             cleaned[key_str] = sanitize_audit_metadata(val)
         elif isinstance(val, list):
-            cleaned[key_str] = [
-                sanitize_audit_metadata(item) if isinstance(item, dict) else item for item in val
-            ]
+            cleaned[key_str] = _sanitize_audit_metadata_value(val)
         elif isinstance(val, (str, int, float, bool)) or val is None:
             cleaned[key_str] = val
         else:
