@@ -739,3 +739,10 @@ Production `MEMORY_ENABLED=false` remains unchanged. Automated/Preview test data
 - Verified the endpoint returns sanitized HTTP 503 / `service_unavailable` / `Cache-Control: no-store`, and neither exception detail appears in the response or captured application logs.
 - Verified rollback and Session close are attempted; logs contain exception class names only.
 - Test-only change. No Production/Preview database, migration, deployment, secret, environment variable, live email, paid service, or user data change. Production `MEMORY_ENABLED=false` and strict ₹0 recurring spend remain unchanged.
+
+## Phase 102 — Invitation provider error redaction
+
+- Added a synthetic provider exception containing a sensitive marker to the isolated SQLite invitation delivery regression.
+- Verified only the exception class is persisted as `last_error`; the provider's exception message and sensitive marker are excluded from warning logs.
+- Verified retryable failures retain encrypted token material and a retry schedule, preserving delivery recovery.
+- Test-only change on a feature branch. No Production/Preview database, migration, deployment, secret, environment variable, live email, paid service, or user data change. Production memory settings and strict ₹0 recurring spend remain unchanged.
