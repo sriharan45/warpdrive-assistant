@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from types import SimpleNamespace
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from backend.security import sanitize_audit_metadata
 from backend.tenant_router import TenantClientManager, TenantClients
@@ -50,17 +50,16 @@ class TestTenantClientManagerShutdown(unittest.TestCase):
         )
         manager._cache = OrderedDict([("synthetic-employee", client)])
 
-        manager.close_all()
+        # Model a request that already holds the client lease when shutdown begins.
+        with patch.object(manager, "_resolve_internal", return_value=client):
+            with manager.lease_for_employee(None, employee_id="00000000-0000-0000-0000-000000000001"):
+                manager.close_all()
+                self.assertEqual(manager.cached_count, 0)
+                self.assertTrue(client.retired)
+                self.assertFalse(client.is_closed)
+                engine.dispose.assert_not_called()
 
-        self.assertEqual(manager.cached_count, 0)
-        self.assertTrue(client.retired)
-        self.assertFalse(client.is_closed)
-        engine.dispose.assert_not_called()
-
-        # The last lease holder performs the deferred close after releasing use.
-        client.active_uses -= 1
-        if client.retired and client.active_uses == 0:
-            client.close()
+        # lease_for_employee's finally block closes the retired client after release.
         self.assertTrue(client.is_closed)
         engine.dispose.assert_called_once_with()
 
