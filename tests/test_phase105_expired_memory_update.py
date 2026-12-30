@@ -77,5 +77,48 @@ class TestExpiredTemporaryMemoryUpdate(unittest.TestCase):
             self.assertEqual(updated.expires_at, self.now + timedelta(hours=1, days=7))
 
 
+    def test_foreign_employee_cannot_read_update_or_delete_memory(self) -> None:
+        other_employee_id = uuid.uuid4()
+        with Session(self.engine) as session:
+            owned = self.service.create_memory(
+                session,
+                employee_id=self.employee_id,
+                memory_content="Synthetic employee-owned task.",
+                now=self.now,
+            )
+            session.commit()
+
+            self.assertIsNone(
+                self.service.get_memory(
+                    session,
+                    employee_id=other_employee_id,
+                    memory_id=owned.id,
+                    now=self.now,
+                )
+            )
+            self.assertIsNone(
+                self.service.update_memory(
+                    session,
+                    employee_id=other_employee_id,
+                    memory_id=owned.id,
+                    memory_content="Unauthorized replacement attempt.",
+                    now=self.now + timedelta(minutes=1),
+                )
+            )
+            self.assertFalse(
+                self.service.delete_memory(
+                    session,
+                    employee_id=other_employee_id,
+                    memory_id=owned.id,
+                )
+            )
+
+            persisted = session.scalar(
+                select(TenantTemporaryMemory).where(TenantTemporaryMemory.id == owned.id)
+            )
+            self.assertIsNotNone(persisted)
+            self.assertEqual(persisted.memory_content, "Synthetic employee-owned task.")
+
+
 if __name__ == "__main__":
     unittest.main()
