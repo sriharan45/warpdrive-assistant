@@ -519,6 +519,12 @@ class TemporaryMemoryService:
             return None
 
         now_utc = _as_utc(now) or utcnow()
+        if (_as_utc(row.expires_at) or now_utc) <= now_utc:
+            # Expired records must never be revived by an edit that extends retention.
+            session.delete(row)
+            session.flush()
+            return None
+
         if memory_content is not None:
             cleaned = " ".join(memory_content.split()).strip()
             if not cleaned:
