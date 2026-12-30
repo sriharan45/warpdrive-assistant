@@ -486,10 +486,12 @@ class TemporaryMemoryService:
     ) -> TemporaryMemoryItem | None:
         emp_uuid = _require_uuid(employee_id, "employee_id")
         mem_uuid = _require_uuid(memory_id, "memory_id")
+        now_utc = _as_utc(now) or utcnow()
         row = session.scalar(
             select(TenantTemporaryMemory).where(
                 TenantTemporaryMemory.id == mem_uuid,
                 TenantTemporaryMemory.employee_id == emp_uuid,
+                TenantTemporaryMemory.expires_at > now_utc,
             )
         )
         return _to_item(row) if row is not None else None
