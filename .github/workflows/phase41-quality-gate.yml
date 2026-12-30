@@ -56,7 +56,8 @@ jobs:
             tests/test_memory_reconciliation.py \
             tests/test_phase39_observability.py \
             tests/test_phase51_rag_evaluation.py \
-            tests/test_phase52_security_hardening.py
+            tests/test_phase52_security_hardening.py \
+            tests/test_phase95_temporal_memory.py
 
       - name: Run Phase 90 invitation delivery outbox regressions
         env:

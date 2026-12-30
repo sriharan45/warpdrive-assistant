@@ -11,11 +11,12 @@ from typing import Any, Callable, Literal, Sequence
 
 import httpx
 
-from backend.memory_service import contains_sensitive_secret, resolve_current_date_iso
+from backend.memory_service import IST_TIMEZONE, contains_sensitive_secret, resolve_current_date_iso
 from backend.temporary_memory_service import (
     TemporaryMemoryItem,
     VALID_TEMPORARY_MEMORY_STATUSES,
     VALID_TEMPORARY_MEMORY_TYPES,
+    extract_explicit_event_date,
 )
 
 logger = logging.getLogger(__name__)
@@ -85,7 +86,9 @@ _TEMPORARY_INTENT_RE = re.compile(
 )
 
 _TASK_COMPLETION_RE = re.compile(
-    r"\b(?:i|we)(?:'ve|\s+have)?\s+(?:finished|completed|done\s+with|wrapped\s+up|closed)\b",
+    r"\b(?:i|we)(?:'ve|\s+have)?\s+(?:finished|completed|done\s+with|wrapped\s+up|closed)\b|"
+    r"\b(?:i|we)\s+(?:actually\s+|did\s+)?(?:took|take)\s+(?:the\s+|my\s+)?leave\b|"
+    r"\b(?:i|we)\s+went\s+on\s+(?:the\s+|my\s+)?leave\b",
     re.IGNORECASE,
 )
 _TASK_CANCEL_RE = re.compile(
@@ -202,45 +205,20 @@ def _parse_event_date(raw_val: Any) -> datetime | None:
         return None
 
 
-_MONTH_NAMES = {
-    "january": 1, "jan": 1, "february": 2, "feb": 2, "march": 3, "mar": 3,
-    "april": 4, "apr": 4, "may": 5, "june": 6, "jun": 6, "july": 7, "jul": 7,
-    "august": 8, "aug": 8, "september": 9, "sep": 9, "sept": 9,
-    "october": 10, "oct": 10, "november": 11, "nov": 11, "december": 12, "dec": 12,
-}
-
-
 def _extract_rule_event_date(cleaned: str, date_iso: str) -> datetime | None:
     """Resolve explicit and simple relative deadlines using the message's recorded date."""
     try:
         ref = date.fromisoformat(date_iso[:10])
     except ValueError:
-        ref = datetime.now(timezone.utc).date()
+        ref = datetime.now(IST_TIMEZONE).date()
 
-    iso_match = re.search(r"\b(\d{4}-\d{2}-\d{2})\b", cleaned)
-    if iso_match:
-        return _parse_event_date(iso_match.group(1))
-
-    m = re.search(
-        r"\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|"
-        r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{1,2})(?:st|nd|rd|th)?\b",
+    explicit_date = extract_explicit_event_date(
         cleaned,
-        re.IGNORECASE,
+        reference_date=ref,
+        roll_forward_if_past=True,
     )
-    if m:
-        month = _MONTH_NAMES[m.group(1).lower()]
-        day = int(m.group(2))
-        year = ref.year
-        try:
-            candidate = date(year, month, day)
-        except ValueError:
-            return None
-        if candidate < ref:
-            try:
-                candidate = date(year + 1, month, day)
-            except ValueError:
-                return None
-        return datetime(candidate.year, candidate.month, candidate.day, 12, 0, 0, tzinfo=timezone.utc)
+    if explicit_date is not None:
+        return datetime(explicit_date.year, explicit_date.month, explicit_date.day, 12, 0, 0, tzinfo=timezone.utc)
 
     relative_match = re.search(r"\b(?:in|after|within)\s*(\d{1,3})\s*(days?|weeks?)\b", cleaned, re.IGNORECASE)
     if relative_match:

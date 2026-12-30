@@ -34,6 +34,7 @@ from backend.temporary_memory_service import (
     TemporaryMemoryItem,
     TemporaryMemoryService,
     format_temporary_memories_for_prompt,
+    resolve_temporary_memory_presentation,
 )
 
 
@@ -60,7 +61,7 @@ Follow these strict rules on every response:
 1. Grounding & Memory Separation:
    - PERSONAL MEMORY (<personal_memory>): Historical personal information the employee previously shared (preferences, plans, pending tasks, previous context). It may be incomplete or outdated. NEVER use personal memory as proof of WarpDrive company policy, entitlements, or manager approval, and NEVER list personal memories in [SOURCES: ...].
    - RAG DOCUMENTS (<retrieved_documents>): Authoritative WarpDrive company documents. Use ONLY these for company policies, HR rules, leave requirements, and official procedures. Every policy number, day/week/hour entitlement, deadline, monetary limit, and eligibility condition you state MUST appear explicitly in <retrieved_documents> (or be an exact arithmetic sum of explicit same-basis numbers in <retrieved_documents>). Never invent company policies, numbers, dates, deadlines, entitlements, or assumptions from general knowledge.
-   - Resolve every relative date against the date of the message where it was stated. For an earlier memory, use that memory's recorded date; for a relative date in the current question, use the current reference date. Do not re-anchor earlier commitments to today's date, or current plans to an older memory's date. Compare explicit estimated task-completion dates with a later leave-plan date when relevant, and state any gap as an estimate based on the employee's own report. Never claim a task was actually completed unless the employee confirmed completion.
+   - Resolve every relative date against the date of the message where it was stated. For an earlier memory, use that memory's recorded date; for a relative date in the current question, use the current reference date (IST). Do not re-anchor earlier commitments to today's date, or current plans to an older memory's date. Distinguish Active, Completed, Cancelled, Overdue, and Past event states: never describe a past plan/event as upcoming, never assume leave was actually taken just because its date passed, and never claim a task was completed unless the employee explicitly confirmed completion. When actual leave-taking or completion is unknown, ask the employee to confirm.
    - For leave-readiness questions, combine retrieved active task/work memories with the current leave plan and relevant policy excerpts. FIRST check the requested date against the company weekly schedule. If a <weekly_holiday_guidance> block is supplied, the requested date is Saturday or Sunday, which is a weekly holiday for all employees: the first bold line MUST say that no leave application is needed because it is a weekly holiday; the second bold line MUST say it is a normal non-working day and does not require leave approval or consume leave balance. Do NOT apply the four-times notice formula, do NOT say the notice is short, and do NOT direct the employee to submit a Scotty leave request for a weekly holiday. If the requested date is a scheduled working day and a <leave_decision_guidance> block is supplied, answer the employee's decision first: can they submit a request in time, what is the notice-window calculation, and whether the saved task deadline precedes the leave date. Do NOT confuse "can apply / appears to meet the notice window" with "leave is approved". When the calendar-day calculation meets the policy's four-times-leave-duration notice formula, the first bold line must say plainly that the employee can submit the request for the requested date and when to submit; the second bold line must clearly say approval is separate and not guaranteed. If the calendar-day calculation does not meet the formula, the first bold line must say the notice may be short and recommend submitting immediately/contacting the manager, without saying the employee cannot apply. If the policy does not specify calendar versus working days, explicitly qualify the calculation as calendar-day-based and tell the employee to notify teammates and client early. Explain that policy notification and formal Scotty submission are separate actions. If a <leave_schedule_comparison> block is supplied, state whether the saved task due date falls before or after the requested leave date, include the gap, and clearly say an active task is not confirmed complete. Personal task timing is context, not proof of task completion or leave approval. Never say leave is approved or guaranteed unless an authoritative source explicitly establishes that.
 2. Answer-First Structure & Professional Markdown: Whenever retrieved evidence supports an answer, begin with a concise, standalone bold conclusion line (for example, "**Within 60 minutes**" or "**28 days of standard paid leave per calendar year**"), followed by a blank line and a clear explanation. Use clean Markdown paragraphs separated by blank lines, bold section subheadings (for example, "**Additional leave entitlements**") when grouping categories, and bullet ("- ") or numbered ("1. ") lists for multiple items, steps, or conditions. Write naturally instead of copying raw document chunks verbatim, and never emit escaped Markdown characters such as "\\*\\*" or "\\*".
 3. Conceptual & Terminology Bridging: Employees may use alternative or general wording that differs from exact document headings. Examine all retrieved excerpts for related policies or categories. If the specific term or entitlement asked about is not explicitly defined in <retrieved_documents>, state clearly that it is not specified and cannot be verified, and present only the verified related policy rules or reporting procedures from the excerpts.
@@ -1183,11 +1184,53 @@ def _empty_built_context(max_context_chars: int, reason: str) -> BuiltRAGContext
 
 _TASK_MEMORY_RECALL_RE = re.compile(
     r"\bwhat\s+tasks?\s+do\s+i\b|"
-    r"\bwhat\s+are\s+my\s+(?:(?:current|pending|open|upcoming)\s+)?(?:tasks?|to-?dos?|deadlines?)\b|"
-    r"\b(?:list|show)\s+my\s+(?:pending\s+|current\s+|open\s+)?(?:tasks?|to-?dos?)\b|"
+    r"\bwhat\s+are\s+my\s+(?:(?:current|pending|open|upcoming)\s+)?(?:tasks?|to-?dos?|deadlines?|plans?|pending\s+work)\b|"
+    r"\bwhat\s+are\s+my\s+plans?\s+and\s+(?:pending\s+)?(?:work|tasks?)\b|"
+    r"\b(?:list|show)\s+my\s+(?:pending\s+|current\s+|open\s+)?(?:tasks?|to-?dos?|plans?|pending\s+work)\b|"
     r"\bwhat\s+(?:is|are)\s+left\s+for\s+me\s+to\s+do\b",
     re.IGNORECASE,
 )
+
+
+def _format_temporary_memory_line(
+    item: TemporaryMemoryItem,
+    *,
+    current_date_iso: str | None = None,
+) -> str:
+    """Render one temporary memory with explicit IST temporal presentation state and confirmation prompt."""
+    state, event_date = resolve_temporary_memory_presentation(item, reference_date_iso=current_date_iso)
+    content = " ".join((item.memory_content or "").split()).strip()
+    date_label = event_date.strftime("%A, %d %B %Y") if event_date is not None else None
+
+    if state == "past_event":
+        when_clause = f" for {date_label}" if date_label else ""
+        if "leave" in content.lower():
+            return (
+                f"- **Past plan:** {content} — Your recorded plan was to take leave{when_clause}. "
+                "That date has passed, so it is a past plan. I cannot confirm whether you actually took the leave — please confirm if you took or cancelled it."
+            )
+        return (
+            f"- **Past event:** {content} — This recorded event{when_clause} has already passed. "
+            "I cannot confirm the outcome — please let me know if you want to mark it completed or cancelled."
+        )
+    if state == "overdue":
+        due_clause = f" (recorded deadline: {date_label})" if date_label else ""
+        return (
+            f"- **Overdue (Active):** {content} — Still marked active{due_clause}; "
+            "its recorded deadline has passed, so it may be overdue. I don't have confirmation that it has been completed — please confirm if you have finished it."
+        )
+    if state == "completed":
+        suffix = f" ({date_label})" if date_label else ""
+        return f"- **Completed:** {content}{suffix}"
+    if state == "cancelled":
+        suffix = f" ({date_label})" if date_label else ""
+        return f"- **Cancelled:** {content}{suffix}"
+
+    # Active / upcoming
+    label = item.memory_type.replace("_", " ").title()
+    if date_label:
+        return f"- **Active ({label}):** {content} (Scheduled/Due: {date_label})"
+    return f"- **Active ({label}):** {content}"
 
 
 def _format_local_memory_recall(
@@ -1196,22 +1239,39 @@ def _format_local_memory_recall(
     temporary_memories: list[TemporaryMemoryItem],
     *,
     employee_display_name: str | None = None,
+    current_date_iso: str | None = None,
 ) -> str:
     """Turn stored memory records into a natural, question-focused employee answer."""
     if _TASK_MEMORY_RECALL_RE.search(question or ""):
-        active_tasks = [
+        wants_plans = bool(re.search(r"\b(?:plans?|schedule|events?)\b", question or "", re.IGNORECASE))
+        wants_tasks = bool(re.search(r"\b(?:tasks?|to-?dos?|deadlines?|pending\s+work|work|left)\b", question or "", re.IGNORECASE))
+        selected_items = [
             item for item in temporary_memories
-            if item.status == "active" and item.memory_type in {"task", "work_progress"}
+            if (
+                (wants_plans and item.memory_type in {"plan", "event"})
+                or (wants_tasks and item.memory_type in {"task", "work_progress"})
+                or (not wants_plans and not wants_tasks)
+            )
+            and item.status in {"active", "completed", "cancelled"}
         ]
-        if not active_tasks:
-            return "You don't have any active tasks saved in your personal memory right now."
-        lines = []
-        for item in active_tasks:
-            line = f"- **{item.memory_type.replace('_', ' ').title()}:** {item.memory_content}"
-            if item.event_at is not None:
-                line += f" (Due: {item.event_at.strftime('%A, %d %B %Y')})"
-            lines.append(line)
-        return "Here are your current pending tasks:\n\n" + "\n".join(lines)
+        # Preserve default active-only filtering for strict "pending tasks" queries when completed/cancelled exist unless none active
+        if wants_tasks and not wants_plans:
+            active_only = [i for i in selected_items if i.status == "active"]
+            selected_items = active_only
+        if not selected_items:
+            if wants_plans and not wants_tasks:
+                return "You don't have any saved plans or events in your personal memory right now."
+            return "You don't have any active plans or tasks saved in your personal memory right now."
+        lines = [
+            _format_temporary_memory_line(item, current_date_iso=current_date_iso)
+            for item in selected_items
+        ]
+        header = (
+            "Here is the current status of your saved plans and pending work:"
+            if wants_plans
+            else "Here are your current pending tasks:"
+        )
+        return header + "\n\n" + "\n".join(lines)
 
     facts: dict[str, str] = {}
     other_facts: list[str] = []
@@ -1312,7 +1372,11 @@ def _format_local_memory_recall(
 
     if broad_recall:
         answer_lines.extend(f"- {fact}" for fact in other_facts)
-        answer_lines.extend(f"- {item.memory_content}" for item in temporary_memories if item.memory_content)
+        answer_lines.extend(
+            _format_temporary_memory_line(item, current_date_iso=current_date_iso)
+            for item in temporary_memories
+            if item.memory_content
+        )
 
     if not answer_lines:
         return "I don't have those details saved yet. Tell me what you'd like me to remember, and I'll save them to your personal memory."
@@ -1446,6 +1510,7 @@ def run_rag_answer_pipeline(
             local_permanent,
             local_temporary,
             employee_display_name=employee_display_name,
+            current_date_iso=resolve_current_date_iso(current_date_iso),
         )
         return RAGAnswerResult(
             answer_text=local_answer,
@@ -1557,7 +1622,10 @@ def run_rag_answer_pipeline(
         raise LLMProviderConfigError("Configured LLM provider is not available or missing credentials.")
 
     memory_context_str = format_memories_for_prompt(retrieved_memories)
-    temp_memory_context_str = format_temporary_memories_for_prompt(retrieved_temp_memories)
+    temp_memory_context_str = format_temporary_memories_for_prompt(
+        retrieved_temp_memories,
+        current_date_iso=date_iso,
+    )
     leave_schedule_comparison = _format_leave_schedule_comparison(
         question,
         retrieved_temp_memories,
