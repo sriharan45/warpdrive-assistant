@@ -239,8 +239,12 @@ def sanitize_audit_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
     for key, val in metadata.items():
         key_str = str(key)
         lowered = key_str.lower()
-        if lowered in _SENSITIVE_METADATA_KEYS or any(
-            frag in lowered for frag in ("password", "secret", "token", "api_key", "authorization")
+        normalized_key = re.sub(r"[^a-z0-9]", "", lowered)
+        sensitive_keys = {
+            re.sub(r"[^a-z0-9]", "", item) for item in _SENSITIVE_METADATA_KEYS
+        }
+        if normalized_key in sensitive_keys or any(
+            frag in normalized_key for frag in ("password", "secret", "token", "apikey", "authorization")
         ):
             cleaned[key_str] = "[REDACTED]"
         elif isinstance(val, dict):
