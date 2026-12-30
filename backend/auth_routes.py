@@ -763,6 +763,15 @@ def disable_admin_mfa(
     )
 
 
+def _load_refresh_token_for_update(session: Session, token_hash: str) -> RefreshToken | None:
+    """Lock a refresh-token row so concurrent rotations serialize on PostgreSQL."""
+    return session.scalar(
+        select(RefreshToken)
+        .where(RefreshToken.token_hash == token_hash)
+        .with_for_update()
+    )
+
+
 @auth_router.post("/refresh", response_model=RefreshResponse)
 def refresh_tokens(
     request: Request,
@@ -788,11 +797,7 @@ def refresh_tokens(
 
     try:
         token_hash = hash_token(raw_token)
-        existing = session.scalar(
-            select(RefreshToken)
-            .where(RefreshToken.token_hash == token_hash)
-            .with_for_update()
-        )
+        existing = _load_refresh_token_for_update(session, token_hash)
         if existing is None:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired refresh token.")
 
