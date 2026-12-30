@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unittest
 
-from backend.multi_intent_retrieval import decompose_query, merge_retrieved_chunks
+from backend.multi_intent_retrieval import decompose_query, merge_retrieved_chunks, retrieve_multi_intent
 from backend.rag_context import RetrievedChunk
 
 
@@ -67,6 +67,44 @@ class TestMultiIntentRetrieval(unittest.TestCase):
     def test_merge_enforces_limit(self) -> None:
         merged = merge_retrieved_chunks([[chunk("a", 0.9), chunk("b", 0.8)]], limit=1)
         self.assertEqual([item.chunk_id for item in merged], ["a"])
+
+    def test_partial_intent_failure_preserves_successful_evidence(self) -> None:
+        class FakeRetriever:
+            def __init__(self) -> None:
+                self.calls = []
+
+            def retrieve(self, _session, query, *, top_k, min_similarity):
+                self.calls.append((query, top_k, min_similarity))
+                if query.startswith("how do I"):
+                    raise RuntimeError("synthetic retrieval outage")
+                return [chunk("pto", 0.91)]
+
+        retriever = FakeRetriever()
+        merged, queries, failures = retrieve_multi_intent(
+            retriever,
+            object(),
+            "How many PTO days are available; how do I apply for leave?",
+            top_k=4,
+            min_similarity=0.2,
+        )
+        self.assertEqual(len(queries), 2)
+        self.assertEqual(failures, [1])
+        self.assertEqual([item.chunk_id for item in merged], ["pto"])
+        self.assertEqual(len(retriever.calls), 2)
+
+    def test_all_intent_failures_are_not_hidden_as_empty_evidence(self) -> None:
+        class BrokenRetriever:
+            def retrieve(self, _session, _query, *, top_k, min_similarity):
+                raise RuntimeError("synthetic total outage")
+
+        with self.assertRaisesRegex(RuntimeError, "synthetic total outage"):
+            retrieve_multi_intent(
+                BrokenRetriever(),
+                object(),
+                "How many PTO days are available; how do I apply for leave?",
+                top_k=4,
+                min_similarity=0.2,
+            )
 
 
 if __name__ == "__main__":
