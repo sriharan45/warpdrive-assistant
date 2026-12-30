@@ -34,6 +34,9 @@
     }
   ],
   "git": {
-    "deploymentEnabled": false
+    "deploymentEnabled": {
+      "*": false,
+      "master": true
+    }
   }
 }
