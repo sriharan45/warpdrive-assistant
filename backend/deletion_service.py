@@ -27,7 +27,7 @@ from backend.models import (
 )
 from backend.security import sanitize_audit_metadata
 from backend.tenant_crypto import decrypt_tenant_uri
-from backend.tenant_migrations import apply_tenant_migrations
+from backend.tenant_migrations import LATEST_TENANT_SCHEMA_VERSION, apply_tenant_migrations, get_tenant_schema_version
 from backend.tenant_models import (
     TenantConversation,
     TenantFeedback,
@@ -207,7 +207,21 @@ def _apply_tenant_step(
     )
     eng = create_db_engine(raw_uri)
     try:
-        apply_tenant_migrations(raw_uri, engine=eng)
+        if dry_run:
+            # A preview must be read-only: do not create extensions, tables, or migration rows.
+            # If the tenant schema is not already current, refuse to present incomplete counts.
+            try:
+                tenant_schema_version = get_tenant_schema_version(raw_uri, engine=eng)
+            except Exception as exc:
+                raise TenantDataPurgeUnavailableError(
+                    "Employee tenant schema cannot be inspected without migration; dry-run was not performed."
+                ) from exc
+            if tenant_schema_version != LATEST_TENANT_SCHEMA_VERSION:
+                raise TenantDataPurgeUnavailableError(
+                    "Employee tenant schema requires migration; dry-run was not performed to avoid changing data."
+                )
+        else:
+            apply_tenant_migrations(raw_uri, engine=eng)
         with create_session_factory(eng)() as ts:
             counts = _count_or_purge_tenant_db(ts, employee_id=employee_id, dry_run=dry_run)
         return counts, neon_project_id
