@@ -282,6 +282,7 @@ def update_my_memory(
 ) -> MemoryRecordOut:
     """Update a temporary or permanent memory strictly inside the employee's tenant DB."""
     settings = _require_memory_enabled(request)
+    _enforce_memory_rate_limit(request, current_user.id)
     if body.content is None and body.status is None and body.duration_days is None and body.event_at is None:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
