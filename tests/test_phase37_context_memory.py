@@ -336,7 +336,7 @@ class TestPhase37ContextMemory(unittest.TestCase):
                 include_expired=False,
                 now=now,
             )
-            self.assertNotIn(expired_id, {item.id for item in active_only})
+            self.assertNotIn(str(expired_id), {item.id for item in active_only})
             self.assertIsNone(session.get(TenantTemporaryMemory, expired_id))
 
 
