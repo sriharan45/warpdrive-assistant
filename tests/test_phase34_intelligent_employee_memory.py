@@ -622,8 +622,19 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
                 now=now + timedelta(minutes=2),
             )
             self.assertEqual(ambiguous, [])
-            self.assertEqual(svc.get_memory(s, employee_id=self.emp_a.id, memory_id=billing.id).status, "active")
-            self.assertEqual(svc.get_memory(s, employee_id=self.emp_a.id, memory_id=portal.id).status, "active")
+            # Use the test's fixed clock: direct lookups now enforce the retention deadline.
+            self.assertEqual(
+                svc.get_memory(
+                    s, employee_id=self.emp_a.id, memory_id=billing.id, now=now + timedelta(minutes=2)
+                ).status,
+                "active",
+            )
+            self.assertEqual(
+                svc.get_memory(
+                    s, employee_id=self.emp_a.id, memory_id=portal.id, now=now + timedelta(minutes=2)
+                ).status,
+                "active",
+            )
 
             # A distinguishing phrase should still update the intended task.
             specific = svc.apply_task_status_update(
