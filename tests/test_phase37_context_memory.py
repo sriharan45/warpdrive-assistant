@@ -304,5 +304,41 @@ class TestPhase37ContextMemory(unittest.TestCase):
             )
 
 
+    def test_explicit_expired_memory_history_is_not_cleaned_on_read(self) -> None:
+        service = TemporaryMemoryService(cleanup_on_read=True)
+        now = datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc)
+        with self.factory() as session:
+            expired = TenantTemporaryMemory(
+                employee_id=self.employee_a_id,
+                memory_content="Synthetic expired task retained for history inspection.",
+                memory_type="task",
+                created_at=now - timedelta(days=31),
+                updated_at=now - timedelta(days=31),
+                expires_at=now,
+                status="active",
+            )
+            session.add(expired)
+            session.commit()
+            expired_id = expired.id
+
+            history = service.list_memories(
+                session,
+                employee_id=self.employee_a_id,
+                include_expired=True,
+                now=now,
+            )
+            self.assertIn(expired_id, {item.id for item in history})
+            self.assertIsNotNone(session.get(TenantTemporaryMemory, expired_id))
+
+            active_only = service.list_memories(
+                session,
+                employee_id=self.employee_a_id,
+                include_expired=False,
+                now=now,
+            )
+            self.assertNotIn(expired_id, {item.id for item in active_only})
+            self.assertIsNone(session.get(TenantTemporaryMemory, expired_id))
+
+
 if __name__ == "__main__":
     unittest.main()
