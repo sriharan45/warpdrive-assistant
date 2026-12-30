@@ -23,7 +23,7 @@ from backend.auth_schemas import (
 )
 from backend.config import BackendSettings
 from backend.database import get_db_session
-from backend.deletion_service import offboard_employee_permanently
+from backend.deletion_service import TenantDataPurgeUnavailableError, offboard_employee_permanently
 from backend.models import Invitation, RefreshToken, User, utcnow
 from backend.tenant_provisioning_service import TenantProvisioningService
 from backend.security import (
@@ -423,5 +423,10 @@ def offboard_employee(
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except TenantDataPurgeUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Employee tenant data store is unavailable; offboarding was paused safely. Retry after restoring access.",
+        ) from exc
 
     return DataDeletionCountsOut(**summary.to_dict())

@@ -30,7 +30,7 @@ from backend.chat_schemas import (
 )
 from backend.config import BackendSettings
 from backend.database import get_db_session
-from backend.deletion_service import purge_employee_self_service_data
+from backend.deletion_service import TenantDataPurgeUnavailableError, purge_employee_self_service_data
 from backend.embeddings import EmbeddingProvider
 from backend.llm_provider import (
     ConversationTurn,
@@ -926,11 +926,17 @@ def delete_my_personal_data(
         )
     settings: BackendSettings = request.app.state.settings
     tenant_manager = getattr(request.app.state, "tenant_client_manager", None)
-    summary = purge_employee_self_service_data(
-        session,
-        employee=current_user,
-        settings=settings,
-        tenant_manager=tenant_manager,
-        dry_run=dry_run,
-    )
+    try:
+        summary = purge_employee_self_service_data(
+            session,
+            employee=current_user,
+            settings=settings,
+            tenant_manager=tenant_manager,
+            dry_run=dry_run,
+        )
+    except TenantDataPurgeUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Employee data store is unavailable; no data was deleted. Please retry or contact an administrator.",
+        ) from exc
     return DataDeletionCountsOut(**summary.to_dict())
