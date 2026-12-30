@@ -18,7 +18,7 @@ from backend.llm_provider import (
     ModelProvider,
 )
 from backend.memory_budget import memory_api_budget_available, record_memory_api_usage
-from backend.multi_intent_retrieval import decompose_query, merge_retrieved_chunks
+from backend.multi_intent_retrieval import retrieve_multi_intent
 from backend.memory_classifier import prefilter_message
 from backend.memory_service import (
     EmployeeMemoryService,
@@ -1542,21 +1542,12 @@ def run_rag_answer_pipeline(
     )
     retrieval_top_k = max(top_k, 8) if needs_expanded_leave_k else top_k
     retriever = VectorRetriever(embedding_provider)
-    intent_queries = decompose_query(retrieval_query, max_intents=3)
-    if not intent_queries:
-        intent_queries = [retrieval_query]
-    per_intent_chunks = [
-        retriever.retrieve(
-            session,
-            intent_query,
-            top_k=retrieval_top_k,
-            min_similarity=effective_min_similarity,
-        )
-        for intent_query in intent_queries
-    ]
-    retrieved = merge_retrieved_chunks(
-        per_intent_chunks,
-        limit=retrieval_top_k * len(intent_queries),
+    retrieved, _intent_queries, _failed_intents = retrieve_multi_intent(
+        retriever,
+        session,
+        retrieval_query,
+        top_k=retrieval_top_k,
+        min_similarity=effective_min_similarity,
     )
     built = build_rag_context(
         retrieved,
