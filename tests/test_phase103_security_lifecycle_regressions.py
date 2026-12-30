@@ -16,7 +16,7 @@ class TestRecursiveAuditMetadataRedaction(unittest.TestCase):
             "outer": [
                 [
                     {"access_token": "synthetic-access-secret"},
-                    {"details": [{"nested": [{"api_key": "synthetic-api-secret"}]}]},
+                    {"details": [{"nested": [{"api_key": "synthetic-api-secret", "apiKey": "synthetic-camel-secret", "X-API-Key": "synthetic-header-secret"}]}]},
                 ]
             ],
             "safe": [{"status": "ok"}],
@@ -31,7 +31,7 @@ class TestRecursiveAuditMetadataRedaction(unittest.TestCase):
         )
         self.assertEqual(cleaned["safe"][0]["status"], "ok")
         self.assertNotIn("synthetic-access-secret", repr(cleaned))
-        self.assertNotIn("synthetic-api-secret", repr(cleaned))
+        self.assertNotIn("synthetic-api-secret", repr(cleaned))\n        self.assertNotIn("synthetic-camel-secret", repr(cleaned))\n        self.assertNotIn("synthetic-header-secret", repr(cleaned))
 
 
 class TestTenantClientManagerShutdown(unittest.TestCase):
