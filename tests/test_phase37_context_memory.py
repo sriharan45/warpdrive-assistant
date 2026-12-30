@@ -402,7 +402,7 @@ class TestPhase37ContextMemory(unittest.TestCase):
             self.assertEqual(len(notes), 1)
             self.assertEqual(notes[0].employee_id, self.employee_a_id)
             self.assertEqual(len(notes[0].note_content), 2000)
-            self.assertEqual(notes[0].created_at, now)
+            self.assertEqual(notes[0].created_at.replace(tzinfo=timezone.utc), now)
 
 
 if __name__ == "__main__":
