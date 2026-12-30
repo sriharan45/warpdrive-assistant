@@ -11,7 +11,7 @@ from backend.rag_context import RetrievedChunk
 _MAX_INTENTS = 3
 _SPLIT_PATTERNS = (
     re.compile(r"\s*;\s*"),
-    re.compile(r"\s*,\s*(?=(?:and\s+)?(?:how|what|when|where|which|who|why|can|could|should|do|does|is|are)\b)", re.I),
+    re.compile(r"\s*,\s*(?:and\s+)?(?=(?:how|what|when|where|which|who|why|can|could|should|do|does|is|are)\b)", re.I),
     re.compile(r"\s+also\s+", re.I),
 )
 
