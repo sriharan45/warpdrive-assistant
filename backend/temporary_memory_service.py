@@ -483,6 +483,7 @@ class TemporaryMemoryService:
         *,
         employee_id: str | uuid.UUID,
         memory_id: str | uuid.UUID,
+        now: datetime | None = None,
     ) -> TemporaryMemoryItem | None:
         emp_uuid = _require_uuid(employee_id, "employee_id")
         mem_uuid = _require_uuid(memory_id, "memory_id")
