@@ -296,3 +296,5 @@ No open-source license has been assigned yet. All rights remain with the project
 ## Final security audit
 
 - Added synthetic regression coverage proving rate-limiter database and rollback exception details are excluded from API responses and application logs; only exception class names are logged. No Production/Preview operations or configuration changes.
+
+- Phase 102: synthetic SQLite regression verifies invitation provider exception messages containing sensitive markers are neither persisted in outbox error fields nor written to application logs; only the exception class is retained, while retryable jobs keep their encrypted token and retry schedule. No Production/Preview operations or configuration changes.
