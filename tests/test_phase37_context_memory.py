@@ -327,7 +327,7 @@ class TestPhase37ContextMemory(unittest.TestCase):
                 include_expired=True,
                 now=now,
             )
-            self.assertIn(expired_id, {item.id for item in history})
+            self.assertIn(str(expired_id), {item.id for item in history})
             self.assertIsNotNone(session.get(TenantTemporaryMemory, expired_id))
 
             active_only = service.list_memories(
