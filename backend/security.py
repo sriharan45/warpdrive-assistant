@@ -217,6 +217,17 @@ def decode_access_token(token: str, jwt_secret: str) -> dict[str, Any]:
     return payload
 
 
+def _sanitize_audit_metadata_value(value: Any) -> Any:
+    """Recursively sanitize dictionaries at any depth inside audit metadata containers."""
+    if isinstance(value, dict):
+        return sanitize_audit_metadata(value)
+    if isinstance(value, list):
+        return [_sanitize_audit_metadata_value(item) for item in value]
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value
+    return str(value)
+
+
 def sanitize_audit_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
     """Recursively strip or redact secret/token/password keys before persisting audit logs."""
     if not metadata:
@@ -235,9 +246,7 @@ def sanitize_audit_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
         elif isinstance(val, dict):
             cleaned[key_str] = sanitize_audit_metadata(val)
         elif isinstance(val, list):
-            cleaned[key_str] = [
-                sanitize_audit_metadata(item) if isinstance(item, dict) else item for item in val
-            ]
+            cleaned[key_str] = _sanitize_audit_metadata_value(val)
         elif isinstance(val, (str, int, float, bool)) or val is None:
             cleaned[key_str] = val
         else:
