@@ -78,6 +78,10 @@ describe("WarpDrive Assistant Frontend", () => {
     expect(screen.queryByRole("link", { name: /Employee Portal Sign In/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /Administrator Console/i })).not.toBeInTheDocument();
     expect(screen.getByText(/Privacy & Security Architecture/i)).toBeInTheDocument();
+    const featuresHeading = screen.getByRole("heading", {
+      name: /Built for trustworthy workplace knowledge retrieval/i,
+    });
+    expect(featuresHeading.parentElement?.className).not.toContain("max-w-2xl");
     const empLink = screen.getByRole("link", { name: /^Employee Login$/i });
     const admLink = screen.getByRole("link", { name: /^Admin Login$/i });
     expect(empLink.className).toBe(admLink.className);

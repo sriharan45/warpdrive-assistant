@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import hashlib
 import html
 import logging
@@ -49,8 +49,9 @@ _PERSONAL_MEMORY_RECALL_RE = re.compile(
     r"\b(?:who\s+am\s+i|what\s+(?:is|are)\s+my\s+(?:name|age|date\s+of\s+birth|dob|birthday|role|job|team|department|manager|employer|location|preferences?)|"
     r"(?:what\s+do\s+you\s+(?:know|remember)\s+about\s+me|can\s+you\s+(?:say|tell)\s+about\s+me|can\s+you\s+tell\s+me\s+about\s+myself|tell\s+me\s+about\s+myself)|"
     r"what\s+tasks?\s+do\s+i\s+(?:currently\s+)?(?:have|need)\s+(?:pending|open|left)?|"
-    r"what\s+are\s+my\s+(?:(?:current|pending|open|upcoming)\s+)?(?:tasks?|to-?dos?|deadlines?)|"
-    r"(?:list|show)\s+my\s+(?:pending\s+|current\s+|open\s+)?(?:tasks?|to-?dos?)|"
+    r"what\s+are\s+my\s+(?:(?:current|pending|open|upcoming)\s+)?(?:tasks?|to-?dos?|deadlines?|plans?|pending\s+work)|"
+    r"what\s+are\s+my\s+plans?\s+and\s+(?:pending\s+)?(?:work|tasks?)|"
+    r"(?:list|show)\s+my\s+(?:pending\s+|current\s+|open\s+)?(?:tasks?|to-?dos?|plans?|pending\s+work)|"
     r"what\s+(?:is|are)\s+left\s+for\s+me\s+to\s+do|"
     r"what\s+did\s+i\s+(?:tell|say|mention)\s+you|"
     r"what\s+have\s+i\s+(?:told|said|mentioned)|"
@@ -242,15 +243,19 @@ def format_memories_for_prompt(memories: Sequence[MemoryItem]) -> str:
     return "\n".join(lines)
 
 
+IST_TIMEZONE = timezone(timedelta(hours=5, minutes=30), name="IST")
+
+
 def resolve_current_date_iso(current_date: date | str | None = None) -> str:
-    """Return current UTC calendar date in ISO-8601 YYYY-MM-DD format."""
-    if isinstance(current_date, date) and not isinstance(current_date, datetime):
-        return current_date.isoformat()
+    """Return current IST (UTC+05:30) calendar date in ISO-8601 YYYY-MM-DD format."""
     if isinstance(current_date, datetime):
-        return current_date.date().isoformat()
+        dt = current_date if current_date.tzinfo is not None else current_date.replace(tzinfo=timezone.utc)
+        return dt.astimezone(IST_TIMEZONE).date().isoformat()
+    if isinstance(current_date, date):
+        return current_date.isoformat()
     if isinstance(current_date, str) and current_date.strip():
-        return current_date.strip()
-    return datetime.now(timezone.utc).date().isoformat()
+        return current_date.strip()[:10]
+    return datetime.now(IST_TIMEZONE).date().isoformat()
 
 
 class Mem0EmployeeMemoryService:

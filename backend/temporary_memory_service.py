@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import html
 import logging
 import re
@@ -13,7 +13,7 @@ import uuid
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from backend.memory_service import contains_sensitive_secret
+from backend.memory_service import IST_TIMEZONE, contains_sensitive_secret, resolve_current_date_iso
 from backend.models import utcnow
 from backend.tenant_models import TenantPrivateConversationNote, TenantTemporaryMemory
 
@@ -21,6 +21,111 @@ logger = logging.getLogger(__name__)
 
 VALID_TEMPORARY_MEMORY_TYPES = frozenset({"task", "plan", "work_progress", "event"})
 VALID_TEMPORARY_MEMORY_STATUSES = frozenset({"active", "completed", "cancelled"})
+
+_MONTH_NAMES: dict[str, int] = {
+    "january": 1, "jan": 1, "february": 2, "feb": 2, "march": 3, "mar": 3,
+    "april": 4, "apr": 4, "may": 5, "june": 6, "jun": 6, "july": 7, "jul": 7,
+    "august": 8, "aug": 8, "september": 9, "sep": 9, "sept": 9,
+    "october": 10, "oct": 10, "november": 11, "nov": 11, "december": 12, "dec": 12,
+}
+_WEEKDAY_PREFIX_PATTERN = r"(?:(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday),?\s+)?"
+_MONTH_PATTERN = (
+    r"(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|"
+    r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+)
+
+
+def extract_explicit_event_date(
+    text: str,
+    *,
+    reference_date: date | None = None,
+    roll_forward_if_past: bool = False,
+) -> date | None:
+    """Parse explicit YYYY-MM-DD, '28 December 2026', or 'December 28, 2026' dates deterministically."""
+    cleaned = " ".join((text or "").split()).strip()
+    if not cleaned:
+        return None
+
+    iso_match = re.search(r"\b(\d{4}-\d{2}-\d{2})\b", cleaned)
+    if iso_match:
+        try:
+            return date.fromisoformat(iso_match.group(1))
+        except ValueError:
+            return None
+
+    day_first = re.search(
+        rf"\b{_WEEKDAY_PREFIX_PATTERN}(\d{{1,2}})(?:st|nd|rd|th)?\s+{_MONTH_PATTERN}(?:,?\s+(\d{{4}}))?\b",
+        cleaned,
+        re.IGNORECASE,
+    )
+    month_first = re.search(
+        rf"\b{_WEEKDAY_PREFIX_PATTERN}{_MONTH_PATTERN}\s+(\d{{1,2}})(?:st|nd|rd|th)?(?:,?\s+(\d{{4}}))?\b",
+        cleaned,
+        re.IGNORECASE,
+    )
+
+    month: int | None = None
+    day: int | None = None
+    explicit_year: int | None = None
+    if day_first is not None:
+        day = int(day_first.group(1))
+        month = _MONTH_NAMES[day_first.group(2).lower()]
+        explicit_year = int(day_first.group(3)) if day_first.group(3) else None
+    elif month_first is not None:
+        month = _MONTH_NAMES[month_first.group(1).lower()]
+        day = int(month_first.group(2))
+        explicit_year = int(month_first.group(3)) if month_first.group(3) else None
+
+    if month is None or day is None:
+        return None
+
+    if explicit_year is not None:
+        try:
+            return date(explicit_year, month, day)
+        except ValueError:
+            return None
+
+    ref = reference_date or datetime.now(IST_TIMEZONE).date()
+    try:
+        candidate = date(ref.year, month, day)
+    except ValueError:
+        return None
+    if roll_forward_if_past and candidate < ref:
+        try:
+            return date(ref.year + 1, month, day)
+        except ValueError:
+            return None
+    return candidate
+
+
+def resolve_temporary_memory_presentation(
+    item: "TemporaryMemoryItem",
+    *,
+    reference_date_iso: str | None = None,
+) -> tuple[str, date | None]:
+    """Compute presentation state (active/completed/cancelled/overdue/past_event) without mutating item."""
+    ref_iso = resolve_current_date_iso(reference_date_iso)
+    try:
+        ref_date = date.fromisoformat(ref_iso[:10])
+    except ValueError:
+        ref_date = datetime.now(IST_TIMEZONE).date()
+
+    event_date: date | None = None
+    if item.event_at is not None:
+        dt = item.event_at if item.event_at.tzinfo is not None else item.event_at.replace(tzinfo=timezone.utc)
+        event_date = dt.astimezone(IST_TIMEZONE).date()
+    else:
+        event_date = extract_explicit_event_date(item.memory_content, reference_date=ref_date)
+
+    if item.status == "completed":
+        return "completed", event_date
+    if item.status == "cancelled":
+        return "cancelled", event_date
+    if event_date is not None and event_date < ref_date:
+        if item.memory_type in {"plan", "event"}:
+            return "past_event", event_date
+        return "overdue", event_date
+    return "active", event_date
 
 _TOKEN_STOPWORDS = frozenset(
     {
@@ -164,20 +269,28 @@ def compute_temporary_expires_at(
     return now_utc + timedelta(days=bounded_days)
 
 
-def format_temporary_memories_for_prompt(items: Sequence[TemporaryMemoryItem]) -> str:
-    """Render non-expired temporary employee memories in an XML-safe prompt block."""
+def format_temporary_memories_for_prompt(
+    items: Sequence[TemporaryMemoryItem],
+    *,
+    current_date_iso: str | None = None,
+) -> str:
+    """Render non-expired temporary employee memories in an XML-safe prompt block with temporal state."""
+    ref_iso = resolve_current_date_iso(current_date_iso)
     lines: list[str] = []
     for idx, item in enumerate(items, start=1):
         safe_content = html.escape(" ".join((item.memory_content or "").split()), quote=False)
         if not safe_content:
             continue
+        presentation_state, event_date = resolve_temporary_memory_presentation(item, reference_date_iso=ref_iso)
         meta_parts = [
             f"type={html.escape(item.memory_type, quote=False)}",
             f"status={html.escape(item.status, quote=False)}",
+            f"presentation_state={presentation_state}",
+            f"reference_date_ist={ref_iso}",
             f"recorded={item.created_at.date().isoformat()}",
         ]
-        if item.event_at is not None:
-            meta_parts.append(f"event_date={item.event_at.date().isoformat()}")
+        if event_date is not None:
+            meta_parts.append(f"event_date={event_date.isoformat()}")
         meta_parts.append(f"expires={item.expires_at.date().isoformat()}")
         lines.append(f"[T{idx}] ({', '.join(meta_parts)}) {safe_content}")
     return "\n".join(lines)
@@ -306,12 +419,13 @@ class TemporaryMemoryService:
         q_tokens = _content_tokens(query)
         is_general_recall = bool(_GENERAL_TEMP_RECALL_RE.search(query or ""))
         is_task_recall = bool(re.search(
-            r"\bwhat\s+tasks?\s+do\s+i\b|\b(?:pending|current|open|upcoming)\s+tasks?\b|"
-            r"\b(?:list|show)\s+my\s+(?:pending\s+|current\s+|open\s+)?tasks?\b|"
+            r"\bwhat\s+tasks?\s+do\s+i\b|\b(?:pending|current|open|upcoming)\s+(?:tasks?|work)\b|"
+            r"\b(?:list|show)\s+my\s+(?:pending\s+|current\s+|open\s+)?(?:tasks?|work)\b|"
             r"\bwhat\s+(?:is|are)\s+left\s+for\s+me\s+to\s+do\b",
             query or "",
             re.IGNORECASE,
         ))
+        is_plan_recall = bool(re.search(r"\b(?:plans?|schedule|events?)\b", query or "", re.IGNORECASE))
         is_leave_readiness = bool(_LEAVE_READINESS_RE.search(query or ""))
         q_lower = (query or "").lower()
         max_overlap = max(
@@ -329,6 +443,9 @@ class TemporaryMemoryService:
                 # A direct "what tasks are pending?" request must return the employee's
                 # active tasks even when none of the task words overlap the query.
                 scored.append((3, overlap, 0, float(recency_rank), item))
+                continue
+            if (is_plan_recall and is_general_recall) and item.memory_type in {"plan", "event"}:
+                scored.append((3, overlap, 1, float(recency_rank), item))
                 continue
             if is_leave_readiness and item.memory_type in {"task", "work_progress"}:
                 scored.append((1, overlap, 0, float(recency_rank), item))
