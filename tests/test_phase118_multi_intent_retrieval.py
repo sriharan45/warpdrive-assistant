@@ -47,6 +47,10 @@ class TestMultiIntentRetrieval(unittest.TestCase):
         query = "Explain the leave policy and its eligibility conditions for full-time employees."
         self.assertEqual(decompose_query(query), [query])
 
+    def test_explanatory_comma_clause_is_not_split(self) -> None:
+        query = "I have a headache, can I take sick leave?"
+        self.assertEqual(decompose_query(query), [query])
+
     def test_too_many_intents_fall_back_to_original(self) -> None:
         query = "PTO balance; how do I apply; when is approval; who approves?"
         self.assertEqual(decompose_query(query), [query])
