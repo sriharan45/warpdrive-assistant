@@ -645,7 +645,12 @@ class TestPhase34IntelligentEmployeeMemory(unittest.TestCase):
                 now=now + timedelta(minutes=3),
             )
             self.assertEqual([item.id for item in specific], [portal.id])
-            self.assertEqual(svc.get_memory(s, employee_id=self.emp_a.id, memory_id=portal.id).status, "completed")
+            self.assertEqual(
+                svc.get_memory(
+                    s, employee_id=self.emp_a.id, memory_id=portal.id, now=now + timedelta(minutes=3)
+                ).status,
+                "completed",
+            )
             self.assertEqual(svc.get_memory(s, employee_id=self.emp_a.id, memory_id=billing.id).status, "active")
 
     def test_05_06_16_retention_7days_future_event_and_expired_exclusion(self) -> None:
