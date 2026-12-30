@@ -47,6 +47,10 @@ _SENSITIVE_METADATA_KEYS = frozenset(
     }
 )
 
+_SENSITIVE_METADATA_KEYS_NORMALIZED = frozenset(
+    re.sub(r"[^a-z0-9]", "", item) for item in _SENSITIVE_METADATA_KEYS
+)
+
 # Balanced Argon2id parameters suitable for CPU-only 512 MB cloud containers and OWASP guidance.
 _ARGON2_HASHER = PasswordHasher(
     time_cost=2,
@@ -240,10 +244,7 @@ def sanitize_audit_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
         key_str = str(key)
         lowered = key_str.lower()
         normalized_key = re.sub(r"[^a-z0-9]", "", lowered)
-        sensitive_keys = {
-            re.sub(r"[^a-z0-9]", "", item) for item in _SENSITIVE_METADATA_KEYS
-        }
-        if normalized_key in sensitive_keys or any(
+        if normalized_key in _SENSITIVE_METADATA_KEYS_NORMALIZED or any(
             frag in normalized_key for frag in ("password", "secret", "token", "apikey", "authorization")
         ):
             cleaned[key_str] = "[REDACTED]"
