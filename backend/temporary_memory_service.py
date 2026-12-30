@@ -374,7 +374,8 @@ class TemporaryMemoryService:
         now_utc = _as_utc(now) or utcnow()
         bounded = max(1, min(int(limit), 100))
 
-        if self.cleanup_on_read:
+        # Preserve expired rows when the caller explicitly asks to inspect them.
+        if self.cleanup_on_read and not include_expired:
             self.cleanup_expired_memories(session, employee_id=emp_uuid, now=now_utc)
 
         stmt = select(TenantTemporaryMemory).where(TenantTemporaryMemory.employee_id == emp_uuid)
