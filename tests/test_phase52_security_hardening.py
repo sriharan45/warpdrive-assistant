@@ -1225,6 +1225,17 @@ class TestPhase52SecurityHardening(unittest.TestCase):
             self.assertEqual(memories_res.json().get("error_code"), "service_unavailable")
             self.assertNotIn("simulated shared rate limiter database outage", memories_res.text)
 
+            # Memory updates must use the same fail-closed distributed limiter.
+            update_res = client.patch(
+                "/api/memories/00000000-0000-4000-8000-000000000001",
+                headers=headers,
+                json={"content": "Synthetic updated memory"},
+            )
+            self.assertEqual(update_res.status_code, 503)
+            self.assertEqual(update_res.headers.get("cache-control"), "no-store")
+            self.assertEqual(update_res.json().get("error_code"), "service_unavailable")
+            self.assertNotIn("simulated shared rate limiter database outage", update_res.text)
+
 
     def test_11_mfa_verify_rate_limiter_database_error_fails_closed(self) -> None:
         """Admin MFA verification returns sanitized 503 when its shared login limiter is unavailable."""
