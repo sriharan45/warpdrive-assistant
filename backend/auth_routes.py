@@ -788,7 +788,11 @@ def refresh_tokens(
 
     try:
         token_hash = hash_token(raw_token)
-        existing = session.scalar(select(RefreshToken).where(RefreshToken.token_hash == token_hash))
+        existing = session.scalar(
+            select(RefreshToken)
+            .where(RefreshToken.token_hash == token_hash)
+            .with_for_update()
+        )
         if existing is None:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired refresh token.")
 
