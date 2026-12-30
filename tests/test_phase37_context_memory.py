@@ -304,6 +304,45 @@ class TestPhase37ContextMemory(unittest.TestCase):
             )
 
 
+    def test_private_note_cleanup_exact_boundary_is_employee_scoped(self) -> None:
+        service = TemporaryMemoryService(cleanup_on_read=False)
+        now = datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc)
+        with self.factory() as session:
+            expired_a = TenantPrivateConversationNote(
+                employee_id=self.employee_a_id,
+                note_content="Synthetic expired private note A.",
+                created_at=now - timedelta(days=30),
+            )
+            recent_a = TenantPrivateConversationNote(
+                employee_id=self.employee_a_id,
+                note_content="Synthetic recent private note A.",
+                created_at=now - timedelta(days=30) + timedelta(microseconds=1),
+            )
+            expired_b = TenantPrivateConversationNote(
+                employee_id=self.employee_b_id,
+                note_content="Synthetic expired private note B.",
+                created_at=now - timedelta(days=31),
+            )
+            session.add_all([expired_a, recent_a, expired_b])
+            session.commit()
+
+            deleted = service.cleanup_expired_memories(
+                session, employee_id=self.employee_a_id, now=now
+            )
+            session.commit()
+
+            self.assertEqual(deleted, 1)
+            self.assertIsNone(
+                session.get(TenantPrivateConversationNote, expired_a.id)
+            )
+            self.assertIsNotNone(
+                session.get(TenantPrivateConversationNote, recent_a.id)
+            )
+            self.assertIsNotNone(
+                session.get(TenantPrivateConversationNote, expired_b.id)
+            )
+
+
     def test_explicit_expired_memory_history_is_not_cleaned_on_read(self) -> None:
         service = TemporaryMemoryService(cleanup_on_read=True)
         now = datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc)
