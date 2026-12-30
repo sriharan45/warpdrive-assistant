@@ -120,5 +120,37 @@ class TestExpiredTemporaryMemoryUpdate(unittest.TestCase):
             self.assertEqual(persisted.memory_content, "Synthetic employee-owned task.")
 
 
+    def test_get_memory_hides_expired_record_at_exact_boundary(self) -> None:
+        with Session(self.engine) as session:
+            row = TenantTemporaryMemory(
+                employee_id=self.employee_id,
+                memory_content="Synthetic expired task for direct lookup.",
+                memory_type="task",
+                created_at=self.now - timedelta(days=30),
+                updated_at=self.now - timedelta(days=30),
+                expires_at=self.now,
+                status="active",
+            )
+            session.add(row)
+            session.commit()
+
+            self.assertIsNone(
+                self.service.get_memory(
+                    session,
+                    employee_id=self.employee_id,
+                    memory_id=row.id,
+                    now=self.now,
+                )
+            )
+            self.assertIsNotNone(
+                self.service.get_memory(
+                    session,
+                    employee_id=self.employee_id,
+                    memory_id=row.id,
+                    now=self.now - timedelta(microseconds=1),
+                )
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
