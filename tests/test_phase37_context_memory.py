@@ -379,5 +379,31 @@ class TestPhase37ContextMemory(unittest.TestCase):
             self.assertIsNone(session.get(TenantTemporaryMemory, expired_id))
 
 
+    def test_private_note_storage_rejects_secrets_and_caps_content(self) -> None:
+        service = TemporaryMemoryService(cleanup_on_read=False)
+        now = datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc)
+        with self.factory() as session:
+            service.record_private_conversation_note(
+                session,
+                employee_id=self.employee_a_id,
+                note_content="password: SyntheticSecretValue123!",
+                now=now,
+            )
+            self.assertEqual(session.query(TenantPrivateConversationNote).count(), 0)
+
+            service.record_private_conversation_note(
+                session,
+                employee_id=self.employee_a_id,
+                note_content="x" * 2500,
+                now=now,
+            )
+            session.flush()
+            notes = session.query(TenantPrivateConversationNote).all()
+            self.assertEqual(len(notes), 1)
+            self.assertEqual(notes[0].employee_id, self.employee_a_id)
+            self.assertEqual(len(notes[0].note_content), 2000)
+            self.assertEqual(notes[0].created_at, now)
+
+
 if __name__ == "__main__":
     unittest.main()
