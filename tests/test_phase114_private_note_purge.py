@@ -46,12 +46,6 @@ class TestPrivateNotePurge(unittest.TestCase):
             )
             self.assertEqual(preview["private_notes"], 2)
             self.assertEqual(
-                session.scalar(select(TenantPrivateConversationNote).where(
-                    TenantPrivateConversationNote.employee_id == self.employee_a
-                )).id,
-                note_a1.id,
-            ) if False else None
-            self.assertEqual(
                 len(session.scalars(select(TenantPrivateConversationNote)).all()),
                 3,
                 "Dry-run must not delete any employee's notes.",
