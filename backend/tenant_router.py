@@ -324,11 +324,16 @@ class TenantClientManager:
             self._evict_locked(emp_key)
 
     def close_all(self) -> None:
-        """Dispose all cached idle tenant engines and Mem0 PGVector pools cleanly."""
+        """Retire all cached clients and defer disposal until active leases finish."""
+        to_close: list[TenantClients] = []
         with self._lock:
             clients = list(self._cache.values())
             self._cache.clear()
-            for c in clients:
-                c.retired = True
-        for c in clients:
-            c.close()
+            for client in clients:
+                client.retired = True
+                if client.active_uses == 0:
+                    to_close.append(client)
+        # Active lease holders close their retired client in lease_for_employee's
+        # finally block after the final reference is released.
+        for client in to_close:
+            client.close()
